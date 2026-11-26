@@ -79,7 +79,8 @@ defmodule LemonCore.Quality.ArchitectureCheck do
     runtime_edges =
       Map.merge(seams, bindings, fn _app, left, right -> Enum.uniq(left ++ right) end)
 
-    {references, parse_issues} = lib_references(root, known_apps)
+    {module_owners, _parse_errors} = defined_module_owners(root, known_apps)
+    {references, parse_issues} = lib_references(root, known_apps, module_owners)
 
     issues =
       registry_issues(declared) ++
@@ -91,7 +92,7 @@ defmodule LemonCore.Quality.ArchitectureCheck do
         reference_issues(references, lib_deps, test_deps, seams) ++
         unreferenced_dependency_issues(references, lib_deps) ++
         seam_issues(references, declared, seams) ++
-        config_issues(root, known_apps, lib_deps, bindings)
+        config_issues(root, known_apps, lib_deps, bindings, module_owners)
 
     report = %{
       root: root,
@@ -432,7 +433,65 @@ defmodule LemonCore.Quality.ArchitectureCheck do
     end
   end
 
-  defp lib_references(root, known_apps) do
+  defp defined_module_owners(root, known_apps) do
+    known_apps
+    |> Enum.sort()
+    |> Enum.reduce({%{}, []}, fn app, {owners, errors} ->
+      root
+      |> Path.join("apps/#{app}/lib/**/*.ex")
+      |> Path.wildcard()
+      |> Enum.reduce({owners, errors}, fn file, {owners, errors} ->
+        with {:ok, source} <- File.read(file),
+             {:ok, ast} <- Code.string_to_quoted(source, columns: false) do
+          defined = extract_defined_modules(ast, [])
+
+          owners =
+            Enum.reduce(defined, owners, fn module_name, acc ->
+              if owner_for_module(module_name) != nil do
+                Map.put(acc, module_name, app)
+              else
+                acc
+              end
+            end)
+
+          {owners, errors}
+        else
+          {:error, reason} -> {owners, [{app, file, reason} | errors]}
+        end
+      end)
+    end)
+  end
+
+  defp extract_defined_modules({:defmodule, _meta, [{:__aliases__, _, parts}, [do: body]]}, scope) do
+    if Enum.all?(parts, &is_atom/1) do
+      parts = if hd(parts) == Elixir, do: tl(parts), else: parts
+      full_scope = scope ++ parts
+      name = Enum.map_join(full_scope, ".", &Atom.to_string/1)
+      [name | extract_defined_modules(body, full_scope)]
+    else
+      extract_defined_modules(body, scope)
+    end
+  end
+
+  defp extract_defined_modules({:__block__, _meta, exprs}, scope) when is_list(exprs) do
+    Enum.flat_map(exprs, &extract_defined_modules(&1, scope))
+  end
+
+  defp extract_defined_modules({_form, _meta, args}, scope) when is_list(args) do
+    Enum.flat_map(args, &extract_defined_modules(&1, scope))
+  end
+
+  defp extract_defined_modules(list, scope) when is_list(list) do
+    Enum.flat_map(list, &extract_defined_modules(&1, scope))
+  end
+
+  defp extract_defined_modules({key, value}, scope) when is_atom(key) do
+    extract_defined_modules(value, scope)
+  end
+
+  defp extract_defined_modules(_node, _scope), do: []
+
+  defp lib_references(root, known_apps, module_owners) do
     known = MapSet.new(known_apps)
 
     known_apps
@@ -444,7 +503,7 @@ defmodule LemonCore.Quality.ArchitectureCheck do
       |> Enum.reduce({refs, issues}, fn file, {refs, issues} ->
         path = Path.relative_to(file, root)
 
-        case source_references(file, path, known) do
+        case source_references(file, path, known, module_owners) do
           {:ok, found} ->
             {Map.update(refs, app, found, &(&1 ++ found)), issues}
 
@@ -456,10 +515,10 @@ defmodule LemonCore.Quality.ArchitectureCheck do
     end)
   end
 
-  defp source_references(file, path, known) do
+  defp source_references(file, path, known, module_owners) do
     with {:ok, source} <- File.read(file),
          {:ok, ast} <- Code.string_to_quoted(source, columns: false) do
-      {:ok, ast |> collect_references(known) |> Enum.map(&located(&1, path))}
+      {:ok, ast |> collect_references(known, module_owners) |> Enum.map(&located(&1, path))}
     else
       {:error, reason} -> {:error, reason}
     end
@@ -471,12 +530,14 @@ defmodule LemonCore.Quality.ArchitectureCheck do
   @doc false
   # Returns `{owner, module_or_app, form, line}` for every cross-reference form
   # in `ast` that names an owned namespace or a known umbrella app's env.
-  @spec collect_references(Macro.t(), MapSet.t(atom())) :: [tuple()]
-  def collect_references(ast, known_apps) do
+  @spec collect_references(Macro.t(), MapSet.t(atom()), %{optional(String.t()) => atom()}) :: [
+          tuple()
+        ]
+  def collect_references(ast, known_apps, module_owners \\ %{}) do
     {_ast, {refs, _line}} =
       Macro.prewalk(ast, {[], 1}, fn node, {refs, line} ->
         line = node_line(node) || line
-        {node, {reference(node, line, known_apps) ++ refs, line}}
+        {node, {reference(node, line, known_apps, module_owners) ++ refs, line}}
       end)
 
     refs |> Enum.uniq() |> Enum.reverse()
@@ -485,23 +546,34 @@ defmodule LemonCore.Quality.ArchitectureCheck do
   defp node_line({_form, meta, _args}) when is_list(meta), do: Keyword.get(meta, :line)
   defp node_line(_node), do: nil
 
-  defp reference({:__aliases__, _meta, [_ | _] = parts}, line, _known) do
+  defp reference({:__aliases__, _meta, [_ | _] = parts}, line, _known, module_owners) do
     if Enum.all?(parts, &is_atom/1) do
       parts = if hd(parts) == Elixir, do: tl(parts), else: parts
-      module_reference(Enum.map_join(parts, ".", &Atom.to_string/1), :alias, line)
+
+      module_reference(
+        Enum.map_join(parts, ".", &Atom.to_string/1),
+        :alias,
+        line,
+        module_owners
+      )
     else
       []
     end
   end
 
-  defp reference(atom, line, _known) when is_atom(atom) do
+  defp reference(atom, line, _known, module_owners) when is_atom(atom) do
     case Atom.to_string(atom) do
-      "Elixir." <> module -> module_reference(module, :quoted_atom, line)
+      "Elixir." <> module -> module_reference(module, :quoted_atom, line, module_owners)
       _ -> []
     end
   end
 
-  defp reference({{:., _, [{:__aliases__, _, [:Module]}, fun]}, _meta, args}, line, _known)
+  defp reference(
+         {{:., _, [{:__aliases__, _, [:Module]}, fun]}, _meta, args},
+         line,
+         _known,
+         module_owners
+       )
        when fun in [:concat, :safe_concat] and is_list(args) do
     segments =
       case args do
@@ -514,11 +586,11 @@ defmodule LemonCore.Quality.ArchitectureCheck do
     |> literal_segments()
     |> case do
       [] -> []
-      parts -> module_reference(Enum.join(parts, "."), :module_concat, line)
+      parts -> module_reference(Enum.join(parts, "."), :module_concat, line, module_owners)
     end
   end
 
-  defp reference({{:., _, [module, fun]}, _meta, [app | _]}, line, known)
+  defp reference({{:., _, [module, fun]}, _meta, [app | _]}, line, known, _module_owners)
        when fun in @app_env_functions and is_atom(app) do
     if app_env_module?(module) and MapSet.member?(known, app) do
       [{app, Atom.to_string(app), :app_env, line}]
@@ -527,7 +599,7 @@ defmodule LemonCore.Quality.ArchitectureCheck do
     end
   end
 
-  defp reference(_node, _line, _known), do: []
+  defp reference(_node, _line, _known, _module_owners), do: []
 
   defp app_env_module?({:__aliases__, _, [:Application]}), do: true
   defp app_env_module?(:application), do: true
@@ -569,19 +641,42 @@ defmodule LemonCore.Quality.ArchitectureCheck do
 
   defp literal_string(_segment), do: :error
 
-  defp module_reference(module, form, line) do
-    case owner_for_module(module) do
+  defp module_reference(module, form, line, module_owners) do
+    case owner_for_module(module, module_owners) do
       nil -> []
       owner -> [{owner, module, form, line}]
     end
   end
 
   @doc "Returns the app owning `module_name` (dotted, without `Elixir.`), or nil."
-  @spec owner_for_module(String.t()) :: atom() | nil
-  def owner_for_module(module_name) when is_binary(module_name) do
-    Enum.find_value(namespace_prefix_owners(), fn {prefix, owner} ->
-      if module_name == prefix or String.starts_with?(module_name, prefix <> "."), do: owner
-    end)
+  @spec owner_for_module(String.t(), %{optional(String.t()) => atom()}) :: atom() | nil
+  def owner_for_module(module_name, module_owners \\ %{}) when is_binary(module_name) do
+    lookup_defined_owner(module_name, module_owners) ||
+      Enum.find_value(namespace_prefix_owners(), fn {prefix, owner} ->
+        if module_name == prefix or String.starts_with?(module_name, prefix <> "."), do: owner
+      end)
+  end
+
+  defp lookup_defined_owner(_module_name, module_owners) when map_size(module_owners) == 0,
+    do: nil
+
+  defp lookup_defined_owner(module_name, module_owners) do
+    case Map.fetch(module_owners, module_name) do
+      {:ok, owner} ->
+        owner
+
+      :error ->
+        case String.split(module_name, ".") do
+          [_single] ->
+            nil
+
+          segments ->
+            segments
+            |> Enum.drop(-1)
+            |> Enum.join(".")
+            |> lookup_defined_owner(module_owners)
+        end
+    end
   end
 
   defp namespace_prefix_owners do
@@ -594,7 +689,7 @@ defmodule LemonCore.Quality.ArchitectureCheck do
   # config/*.exs
   # ---------------------------------------------------------------------------
 
-  defp config_issues(root, known_apps, lib_deps, bindings) do
+  defp config_issues(root, known_apps, lib_deps, bindings, module_owners) do
     known = Map.new(known_apps, &{&1, true})
     reach = Map.new(known_apps, &{&1, reachable(&1, lib_deps)})
 
@@ -610,7 +705,7 @@ defmodule LemonCore.Quality.ArchitectureCheck do
              {:ok, ast} <- Code.string_to_quoted(source, columns: false) do
           found =
             for {app, args} <- config_calls(ast, known),
-                {owner, module, form, line} <- collect_references(args, known),
+                {owner, module, form, line} <- collect_references(args, known, module_owners),
                 form != :app_env and owner != app,
                 do: %{app: app, owner: owner, module: module, path: "#{path}:#{line}"}
 

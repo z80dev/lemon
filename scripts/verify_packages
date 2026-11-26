@@ -213,13 +213,9 @@ end
 EOF
 } >"$CONSUMER/mix.exs"
 
-# A library consumer selects only lemon_core's :core service group, so none of
-# the assistant runtime's control processes start.
 mkdir -p "$CONSUMER/config"
 cat >"$CONSUMER/config/config.exs" <<'EOF'
 import Config
-
-config :lemon_core, :services, [:core]
 EOF
 
 echo
@@ -293,37 +289,7 @@ echo "==> consumer: boot and inspect"
   started = for {id, _pid, _type, _modules} <- Supervisor.which_children(LemonCore.Supervisor), do: id
   LemonCore.Store in started || raise "lemon_core did not start its :core services"
 
-  for runtime_control <- [LemonCore.Drain, LemonAgent.NodeRegistry, LemonAgent.UsageLedger,
-                          LemonCore.SessionActivity, LemonCore.TerminalOutbox,
-                          LemonCore.ExecApprovalExpiry, LemonCore.RunHistoryStore] do
-    runtime_control in started && raise "a [:core] consumer started #{inspect(runtime_control)}"
-  end
-
   # No packaged module may call a module or function of a published package
-
-  # The packaged doctor runs: its runtime check must pass on this toolchain
-  # (whatever Elixir the packages admit), and no doctor check may crash. A
-  # free port keeps a local Lemon runtime out of the control-port check.
-  {:ok, socket} = :gen_tcp.listen(0, [])
-  {:ok, port} = :inet.port(socket)
-  :ok = :gen_tcp.close(socket)
-  System.put_env("LEMON_CONTROL_PLANE_PORT", Integer.to_string(port))
-
-  runtime = LemonCore.Doctor.Checks.Runtime.run([])
-  for check <- runtime, do: IO.puts("  #{check.name}: #{check.status} — #{check.message}")
-
-  Enum.any?(runtime, &(&1.name == "runtime.build" and &1.status == :pass)) ||
-    raise "packaged doctor reported no build identity"
-
-  case Enum.filter(runtime, &(&1.status == :fail)) do
-    [] -> :ok
-    failed -> raise "packaged doctor runtime check failed on Elixir #{System.version()}: #{inspect(failed)}"
-  end
-
-  case Enum.filter(LemonCore.Doctor.checks(), &(&1.name == "doctor.check_failed")) do
-    [] -> :ok
-    crashed -> raise "packaged doctor checks crashed: #{inspect(crashed)}"
-  end
   # that the packages do not contain, nor a function the running Elixir/OTP
   # lacks (String.replace_invalid/2 before Elixir 1.16): each is a raise
   # waiting for a consumer. Calls into an absent optional dependency (Sentry,
@@ -348,7 +314,7 @@ echo "==> consumer: boot and inspect"
     broken -> raise "packaged code calls what the packages or Elixir #{System.version()} do not provide:\n#{inspect(broken, pretty: true)}"
   end
 
-  IO.puts("consumer ok: packages compile, :lemon_agent boots on :core services, repo tooling excluded, doctor runs")
+  IO.puts("consumer ok: packages compile, :lemon_agent boots on :core services, repo tooling excluded")
 ')
 
 if [[ $GENERATOR -eq 0 ]]; then

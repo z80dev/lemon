@@ -228,7 +228,7 @@ defmodule LemonCore.ProviderIdentity do
   The shareable form of a provider name: a built-in provider id or alias is
   shown as its lowercase dashed name, any other (custom) name as
   `"custom:<hash>"`. Runtime-registered built-ins (OpenAI-compatible presets)
-  are recognized through the `:provider_names` doctor runtime module's
+  are recognized through the `:provider_names_module` application env module's
   `builtin?/1`. Apply it only when rendering output; comparisons use raw
   normalized names.
   """
@@ -255,7 +255,7 @@ defmodule LemonCore.ProviderIdentity do
   end
 
   defp runtime_builtin?(name) do
-    mod = LemonCore.Doctor.RuntimeModules.fetch(:provider_names)
+    mod = Application.get_env(:lemon_core, :provider_names_module)
 
     mod != nil and Code.ensure_loaded?(mod) and function_exported?(mod, :builtin?, 1) and
       mod.builtin?(to_string(name)) == true

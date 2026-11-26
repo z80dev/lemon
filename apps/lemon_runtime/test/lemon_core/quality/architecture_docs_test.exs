@@ -15,7 +15,7 @@ defmodule LemonCore.Quality.ArchitectureDocsTest do
       assert rendered =~ "| `lemon_core` | foundation | *(none)* | *(none)* | *(none)* |"
 
       assert rendered =~
-               "| `lemon_gateway` | satellite | `lemon_agent`, `lemon_core`, `lemon_media` | `lemon_platform_test` | `lemon_ai` |"
+               "| `lemon_honcho` | satellite | `lemon_agent`, `lemon_ai`, `lemon_core`, `lemon_memory` | `lemon_platform_test` | *(none)* |"
     end
 
     test "renders rows in sorted app order" do
@@ -40,7 +40,7 @@ defmodule LemonCore.Quality.ArchitectureDocsTest do
       assert map_size(packages) == length(apps)
       assert Enum.all?(packages, fn {_app, %{version: v}} -> v =~ ~r/^\d+\.\d+\.\d+$/ end)
       assert packages.lemon_core.published?
-      refute packages.lemon_router.published?
+      refute packages.lemon_runtime.published?
 
       assert ArchitectureDocs.render_package_map_markdown(@repo_root) =~
                "| `lemon_core` | #{packages.lemon_core.version} | yes |"

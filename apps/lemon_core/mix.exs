@@ -71,15 +71,9 @@ defmodule LemonCore.MixProject do
     [
       licenses: ["MIT"],
       files: ~w(lib priv c_src Makefile mix.exs README.md CHANGELOG.md LICENSE),
-      # Tooling for the lemon repository itself stays out of the tarball: the
-      # architecture/docs lint (`mix lemon.quality`), benchmark runner and task
-      # catalog. scripts/verify_packages compiles and runs the tarball without
-      # those modules.
+      # The compiled helper is built per platform by the consumer.
       exclude_patterns: [
-        ~r{^lib/lemon_core/quality/},
-        # The compiled helper is built per platform by the consumer.
-        ~r{^priv/(lemon_confined_fs|\.lemon_confined_fs\.platform)},
-        ~r{^lib/mix/tasks/lemon\.(quality|architecture\.docs|check_duplicate_tests|bench|help)\.ex$}
+        ~r{^priv/(lemon_confined_fs|\.lemon_confined_fs\.platform)}
       ],
       links: %{
         "GitHub" => @source_url,
@@ -124,12 +118,9 @@ defmodule LemonCore.MixProject do
       {:mint, "~> 1.8"},
       # LemonCore.Bus falls back to a local Registry when absent.
       {:phoenix_pubsub, "~> 2.1", optional: true},
-      # Required by LemonCore.Store.SqliteBackend and RunHistoryStore; the ETS
-      # backend needs none of them. (Durable memory moved to lemon_memory,
-      # which depends on exqlite directly.)
+      # Required by LemonCore.Store.SqliteBackend; the ETS backend needs none of
+      # them. (Durable memory lives in lemon_memory, which depends on exqlite directly.)
       {:exqlite, "~> 0.43.0", optional: true},
-      # LemonCore.ConfigReloader.Watcher polls when absent.
-      {:file_system, "~> 1.0", optional: true},
       # Error reporting sink (see docs/error-reporting.md). Dormant unless
       # SENTRY_DSN is set at runtime; the handler is skipped when the modules
       # are missing. Finch is Sentry's HTTP client as of v12+.

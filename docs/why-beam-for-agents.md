@@ -176,9 +176,9 @@ want opposite things, and nothing in the runtime draws that line for you.
 The claims above are checkable, which is the point of publishing them:
 
 - **Boundaries are enforced, not asserted.**
-  [`architecture_check.ex`](../apps/lemon_core/lib/lemon_core/quality/architecture_check.ex)
+  [`architecture_check.ex`](../apps/lemon_runtime/lib/lemon_core/quality/architecture_check.ex)
   fails CI when an app's `deps/0` leaves the policy in
-  [`architecture_policy.ex`](../apps/lemon_core/lib/lemon_core/quality/architecture_policy.ex)
+  [`architecture_policy.ex`](../apps/lemon_runtime/lib/lemon_core/quality/architecture_policy.ex)
   or when library code references another app's namespace without a declared
   dependency. The only exemptions are the reference-only exceptions listed in that policy,
   and they can never authorize a new `mix.exs` edge.

@@ -22,7 +22,7 @@ defmodule LemonCore.ApplicationBootModeTest do
 
   test "the client child list excludes ownership, recovery, sweeps, reloaders and run history" do
     for mode <- [:client, :read_only_client] do
-      children = LemonCore.Application.children(mode)
+      children = LemonRuntime.Application.children(mode)
       ids = ids(children)
 
       for absent <- [
@@ -35,20 +35,18 @@ defmodule LemonCore.ApplicationBootModeTest do
 
       assert opts(children, LemonCore.ExecApprovalExpiry) ==
                [recover: false, approvals: LemonCore.ExecApprovals]
-
-      assert Keyword.get(opts(children, Store), :sweep) == false
     end
 
-    assert Keyword.get(opts(LemonCore.Application.children(:read_only_client), Store), :read_only)
-    refute Keyword.get(opts(LemonCore.Application.children(:client), Store), :read_only)
-    assert Keyword.get(opts(LemonCore.Application.children(:client), Store), :defer_to_runtime)
     # Only a writable client holds the ownership locks (and never recovers).
-    assert opts(LemonCore.Application.children(:client), LemonCore.RuntimeOwner) == [client: true]
-    refute LemonCore.RuntimeOwner in ids(LemonCore.Application.children(:read_only_client))
+    assert opts(LemonRuntime.Application.children(:client), LemonCore.RuntimeOwner) == [
+             client: true
+           ]
+
+    refute LemonCore.RuntimeOwner in ids(LemonRuntime.Application.children(:read_only_client))
   end
 
   test "the runtime child list keeps ownership, recovery, sweeps and reloaders" do
-    children = LemonCore.Application.children(:runtime)
+    children = LemonRuntime.Application.children(:runtime)
     ids = ids(children)
 
     for present <- [
@@ -61,20 +59,24 @@ defmodule LemonCore.ApplicationBootModeTest do
 
     assert opts(children, LemonCore.ExecApprovalExpiry) ==
              [recover: true, approvals: LemonCore.ExecApprovals]
-
-    assert opts(children, Store) == []
   end
 
   test "boot_mode/0 defaults to the runtime" do
-    previous = Application.get_env(:lemon_core, :boot_mode)
-    on_exit(fn -> restore(:boot_mode, previous) end)
+    previous_runtime = Application.get_env(:lemon_runtime, :boot_mode)
+    previous_core = Application.get_env(:lemon_core, :boot_mode)
 
+    on_exit(fn ->
+      restore(:lemon_runtime, :boot_mode, previous_runtime)
+      restore(:lemon_core, :boot_mode, previous_core)
+    end)
+
+    Application.delete_env(:lemon_runtime, :boot_mode)
     Application.delete_env(:lemon_core, :boot_mode)
-    assert LemonCore.Application.boot_mode() == :runtime
-    Application.put_env(:lemon_core, :boot_mode, :read_only_client)
-    assert LemonCore.Application.boot_mode() == :read_only_client
-    Application.put_env(:lemon_core, :boot_mode, :bogus)
-    assert LemonCore.Application.boot_mode() == :runtime
+    assert LemonRuntime.Application.boot_mode() == :runtime
+    Application.put_env(:lemon_runtime, :boot_mode, :read_only_client)
+    assert LemonRuntime.Application.boot_mode() == :read_only_client
+    Application.put_env(:lemon_runtime, :boot_mode, :bogus)
+    assert LemonRuntime.Application.boot_mode() == :runtime
   end
 
   test "a read-only store refuses every mutation and still serves reads" do
@@ -184,13 +186,13 @@ defmodule LemonCore.ApplicationBootModeTest do
   end
 
   test "LemonCore.CLI.start/2 keeps the mode of a running :lemon_core" do
-    previous = Application.get_env(:lemon_core, :boot_mode)
-    on_exit(fn -> restore(:boot_mode, previous) end)
+    previous = Application.get_env(:lemon_runtime, :boot_mode)
+    on_exit(fn -> restore(:lemon_runtime, :boot_mode, previous) end)
 
     assert :ok = LemonCore.CLI.start(:lemon_core, store: :read_only)
-    assert Application.get_env(:lemon_core, :boot_mode) == previous
+    assert Application.get_env(:lemon_runtime, :boot_mode) == previous
   end
 
-  defp restore(key, nil), do: Application.delete_env(:lemon_core, key)
-  defp restore(key, value), do: Application.put_env(:lemon_core, key, value)
+  defp restore(app, key, nil), do: Application.delete_env(app, key)
+  defp restore(app, key, value), do: Application.put_env(app, key, value)
 end

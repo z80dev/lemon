@@ -76,7 +76,7 @@ defmodule LemonCore.ProcessGroupArchitectureTest do
   end
 
   test "signal exceptions only authorize their specific call and owner" do
-    kernel = "apps/coding_agent/lib/coding_agent/eval/kernel.ex"
+    kernel = "apps/lemon_runtime/lib/coding_agent/eval/kernel.ex"
     probe = "apps/lemon_core/lib/lemon_core/secrets/lock.ex"
 
     assert allowed_source?(kernel, ~s|System.cmd("/bin/kill", ["-INT", "--", target], [])|)
@@ -143,7 +143,7 @@ defmodule LemonCore.ProcessGroupArchitectureTest do
   # SIGINT interrupts a reusable eval cell; it is not teardown. A TERM/KILL
   # added beside it is still rejected, as are new executable lookup helpers.
   defp allowed_call?(
-         "apps/coding_agent/lib/coding_agent/eval/kernel.ex",
+         "apps/lemon_runtime/lib/coding_agent/eval/kernel.ex",
          {{:., _, [{:__aliases__, _, [:System]}, :cmd]}, _,
           ["/bin/kill", ["-INT", "--", _target], _opts]}
        ),

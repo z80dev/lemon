@@ -19,8 +19,8 @@ defmodule LemonCore.Capabilities do
   | `:run_history` | the `:run_history` service group is selected and the optional `:exqlite` is loaded |
   | `:runtime_control` | the `:runtime_control` service group is selected |
 
-  Service groups are selected with `config :lemon_core, :services`; see
-  `LemonCore.Application.service_groups/0`.
+  Service groups are selected with `config :lemon_runtime, :services`; see
+  `LemonRuntime.Application.service_groups/0`.
   """
 
   @type capability :: :durable_store | :run_history | :runtime_control
@@ -32,14 +32,20 @@ defmodule LemonCore.Capabilities do
   def names, do: @capabilities
 
   @doc """
-  The capabilities this node's product requires: `config :lemon_core,
-  :required_capabilities`, empty when unset.
+  The capabilities this node's product requires: `config :lemon_runtime,
+  :required_capabilities` (falling back to `:lemon_core`), empty when unset.
 
   Raises `ArgumentError` for a value that is not a list of known capabilities.
   """
   @spec required() :: [capability()]
   def required do
-    case Application.get_env(:lemon_core, :required_capabilities, []) do
+    raw =
+      case Application.fetch_env(:lemon_runtime, :required_capabilities) do
+        {:ok, value} -> value
+        :error -> Application.get_env(:lemon_core, :required_capabilities, [])
+      end
+
+    case raw do
       required when is_list(required) ->
         case Enum.reject(required, &(&1 in @capabilities)) do
           [] ->
@@ -47,13 +53,13 @@ defmodule LemonCore.Capabilities do
 
           unknown ->
             raise ArgumentError,
-                  "config :lemon_core, :required_capabilities names unknown capabilities " <>
+                  "config :lemon_runtime, :required_capabilities names unknown capabilities " <>
                     "#{inspect(unknown)}; known: #{inspect(@capabilities)}"
         end
 
       other ->
         raise ArgumentError,
-              "config :lemon_core, :required_capabilities must be a list, got: #{inspect(other)}"
+              "config :lemon_runtime, :required_capabilities must be a list, got: #{inspect(other)}"
     end
   end
 
@@ -63,7 +69,7 @@ defmodule LemonCore.Capabilities do
   Returns `:ok`, or `{:error, {:missing_capability, capability, reason}}` for
   the first unavailable capability, where `reason` says why and how to fix it.
   """
-  @spec check([capability()], [LemonCore.Application.service_group()]) ::
+  @spec check([capability()], [LemonRuntime.Application.service_group()]) ::
           :ok | {:error, {:missing_capability, capability(), String.t()}}
   def check(required, groups) do
     Enum.reduce_while(required, :ok, fn capability, :ok ->

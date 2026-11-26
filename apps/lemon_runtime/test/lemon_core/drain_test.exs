@@ -52,19 +52,19 @@ defmodule LemonCore.DrainTest do
     owner = Process.whereis(Drain)
     assert :ets.info(Drain, :owner) == owner
     assert :ets.info(Drain, :protection) == :protected
-    assert {Drain, owner, :worker, [Drain]} in Supervisor.which_children(LemonCore.Supervisor)
+    assert {Drain, owner, :worker, [Drain]} in Supervisor.which_children(LemonRuntime.Supervisor)
 
     assert {:ok, _report} = Drain.run(grace_ms: 0, timeout_ms: 1_000)
     assert Drain.phase() == :stopping
 
-    :ok = Supervisor.terminate_child(LemonCore.Supervisor, Drain)
+    :ok = Supervisor.terminate_child(LemonRuntime.Supervisor, Drain)
 
     try do
       assert :ets.whereis(Drain) == :undefined
       assert Drain.phase() == :serving
       refute Drain.draining?()
     after
-      {:ok, _pid} = Supervisor.restart_child(LemonCore.Supervisor, Drain)
+      {:ok, _pid} = Supervisor.restart_child(LemonRuntime.Supervisor, Drain)
     end
 
     assert Drain.phase() == :serving

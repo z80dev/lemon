@@ -61,30 +61,15 @@ defmodule LemonCore.ApplicationTest do
 
       expected = [
         LemonCore.RuntimeCache,
+        LemonCore.RuntimeLatch,
         LemonCore.Dedupe.Supervisor,
         if(LemonCore.Bus.pubsub?(), do: Phoenix.PubSub.Supervisor, else: LemonCore.Bus.Registry),
-        LemonCore.Drain,
-        LemonCore.ACPClientBridge,
-        LemonAgent.NodeRegistry,
         LemonCore.ConfigCache,
         LemonCore.Store,
-        LemonCore.RuntimeOwner,
-        LemonCore.TerminalOutbox,
-        LemonCore.SessionActivity,
         LemonCore.Secrets.Usage,
-        LemonAgent.UsageLedger,
-        LemonCore.ExecApprovalExpiry,
         LemonCore.Secrets.SourceTaskSupervisor,
-        LemonCore.Secrets.SourceCache,
-        LemonCore.ConfigReloader,
-        LemonCore.ConfigReloader.Watcher,
-        LemonCore.RuntimeLatch
+        LemonCore.Secrets.SourceCache
       ]
-
-      expected =
-        if Code.ensure_loaded?(Exqlite.Sqlite3),
-          do: [LemonCore.RunHistoryStore | expected],
-          else: expected
 
       assert children |> Enum.map(&elem(&1, 0)) |> Enum.sort() == Enum.sort(expected)
     end
@@ -92,23 +77,14 @@ defmodule LemonCore.ApplicationTest do
     test "named core cache tables belong to supervised services" do
       root_children = Supervisor.which_children(LemonCore.Supervisor)
 
-      for owner <- [LemonCore.RuntimeCache, LemonCore.Drain, LemonCore.ConfigCache] do
+      for owner <- [LemonCore.RuntimeCache, LemonCore.ConfigCache] do
         pid = Process.whereis(owner)
         assert is_pid(pid)
         assert Enum.any?(root_children, fn {_, child, _, _} -> child == pid end)
       end
 
       assert :ets.info(LemonCore.RuntimeCache, :owner) == Process.whereis(LemonCore.RuntimeCache)
-      assert :ets.info(LemonCore.Drain, :owner) == Process.whereis(LemonCore.Drain)
       assert :ets.info(:lemon_core_config_cache, :owner) == Process.whereis(LemonCore.ConfigCache)
-
-      generations = LemonAgent.NodeRegistry.Generations
-      assert :ets.info(generations, :owner) == Process.whereis(generations)
-
-      assert Enum.any?(Supervisor.which_children(LemonAgent.NodeRegistry), fn
-               {^generations, pid, :worker, _} -> pid == Process.whereis(generations)
-               _ -> false
-             end)
 
       for {_domain, table} <- LemonCore.Store.ReadCache.tables(Store) do
         assert :ets.info(table, :owner) == Process.whereis(Store)

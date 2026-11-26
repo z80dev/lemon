@@ -32,6 +32,7 @@ defmodule LemonCore.Paths do
   @default_state_dir ".lemon"
   @default_config_file "config.toml"
   @default_checkpoint_dir_name "lemon_checkpoints"
+  @profile_id_regex ~r/^[a-z0-9][a-z0-9_-]{0,63}$/
 
   @type opts :: keyword()
 
@@ -170,6 +171,37 @@ defmodule LemonCore.Paths do
 
       true ->
         expanded
+    end
+  end
+
+  @doc "Checks a profile ID against the canonical profile ID format."
+  @spec validate_profile_id(term()) :: :ok | {:error, :invalid_id}
+  def validate_profile_id(id) when is_binary(id) do
+    if Regex.match?(@profile_id_regex, id), do: :ok, else: {:error, :invalid_id}
+  end
+
+  def validate_profile_id(_), do: {:error, :invalid_id}
+
+  @doc "Return derived, validated filesystem boundaries for a profile id."
+  @spec profile_paths(term(), opts()) ::
+          {:ok, %{String.t() => String.t()}} | {:error, :invalid_id}
+  def profile_paths(id, opts \\ []) do
+    with :ok <- validate_profile_id(id) do
+      path_opts = Keyword.take(opts, [:home_dir, :home_state_dir, :state_dir])
+      home = home_path(["profiles", id], path_opts)
+      workspace = Path.join(home, "workspace")
+
+      {:ok,
+       %{
+         "home" => home,
+         "config" => Path.join(home, "config.toml"),
+         "manifest" => Path.join(home, "profile.json"),
+         "workspace" => workspace,
+         "memory" => Path.join(workspace, "memory"),
+         "skills" => Path.join([workspace, ".lemon", "skill"]),
+         "sessions" => Path.join(home, "sessions"),
+         "files" => Path.join(home, "files")
+       }}
     end
   end
 
