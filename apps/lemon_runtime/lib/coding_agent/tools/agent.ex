@@ -26,7 +26,7 @@ defmodule CodingAgent.Tools.Agent do
     request so the child session stops when it exceeds them. The child's
     reported usage is charged to the parent on completion.
   - Cancellation: aborting the run that delegated (or a synchronous timeout)
-    aborts the child through the run orchestrator (`RouterBridge.abort_run/2`);
+    aborts the child through the run orchestrator (`LemonRouter.abort_run/2`);
     the child then emits its own terminal event.
   """
 
@@ -48,7 +48,7 @@ defmodule CodingAgent.Tools.Agent do
   alias LemonAgent.AbortSignal
   alias LemonAgent.Types.{AgentTool, AgentToolResult}
   alias LemonAi.Types.TextContent
-  alias LemonCore.{Bus, Events, RouterBridge, RunRequest, SessionKey, Store}
+  alias LemonCore.{Bus, Events, RunRequest, SessionKey, Store}
 
   @valid_actions ["run", "poll", "join"]
   # Model-selectable submission and completion queues. `interrupt` aborts a
@@ -59,7 +59,7 @@ defmodule CodingAgent.Tools.Agent do
   @default_watcher_timeout_ms 30 * 60 * 1000
   @default_reconciliation_timeout_ms 30 * 60 * 1000
   @default_abort_grace_ms 30_000
-  @default_run_orchestrator RouterBridge
+  @default_run_orchestrator LemonRouter
 
   @doc """
   Returns the agent delegation tool definition.

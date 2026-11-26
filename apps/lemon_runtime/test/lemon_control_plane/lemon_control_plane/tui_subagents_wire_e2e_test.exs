@@ -13,13 +13,13 @@ defmodule LemonControlPlane.TuiSubagentsWireE2ETest do
     root = "hub-wire-root-#{suffix}"
     child_session = "hub-wire-child-#{suffix}"
 
-    previous_provider = Application.get_env(:lemon_core, :agent_runtime_provider)
+    previous_provider = Application.get_env(:coding_agent, :control_plane_provider)
     previous_token = Application.get_env(:lemon_control_plane, :operator_token)
 
     previous_loopback =
       Application.get_env(:lemon_control_plane, :allow_unauthenticated_loopback_operator)
 
-    Application.put_env(:lemon_core, :agent_runtime_provider, CodingAgent.ControlPlaneProvider)
+    Application.put_env(:coding_agent, :control_plane_provider, CodingAgent.ControlPlaneProvider)
     Application.put_env(:lemon_control_plane, :operator_token, @operator_token)
     Application.put_env(:lemon_control_plane, :allow_unauthenticated_loopback_operator, false)
     :ok = LemonCore.ChatStateStore.put(key, %LemonCore.ChatState{last_resume_token: root})
@@ -62,7 +62,7 @@ defmodule LemonControlPlane.TuiSubagentsWireE2ETest do
     on_exit(fn ->
       Enum.each([direct, nested, foreign], &TaskStore.delete_task/1)
       LemonCore.ChatStateStore.delete(key)
-      restore(:lemon_core, :agent_runtime_provider, previous_provider)
+      restore(:coding_agent, :control_plane_provider, previous_provider)
       restore(:lemon_control_plane, :operator_token, previous_token)
       restore(:lemon_control_plane, :allow_unauthenticated_loopback_operator, previous_loopback)
     end)

@@ -105,8 +105,6 @@ defmodule LemonControlPlane.Methods.IntrospectionMethodsTest do
   end
 
   defmodule RouterBridgeStub do
-    use LemonCore.RouterBridge.Router
-
     @active_sessions_key {__MODULE__, :active_sessions}
     @active_run_result_key {__MODULE__, :active_run_result}
 
@@ -198,12 +196,12 @@ defmodule LemonControlPlane.Methods.IntrospectionMethodsTest do
 
     run_id = "run_cp_introspection_#{token}"
     session_cwd = Path.join(System.tmp_dir!(), "cp_introspection_session_#{token}")
-    old_router_bridge = Application.get_env(:lemon_core, :router_bridge)
+    old_router_bridge = LemonRouter.TestHelper.snapshot()
     old_session_coordinator = Application.get_env(:lemon_router, :session_coordinator)
 
     File.mkdir_p!(session_cwd)
 
-    :ok = LemonCore.RouterBridge.configure(router: RouterBridgeStub)
+    :ok = LemonRouter.TestHelper.configure(router: RouterBridgeStub)
     RouterBridgeStub.set_active_sessions([%{session_key: session_key, run_id: run_id}])
     Application.put_env(:lemon_router, :session_coordinator, SessionCoordinatorStub)
     SessionCoordinatorStub.set_active_sessions([%{session_key: session_key, run_id: run_id}])
@@ -517,8 +515,7 @@ defmodule LemonControlPlane.Methods.IntrospectionMethodsTest do
     end
   end
 
-  defp restore_router_bridge(nil), do: Application.delete_env(:lemon_core, :router_bridge)
-  defp restore_router_bridge(config), do: Application.put_env(:lemon_core, :router_bridge, config)
+  defp restore_router_bridge(snapshot), do: LemonRouter.TestHelper.restore(snapshot)
 
   defp restore_session_coordinator(nil),
     do: Application.delete_env(:lemon_router, :session_coordinator)

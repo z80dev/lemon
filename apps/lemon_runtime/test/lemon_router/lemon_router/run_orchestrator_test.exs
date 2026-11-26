@@ -196,11 +196,17 @@ defmodule LemonRouter.RunOrchestratorTest do
   setup do
     ensure_pubsub()
 
-    original_bridge_impl = Application.get_env(:lemon_core, :event_bridge_impl)
+    original_bridge_impl = Application.get_env(:lemon_control_plane, :event_bridge_impl)
     original_bridge_test_pid = Application.get_env(:lemon_router, :event_bridge_test_pid)
     original_run_store = Application.get_env(:lemon_router, :run_store)
     Application.put_env(:lemon_router, :event_bridge_test_pid, self())
-    :ok = LemonCore.EventBridge.configure(RunOrchestratorEventBridgeStub)
+
+    :ok =
+      Application.put_env(
+        :lemon_control_plane,
+        :event_bridge_impl,
+        RunOrchestratorEventBridgeStub
+      )
 
     # Start RunOrchestrator if not running
     case Process.whereis(RunOrchestrator) do
@@ -1532,7 +1538,7 @@ defmodule LemonRouter.RunOrchestratorTest do
         end
 
       on_exit(fn ->
-        Enum.each(run_ids, &LemonCore.EventBridge.unsubscribe_run/1)
+        Enum.each(run_ids, &LemonControlPlane.EventBridge.unsubscribe_run/1)
         if Process.alive?(orchestrator_pid), do: GenServer.stop(orchestrator_pid)
       end)
     end
@@ -2169,11 +2175,11 @@ defmodule LemonRouter.RunOrchestratorTest do
   end
 
   defp restore_event_bridge_impl(nil) do
-    Application.delete_env(:lemon_core, :event_bridge_impl)
+    Application.delete_env(:lemon_control_plane, :event_bridge_impl)
   end
 
   defp restore_event_bridge_impl(value) do
-    Application.put_env(:lemon_core, :event_bridge_impl, value)
+    Application.put_env(:lemon_control_plane, :event_bridge_impl, value)
   end
 
   defp restore_env(app, key, nil), do: Application.delete_env(app, key)

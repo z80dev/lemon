@@ -1,20 +1,15 @@
 defmodule CodingAgent.ControlPlaneProvider do
   @moduledoc """
-  Exposes this agent's internals through the shared core runtime contract.
-
-  Runtime consumers report on and operate tasks, sessions, subagents and
-  background runs without depending on this app; they call the
-  provider registered with `LemonCore.AgentRuntime`. `CodingAgent.Application`
-  registers this module at boot.
+  Exposes this agent's internals to runtime consumers (control plane, router,
+  channels, automation).
 
   Each function is a thin adapter over the agent's own modules. Shapes match
-  what the control plane used to read directly, so method payloads are
-  unchanged.
-
-  Implements `LemonCore.AgentRuntime.Provider` through the app's core dependency.
+  control-plane method payloads directly. Callers use `query/3` for reads and
+  `mutate/2` for state changes so raised exceptions, exits, and throws never
+  crash callers or silently retry mutations (`{:error, :outcome_unknown}`).
   """
 
-  @behaviour LemonCore.AgentRuntime.Provider
+  require Logger
 
   alias CodingAgent.Session.AddressingContext
   alias CodingAgent.Session.ContextUsage
@@ -29,6 +24,85 @@ defmodule CodingAgent.ControlPlaneProvider do
   alias CodingAgent.Session.UserPrompt
   alias CodingAgent.TaskRuntime.Hub
   alias CodingAgent.Tools.Todo
+
+  @doc "The active control-plane provider module (defaults to `__MODULE__`)."
+  @spec provider() :: module() | nil
+  def provider do
+    Application.get_env(:coding_agent, :control_plane_provider, __MODULE__)
+  end
+
+  @doc """
+  Reads from the agent runtime provider, returning `error` when it cannot answer.
+  """
+  @spec query(atom(), [term()], {:error, term()}) :: term()
+  def query(function, args, error \\ {:error, :unavailable})
+
+  def query(function, args, {:error, _reason} = error)
+      when is_atom(function) and is_list(args) do
+    safe_invoke(provider(), function, args,
+      unavailable: error,
+      log: "ControlPlaneProvider query",
+      log_level: :warning
+    )
+  end
+
+  @doc """
+  Changes runtime state through the agent runtime provider.
+
+  Returns the callback's result, `{:error, :unavailable}` when unavailable or
+  unimplemented, or `{:error, :outcome_unknown}` when reached and raised,
+  exited or threw.
+  """
+  @spec mutate(atom(), [term()]) :: term()
+  def mutate(function, args) when is_atom(function) and is_list(args) do
+    safe_invoke(provider(), function, args,
+      unavailable: {:error, :unavailable},
+      exception: {:error, :outcome_unknown},
+      exit: {:error, :outcome_unknown},
+      throw: {:error, :outcome_unknown},
+      log: "ControlPlaneProvider mutation",
+      log_level: :error
+    )
+  end
+
+  defp safe_invoke(module, function, args, opts) do
+    cond do
+      is_nil(module) ->
+        Keyword.get(opts, :unavailable)
+
+      is_atom(module) and Code.ensure_loaded?(module) and
+          function_exported?(module, function, length(args)) ->
+        apply(module, function, args)
+
+      true ->
+        Keyword.get(opts, :missing, Keyword.get(opts, :unavailable))
+    end
+  rescue
+    _ -> invoke_failed(module, function, args, opts, :exception, :exception)
+  catch
+    :exit, reason -> invoke_failed(module, function, args, opts, :exit, exit_class(reason))
+    :throw, _ -> invoke_failed(module, function, args, opts, :throw, :throw)
+  end
+
+  defp invoke_failed(module, function, args, opts, kind, failure_class) do
+    label = Keyword.get(opts, :log, "ControlPlaneProvider")
+    default_level = if kind == :exit, do: :warning, else: :error
+    level = Keyword.get(opts, :log_level, default_level)
+
+    Logger.log(
+      level,
+      "#{label} callback failed callback=#{Exception.format_mfa(module, function, length(args))} " <>
+        "failure_class=#{failure_class}"
+    )
+
+    Keyword.get(opts, kind, Keyword.get(opts, :unavailable))
+  end
+
+  defp exit_class(:noproc), do: :no_process
+  defp exit_class({:noproc, _}), do: :no_process
+  defp exit_class(:timeout), do: :timeout
+  defp exit_class({:timeout, _}), do: :timeout
+  defp exit_class(_), do: :exit
 
   @doc "Read bounded unresolved intents without starting or resuming the session."
   def interrupted_tool_calls(cwd, %LemonCore.ResumeToken{engine: "lemon", value: id})

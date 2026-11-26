@@ -162,7 +162,7 @@ defmodule LemonControlPlane.EventBridgeScopeTest do
 
   describe "sessions.events replay" do
     setup c do
-      original = Application.get_env(:lemon_core, :agent_runtime_provider)
+      original = Application.get_env(:coding_agent, :control_plane_provider)
       original_runtime = Application.get_env(:lemon_control_plane, Runtime)
 
       entry = %{
@@ -182,10 +182,10 @@ defmodule LemonControlPlane.EventBridgeScopeTest do
         {:ok, %{events: [entry], cursor: cursor(1), has_more: false}}
       )
 
-      :ok = Application.put_env(:lemon_core, :agent_runtime_provider, Runtime)
+      :ok = Application.put_env(:coding_agent, :control_plane_provider, Runtime)
 
       on_exit(fn ->
-        restore_env(:lemon_core, :agent_runtime_provider, original)
+        restore_env(:coding_agent, :control_plane_provider, original)
         restore_env(:lemon_control_plane, Runtime, original_runtime)
       end)
 

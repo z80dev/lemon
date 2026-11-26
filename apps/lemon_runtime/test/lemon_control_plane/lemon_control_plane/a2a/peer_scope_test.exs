@@ -44,7 +44,7 @@ defmodule LemonControlPlane.A2A.PeerScopeTest do
       Application.get_env(:lemon_control_plane, :allow_unauthenticated_loopback_operator)
 
     previous_config = Application.get_env(:lemon_control_plane, :a2a_config)
-    previous_bridge = Application.get_env(:lemon_core, :router_bridge)
+    previous_bridge = LemonRouter.TestHelper.snapshot()
     previous_peers = Application.get_env(:lemon_skills, :a2a_peers)
 
     Application.put_env(:lemon_control_plane, :allow_unauthenticated_loopback_operator, true)
@@ -59,7 +59,7 @@ defmodule LemonControlPlane.A2A.PeerScopeTest do
       max_context_turns: 100
     })
 
-    :ok = LemonCore.RouterBridge.configure(run_orchestrator: RunStub)
+    :ok = LemonRouter.TestHelper.configure(run_orchestrator: RunStub)
 
     if is_nil(Process.whereis(LemonControlPlane.A2A.RateLimiter)) do
       start_supervised!(
@@ -92,7 +92,7 @@ defmodule LemonControlPlane.A2A.PeerScopeTest do
     on_exit(fn ->
       restore(:lemon_control_plane, :allow_unauthenticated_loopback_operator, previous_loopback)
       restore(:lemon_control_plane, :a2a_config, previous_config)
-      restore(:lemon_core, :router_bridge, previous_bridge)
+      LemonRouter.TestHelper.restore(previous_bridge)
       restore(:lemon_skills, :a2a_peers, previous_peers)
     end)
 

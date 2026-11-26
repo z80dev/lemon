@@ -235,7 +235,7 @@ defmodule LemonControlPlane.Methods.SubagentsList do
     content? = Authorize.content?(ctx)
 
     with {:ok, key} <- Support.session_key(params) do
-      case LemonCore.AgentRuntime.query(:subagents_list, [key]) do
+      case CodingAgent.ControlPlaneProvider.query(:subagents_list, [key]) do
         {:ok, agents} ->
           case Support.project_agents(agents, content?) do
             {:ok, projected} ->
@@ -283,7 +283,7 @@ defmodule LemonControlPlane.Methods.SubagentsTranscript do
   def handle(params, ctx) do
     with {:ok, key} <- Support.session_key(params),
          {:ok, task_id} <- Support.task_id(params) do
-      case LemonCore.AgentRuntime.query(:subagent_transcript, [key, task_id]) do
+      case CodingAgent.ControlPlaneProvider.query(:subagent_transcript, [key, task_id]) do
         {:ok, transcript} ->
           case Support.project_transcript(task_id, transcript, Authorize.content?(ctx)) do
             {:ok, payload} -> {:ok, payload}
@@ -310,7 +310,7 @@ defmodule LemonControlPlane.Methods.SubagentsSend do
   @behaviour LemonControlPlane.Method
 
   alias LemonControlPlane.Methods.SubagentSupport, as: Support
-  alias LemonCore.AgentRuntime
+  alias CodingAgent.ControlPlaneProvider
 
   @impl true
   def name, do: "subagents.send"
@@ -323,7 +323,7 @@ defmodule LemonControlPlane.Methods.SubagentsSend do
     with {:ok, key} <- Support.session_key(params),
          {:ok, task_id} <- Support.task_id(params),
          {:ok, message} <- Support.message(params) do
-      case AgentRuntime.mutate(:subagent_send, [key, task_id, message]) do
+      case ControlPlaneProvider.mutate(:subagent_send, [key, task_id, message]) do
         {:ok, delivery} ->
           case Support.project_delivery(task_id, delivery) do
             {:ok, payload} -> {:ok, payload}
@@ -365,7 +365,7 @@ defmodule LemonControlPlane.Methods.SubagentsCancel do
   def handle(params, _ctx) do
     with {:ok, key} <- Support.session_key(params),
          {:ok, task_id} <- Support.task_id(params) do
-      case LemonCore.AgentRuntime.mutate(:subagent_cancel, [key, task_id]) do
+      case CodingAgent.ControlPlaneProvider.mutate(:subagent_cancel, [key, task_id]) do
         :ok -> {:ok, %{"taskId" => task_id, "cancelled" => true}}
         {:error, reason} -> Support.error(reason)
         _other -> Support.error(:outcome_unknown)

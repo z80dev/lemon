@@ -14,7 +14,7 @@ defmodule LemonControlPlane.Methods.SessionsEvents do
   alias LemonControlPlane.Auth.Authorize
   alias LemonControlPlane.{Connections, EventBridge}
   alias LemonControlPlane.Methods.NativeSessions
-  alias LemonCore.AgentRuntime
+  alias CodingAgent.ControlPlaneProvider
 
   @impl true
   def name, do: "sessions.events"
@@ -29,7 +29,7 @@ defmodule LemonControlPlane.Methods.SessionsEvents do
          {:ok, cursor} <- cursor(params["cursor"]),
          {:ok, limit} <- NativeSessions.integer(params, "limit", 50, 1, 100),
          {:ok, _scopes} <- authorize(ctx),
-         result <- AgentRuntime.query(:session_event_replay, [key, cursor, limit]),
+         result <- ControlPlaneProvider.query(:session_event_replay, [key, cursor, limit]),
          {:ok, scopes} <- authorize(ctx) do
       project(key, cursor, limit, result, scopes)
     end

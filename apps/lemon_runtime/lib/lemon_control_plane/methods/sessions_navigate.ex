@@ -7,7 +7,7 @@ defmodule LemonControlPlane.Methods.SessionsNavigate do
   """
   @behaviour LemonControlPlane.Method
 
-  alias LemonCore.AgentRuntime
+  alias CodingAgent.ControlPlaneProvider
   alias LemonControlPlane.Methods.NativeSessions
 
   @impl true
@@ -21,7 +21,12 @@ defmodule LemonControlPlane.Methods.SessionsNavigate do
     with {:ok, key, cwd} <- NativeSessions.target(params),
          {:ok, entry_id} <- NativeSessions.string(params, "entryId", 256),
          {:ok, summarize} <- NativeSessions.boolean(params, "summarize", false) do
-      case AgentRuntime.mutate(:session_navigate, [key, cwd, entry_id, [summarize: summarize]]) do
+      case ControlPlaneProvider.mutate(:session_navigate, [
+             key,
+             cwd,
+             entry_id,
+             [summarize: summarize]
+           ]) do
         {:ok, result} when is_map(result) ->
           {:ok,
            result

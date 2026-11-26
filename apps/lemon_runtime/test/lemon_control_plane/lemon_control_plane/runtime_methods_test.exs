@@ -2,14 +2,14 @@ defmodule LemonControlPlane.RuntimeMethodsTest do
   use ExUnit.Case, async: false
 
   setup do
-    original = Application.get_env(:lemon_core, :agent_runtime_provider)
-    Application.delete_env(:lemon_core, :agent_runtime_provider)
+    original = Application.get_env(:coding_agent, :control_plane_provider)
+    Application.put_env(:coding_agent, :control_plane_provider, nil)
 
     on_exit(fn ->
       if is_nil(original) do
-        Application.delete_env(:lemon_core, :agent_runtime_provider)
+        Application.delete_env(:coding_agent, :control_plane_provider)
       else
-        Application.put_env(:lemon_core, :agent_runtime_provider, original)
+        Application.put_env(:coding_agent, :control_plane_provider, original)
       end
     end)
 

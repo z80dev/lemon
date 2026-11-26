@@ -15,9 +15,6 @@ defmodule LemonChannels.Adapters.Telegram.TransportFakeApiTest do
   alias LemonCore.Events.ApprovalPending
 
   defmodule FakeApiTestRouter do
-    use LemonCore.RouterBridge.Router
-    use LemonCore.RouterBridge.RunOrchestrator
-
     def handle_inbound(msg) do
       if pid = :persistent_term.get({__MODULE__, :pid}, nil) do
         send(pid, {:inbound, msg})
@@ -110,11 +107,11 @@ defmodule LemonChannels.Adapters.Telegram.TransportFakeApiTest do
     stop_transport()
     FakeAPI.reset()
 
-    old_router_bridge = Application.get_env(:lemon_core, :router_bridge)
+    old_router_bridge = LemonRouter.TestHelper.snapshot()
     :persistent_term.put({FakeApiTestRouter, :pid}, self())
 
     :ok =
-      LemonCore.RouterBridge.configure(
+      LemonRouter.TestHelper.configure(
         router: FakeApiTestRouter,
         run_orchestrator: FakeApiTestRouter
       )
@@ -306,17 +303,13 @@ defmodule LemonChannels.Adapters.Telegram.TransportFakeApiTest do
       foreign_chat_id = 310_011
       gateway_config_key = :gateway_test_config
       previous_gateway_config = Application.get_env(:lemon_core, gateway_config_key)
-      previous_runtime = Application.get_env(:lemon_core, :agent_runtime_provider)
+      previous_runtime = Application.get_env(:coding_agent, :control_plane_provider)
 
       Application.put_env(:lemon_core, gateway_config_key, %{
         telegram: %{bot_token: "fake-token", api_mod: FakeAPI}
       })
 
-      Application.put_env(
-        :lemon_core,
-        :agent_runtime_provider,
-        FakeBackgroundRuntime
-      )
+      Application.put_env(:coding_agent, :control_plane_provider, FakeBackgroundRuntime)
 
       :persistent_term.put({FakeBackgroundRuntime, :test_pid}, self())
 
@@ -328,9 +321,9 @@ defmodule LemonChannels.Adapters.Telegram.TransportFakeApiTest do
         end
 
         if previous_runtime do
-          Application.put_env(:lemon_core, :agent_runtime_provider, previous_runtime)
+          Application.put_env(:coding_agent, :control_plane_provider, previous_runtime)
         else
-          Application.delete_env(:lemon_core, :agent_runtime_provider)
+          Application.delete_env(:coding_agent, :control_plane_provider)
         end
       end)
 
@@ -568,8 +561,7 @@ defmodule LemonChannels.Adapters.Telegram.TransportFakeApiTest do
     Telegram.Transport.start_link(config: config)
   end
 
-  defp restore_router_bridge(nil), do: Application.delete_env(:lemon_core, :router_bridge)
-  defp restore_router_bridge(config), do: Application.put_env(:lemon_core, :router_bridge, config)
+  defp restore_router_bridge(snapshot), do: LemonRouter.TestHelper.restore(snapshot)
 
   defp stop_transport do
     if pid = Process.whereis(LemonChannels.Adapters.Telegram.Transport) do

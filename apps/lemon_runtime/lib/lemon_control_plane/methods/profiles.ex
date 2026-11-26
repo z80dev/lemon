@@ -444,7 +444,7 @@ defmodule LemonControlPlane.Methods.ProfileChat do
            ) do
       request = base_request
 
-      case ChatSubmission.submit(request, &LemonCore.RouterBridge.submit_run_with_receipt/1) do
+      case ChatSubmission.submit(request, &LemonRouter.submit_run_with_receipt/1) do
         {:ok, receipt} ->
           {:ok,
            Map.merge(receipt, %{

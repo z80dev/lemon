@@ -15,9 +15,6 @@ defmodule LemonChannels.Adapters.Discord.ComponentAuthorityTest do
   @gateway_config_key :gateway_test_config
 
   defmodule Router do
-    use LemonCore.RouterBridge.Router
-    use LemonCore.RouterBridge.RunOrchestrator
-
     def submit(request) do
       notify({:submit_run, request})
       {:ok, "run_#{System.unique_integer([:positive])}"}
@@ -56,11 +53,11 @@ defmodule LemonChannels.Adapters.Discord.ComponentAuthorityTest do
     parent = self()
     :ok = LemonCore.Dedupe.Ets.init(:lemon_channels_discord_dedupe)
 
-    previous_bridge = Application.get_env(:lemon_core, :router_bridge)
+    previous_bridge = LemonRouter.TestHelper.snapshot()
     previous_gateway = Application.get_env(:lemon_core, @gateway_config_key)
     previous_test_mode = Application.get_env(:lemon_core, :config_test_mode)
     :persistent_term.put({Router, :pid}, parent)
-    :ok = LemonCore.RouterBridge.configure(router: Router, run_orchestrator: Router)
+    :ok = LemonRouter.TestHelper.configure(router: Router, run_orchestrator: Router)
     Application.put_env(:lemon_core, :config_test_mode, true)
 
     Application.put_env(:lemon_core, @gateway_config_key, %{
@@ -80,7 +77,7 @@ defmodule LemonChannels.Adapters.Discord.ComponentAuthorityTest do
       Application.delete_env(:lemon_channels, :discord_interaction_responder)
       :persistent_term.erase({Router, :pid})
       :persistent_term.erase({Router, :owner})
-      restore(:lemon_core, :router_bridge, previous_bridge)
+      LemonRouter.TestHelper.restore(previous_bridge)
       restore(:lemon_core, @gateway_config_key, previous_gateway)
       restore(:lemon_core, :config_test_mode, previous_test_mode)
     end)

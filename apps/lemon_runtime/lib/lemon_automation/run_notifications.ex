@@ -6,7 +6,7 @@ defmodule LemonAutomation.RunNotifications do
   """
   alias LemonAutomation.{GoalStore, KanbanStore}
   alias LemonAutomation.{CronDelivery, CronJob, CronStore}
-  alias LemonCore.ChannelSupervision
+  alias LemonChannels.Supervision
   alias LemonCore.Config.Modular
   require Logger
 
@@ -277,12 +277,12 @@ defmodule LemonAutomation.RunNotifications do
   defp bind(:none, _params), do: :ok
 
   defp bind({:ok, target}, params),
-    do: ChannelSupervision.bind_run(params.run_id, params.session_key, target)
+    do: invoke_supervision(:bind_run, [params.run_id, params.session_key, target], :mutation)
 
   defp bound_target(nil, _session, fallback), do: fallback
 
   defp bound_target(run_id, session, fallback) do
-    case ChannelSupervision.target_for_run(run_id, session) do
+    case invoke_supervision(:target_for_run, [run_id, session], :query) do
       :none -> fallback
       result -> result
     end
@@ -291,7 +291,7 @@ defmodule LemonAutomation.RunNotifications do
   defp deliver(:none, _notice), do: :ok
 
   defp deliver({:ok, target}, notice) do
-    result = ChannelSupervision.notify(target, notice)
+    result = invoke_supervision(:notify, [target, notice], :mutation)
 
     if result != :ok,
       do:
@@ -303,6 +303,42 @@ defmodule LemonAutomation.RunNotifications do
   end
 
   defp deliver({:error, _} = error, _notice), do: error
+
+  defp invoke_supervision(function, args, kind) do
+    module = Application.get_env(:lemon_automation, :channel_supervision, Supervision)
+
+    result =
+      if is_atom(module) and not is_nil(module) and Code.ensure_loaded?(module) and
+           function_exported?(module, function, length(args)) do
+        try do
+          apply(module, function, args)
+        rescue
+          _ -> supervision_failed(kind)
+        catch
+          _, _ -> supervision_failed(kind)
+        end
+      else
+        {:error, :channels_unavailable}
+      end
+
+    normalize_supervision(result, kind)
+  end
+
+  defp normalize_supervision(:ok, :mutation), do: :ok
+  defp normalize_supervision(:none, :query), do: :none
+
+  defp normalize_supervision(
+         {:ok, %{channel_id: channel_id, account_id: account_id, peer: peer} = target},
+         :query
+       )
+       when is_binary(channel_id) and is_binary(account_id) and is_map(peer),
+       do: {:ok, target}
+
+  defp normalize_supervision({:error, reason}, _) when is_atom(reason), do: {:error, reason}
+  defp normalize_supervision(_, kind), do: supervision_failed(kind)
+
+  defp supervision_failed(:mutation), do: {:error, :outcome_unknown}
+  defp supervision_failed(:query), do: {:error, :query_failed}
 
   defp terminal_status(:completed), do: :completed
   defp terminal_status(status) when status in [:aborted, :cancelled], do: :cancelled

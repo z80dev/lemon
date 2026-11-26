@@ -51,7 +51,7 @@ defmodule LemonCli.ProfileCommandTest do
     File.mkdir_p!(state)
 
     previous_paths = Application.get_env(:lemon_core, :paths)
-    previous_bridge = Application.get_env(:lemon_core, :router_bridge)
+    previous_orchestrator = Application.fetch_env(:lemon_router, :run_orchestrator)
     previous_control_plane_client = Application.get_env(:lemon_cli, :control_plane_client)
 
     previous_submit_result =
@@ -69,15 +69,16 @@ defmodule LemonCli.ProfileCommandTest do
       {:ok, "run-profile-cli"}
     )
 
-    :ok =
-      LemonCore.RouterBridge.configure(
-        run_orchestrator: LemonCli.ProfileCommandTestRouter,
-        router: previous_bridge && previous_bridge[:router]
-      )
+    Application.put_env(:lemon_router, :run_orchestrator, LemonCli.ProfileCommandTestRouter)
 
     on_exit(fn ->
       restore_env(:lemon_core, :paths, previous_paths)
-      restore_env(:lemon_core, :router_bridge, previous_bridge)
+
+      case previous_orchestrator do
+        {:ok, value} -> Application.put_env(:lemon_router, :run_orchestrator, value)
+        :error -> Application.delete_env(:lemon_router, :run_orchestrator)
+      end
+
       restore_env(:lemon_cli, :control_plane_client, previous_control_plane_client)
       restore_env(:lemon_cli, :profile_command_test_submit_result, previous_submit_result)
 
@@ -210,7 +211,7 @@ defmodule LemonCli.ProfileCommandTest do
   end
 
   test "one-shot profile chat falls back to the running control plane without cwd override" do
-    :ok = LemonCore.RouterBridge.configure(run_orchestrator: nil)
+    Application.put_env(:lemon_router, :run_orchestrator, nil)
 
     Application.put_env(
       :lemon_cli,
@@ -310,7 +311,7 @@ defmodule LemonCli.ProfileCommandTest do
 
   test "profile chat treats a malformed control-plane acknowledgement as outcome unknown" do
     secret = "profile-control-plane-secret-#{System.unique_integer([:positive])}"
-    :ok = LemonCore.RouterBridge.configure(run_orchestrator: nil)
+    Application.put_env(:lemon_router, :run_orchestrator, nil)
 
     Application.put_env(
       :lemon_cli,
@@ -340,7 +341,7 @@ defmodule LemonCli.ProfileCommandTest do
 
   test "profile chat distinguishes a sanitized explicit control-plane rejection" do
     secret = "profile-rpc-rejection-secret-#{System.unique_integer([:positive])}"
-    :ok = LemonCore.RouterBridge.configure(run_orchestrator: nil)
+    Application.put_env(:lemon_router, :run_orchestrator, nil)
 
     Application.put_env(
       :lemon_cli,
@@ -374,7 +375,7 @@ defmodule LemonCli.ProfileCommandTest do
 
   test "profile chat preserves an explicit server-side unknown outcome" do
     secret = "profile-rpc-unknown-secret-#{System.unique_integer([:positive])}"
-    :ok = LemonCore.RouterBridge.configure(run_orchestrator: nil)
+    Application.put_env(:lemon_router, :run_orchestrator, nil)
 
     Application.put_env(
       :lemon_cli,
@@ -411,7 +412,7 @@ defmodule LemonCli.ProfileCommandTest do
   test "profile chat preserves only the bounded run id from the new unknown wire error" do
     run_id = "run-profile-wire-unknown-#{System.unique_integer([:positive])}"
     secret = "profile-wire-details-secret-#{System.unique_integer([:positive])}"
-    :ok = LemonCore.RouterBridge.configure(run_orchestrator: nil)
+    Application.put_env(:lemon_router, :run_orchestrator, nil)
 
     Application.put_env(
       :lemon_cli,
@@ -452,7 +453,7 @@ defmodule LemonCli.ProfileCommandTest do
 
   test "profile chat reports pre-request control-plane unavailability as not submitted" do
     secret = "profile-connect-secret-#{System.unique_integer([:positive])}"
-    :ok = LemonCore.RouterBridge.configure(run_orchestrator: nil)
+    Application.put_env(:lemon_router, :run_orchestrator, nil)
 
     Application.put_env(
       :lemon_cli,

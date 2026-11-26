@@ -10,9 +10,6 @@ defmodule LemonChannels.Adapters.Telegram.TransportCommandAuthorityTest do
   alias LemonAgent.Checkpoint
 
   defmodule TestRouter do
-    use LemonCore.RouterBridge.Router
-    use LemonCore.RouterBridge.RunOrchestrator
-
     def handle_inbound(_msg), do: :ok
 
     def submit(%LemonCore.RunRequest{} = request) do
@@ -70,7 +67,7 @@ defmodule LemonChannels.Adapters.Telegram.TransportCommandAuthorityTest do
     end
 
     stop_transport()
-    old_router_bridge = Application.get_env(:lemon_core, :router_bridge)
+    old_router_bridge = LemonRouter.TestHelper.snapshot()
     old_gateway_env = Application.get_env(:lemon_core, @gateway_config_key)
 
     :persistent_term.put({TestRouter, :pid}, self())
@@ -81,7 +78,7 @@ defmodule LemonChannels.Adapters.Telegram.TransportCommandAuthorityTest do
       {:error, :already_registered} -> :ok
     end
 
-    :ok = LemonCore.RouterBridge.configure(router: TestRouter, run_orchestrator: TestRouter)
+    :ok = LemonRouter.TestHelper.configure(router: TestRouter, run_orchestrator: TestRouter)
 
     on_exit(fn ->
       stop_transport()
@@ -90,9 +87,7 @@ defmodule LemonChannels.Adapters.Telegram.TransportCommandAuthorityTest do
       :persistent_term.erase({TestRouter, :pid})
       _ = LemonChannels.Registry.unregister("telegram")
 
-      if old_router_bridge,
-        do: Application.put_env(:lemon_core, :router_bridge, old_router_bridge),
-        else: Application.delete_env(:lemon_core, :router_bridge)
+      LemonRouter.TestHelper.restore(old_router_bridge)
 
       if old_gateway_env,
         do: Application.put_env(:lemon_core, @gateway_config_key, old_gateway_env),

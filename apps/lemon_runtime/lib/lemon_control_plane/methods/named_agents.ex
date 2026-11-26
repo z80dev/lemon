@@ -8,7 +8,7 @@ defmodule LemonControlPlane.Methods.NamedAgents do
   """
 
   alias LemonControlPlane.Auth.Authorize
-  alias LemonCore.AgentMessaging
+  alias LemonRouter.AgentMessaging
 
   def handle(action, params, ctx, required_scope) do
     params = params || %{}

@@ -84,13 +84,13 @@ defmodule LemonControlPlane.Methods.ProcessJobsTest do
   end
 
   setup do
-    previous = Application.get_env(:lemon_core, :agent_runtime_provider)
-    Application.put_env(:lemon_core, :agent_runtime_provider, Runtime)
+    previous = Application.get_env(:coding_agent, :control_plane_provider)
+    Application.put_env(:coding_agent, :control_plane_provider, Runtime)
 
     on_exit(fn ->
       if previous,
-        do: Application.put_env(:lemon_core, :agent_runtime_provider, previous),
-        else: Application.delete_env(:lemon_core, :agent_runtime_provider)
+        do: Application.put_env(:coding_agent, :control_plane_provider, previous),
+        else: Application.delete_env(:coding_agent, :control_plane_provider)
     end)
   end
 

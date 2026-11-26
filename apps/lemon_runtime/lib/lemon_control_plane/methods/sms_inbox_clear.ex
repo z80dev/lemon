@@ -13,7 +13,9 @@ defmodule LemonControlPlane.Methods.SmsInboxClear do
 
   @behaviour LemonControlPlane.Method
 
-  alias LemonCore.EngineInfoBridge
+  require Logger
+
+  alias LemonGateway.Sms.Inbox
 
   @impl true
   def name, do: "sms.inbox.clear"
@@ -53,7 +55,7 @@ defmodule LemonControlPlane.Methods.SmsInboxClear do
   defp validate(_params), do: {:error, {:invalid_params, "Expected clear parameters", nil}}
 
   defp preview do
-    case EngineInfoBridge.sms_inbox_preview_clear() do
+    case call_sms_inbox(:preview_clear, [], {:error, :unavailable}) do
       {:ok, %{holder: holder, released: released, confirm_token: token}} ->
         {:ok,
          %{"dryRun" => true, "holder" => holder, "released" => released, "confirmToken" => token}}
@@ -64,7 +66,7 @@ defmodule LemonControlPlane.Methods.SmsInboxClear do
   end
 
   defp confirm(holder, token) do
-    case EngineInfoBridge.sms_inbox_confirm_clear(holder, token) do
+    case call_sms_inbox(:confirm_clear, [holder, token], {:error, :outcome_unknown}) do
       :ok ->
         {:ok, %{"dryRun" => false, "holder" => holder, "cleared" => true}}
 
@@ -87,6 +89,45 @@ defmodule LemonControlPlane.Methods.SmsInboxClear do
         unavailable(reason)
     end
   end
+
+  defp call_sms_inbox(function, args, on_failure) do
+    inbox = Application.get_env(:lemon_control_plane, :sms_inbox, Inbox)
+
+    if is_atom(inbox) and not is_nil(inbox) and Code.ensure_loaded?(inbox) and
+         is_pid(Process.whereis(inbox)) and function_exported?(inbox, function, length(args)) do
+      apply(inbox, function, args)
+    else
+      {:error, :unavailable}
+    end
+  rescue
+    _ ->
+      log_inbox_failure(function, args, :error, :exception)
+      on_failure
+  catch
+    :exit, reason ->
+      log_inbox_failure(function, args, :warning, exit_class(reason))
+      on_failure
+
+    :throw, _ ->
+      log_inbox_failure(function, args, :error, :throw)
+      on_failure
+  end
+
+  defp log_inbox_failure(function, args, level, failure_class) do
+    inbox = Application.get_env(:lemon_control_plane, :sms_inbox, Inbox) || Inbox
+
+    Logger.log(
+      level,
+      "SmsInboxClear callback failed callback=#{Exception.format_mfa(inbox, function, length(args))} " <>
+        "failure_class=#{failure_class}"
+    )
+  end
+
+  defp exit_class(:noproc), do: :no_process
+  defp exit_class({:noproc, _}), do: :no_process
+  defp exit_class(:timeout), do: :timeout
+  defp exit_class({:timeout, _}), do: :timeout
+  defp exit_class(_), do: :exit
 
   defp unavailable(_reason),
     do:

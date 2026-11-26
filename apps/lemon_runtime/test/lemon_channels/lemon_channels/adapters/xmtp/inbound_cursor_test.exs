@@ -13,9 +13,6 @@ defmodule LemonChannels.Adapters.Xmtp.InboundCursorTest do
   @inbox "inbox-cursor-friend"
 
   defmodule CursorRouter do
-    use LemonCore.RouterBridge.Router
-    use LemonCore.RouterBridge.RunOrchestrator
-
     def handle_inbound(_msg), do: :ok
 
     def submit(%LemonCore.RunRequest{} = request) do
@@ -28,19 +25,16 @@ defmodule LemonChannels.Adapters.Xmtp.InboundCursorTest do
   end
 
   defmodule RejectingRouter do
-    use LemonCore.RouterBridge.Router
-    use LemonCore.RouterBridge.RunOrchestrator
-
     def handle_inbound(_msg), do: :ok
     def submit(_request), do: {:error, :unavailable}
   end
 
   setup do
     stop_transport()
-    old_router_bridge = Application.get_env(:lemon_core, :router_bridge)
+    old_router_bridge = LemonRouter.TestHelper.snapshot()
     old_gateway_env = Application.get_env(:lemon_core, @gateway_config_key)
     :persistent_term.put({CursorRouter, :pid}, self())
-    :ok = LemonCore.RouterBridge.configure(router: CursorRouter, run_orchestrator: CursorRouter)
+    :ok = LemonRouter.TestHelper.configure(router: CursorRouter, run_orchestrator: CursorRouter)
 
     Application.put_env(:lemon_core, @gateway_config_key, %{
       enable_xmtp: true,
@@ -50,7 +44,7 @@ defmodule LemonChannels.Adapters.Xmtp.InboundCursorTest do
     on_exit(fn ->
       stop_transport()
       :persistent_term.erase({CursorRouter, :pid})
-      restore_env(:lemon_core, :router_bridge, old_router_bridge)
+      LemonRouter.TestHelper.restore(old_router_bridge)
       restore_env(:lemon_core, @gateway_config_key, old_gateway_env)
     end)
 
@@ -119,11 +113,11 @@ defmodule LemonChannels.Adapters.Xmtp.InboundCursorTest do
     :persistent_term.put({CursorRouter, :pid}, nil)
 
     :ok =
-      LemonCore.RouterBridge.configure(router: RejectingRouter, run_orchestrator: RejectingRouter)
+      LemonRouter.TestHelper.configure(router: RejectingRouter, run_orchestrator: RejectingRouter)
 
     send(pid, {:xmtp_bridge_event, message("conv-floor", 2)})
     assert %{cursor_floors: %{"conv-floor" => {2, _}}} = :sys.get_state(pid)
-    :ok = LemonCore.RouterBridge.configure(router: CursorRouter, run_orchestrator: CursorRouter)
+    :ok = LemonRouter.TestHelper.configure(router: CursorRouter, run_orchestrator: CursorRouter)
     :persistent_term.put({CursorRouter, :pid}, self())
     send(pid, {:xmtp_bridge_event, message("conv-floor", 3)})
     assert_receive {:submitted, "hello 3", _, _}, 1_000

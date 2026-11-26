@@ -35,12 +35,9 @@ defmodule LemonChannels.Adapters.Telegram.TransportGoalTest do
 
   # The automation provider with the goal loop manager replaced by `BlockingLoop`.
   defmodule Commands do
-    @behaviour LemonCore.AutomationCommands
-
-    @impl true
     def handle(command, args, opts),
       do:
-        LemonAutomation.ChatCommands.handle(
+        LemonAutomation.ChatCommands.do_handle(
           command,
           args,
           Keyword.put(opts, :loop_module, BlockingLoop)
@@ -63,9 +60,9 @@ defmodule LemonChannels.Adapters.Telegram.TransportGoalTest do
 
     {:ok, _} = Application.ensure_all_started(:lemon_runtime)
     previous_gateway = Application.get_env(:lemon_core, @gateway_config_key)
-    previous_commands = LemonCore.AutomationCommands.provider()
+    previous_commands = Application.get_env(:lemon_automation, :chat_commands_impl)
     :persistent_term.put({BlockingLoop, :pid}, self())
-    :ok = LemonCore.AutomationCommands.register(Commands)
+    Application.put_env(:lemon_automation, :chat_commands_impl, Commands)
 
     Application.put_env(:lemon_core, @gateway_config_key, %{
       telegram: %{bot_token: "fake-token", api_mod: FakeAPI},
@@ -78,7 +75,7 @@ defmodule LemonChannels.Adapters.Telegram.TransportGoalTest do
       FakeAPI.reset()
       :persistent_term.erase({BlockingLoop, :pid})
       restore_env(:lemon_core, @gateway_config_key, previous_gateway)
-      :ok = LemonCore.AutomationCommands.register(previous_commands)
+      restore_env(:lemon_automation, :chat_commands_impl, previous_commands)
       File.rm_rf!(root)
     end)
 

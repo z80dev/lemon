@@ -26,7 +26,7 @@ defmodule LemonControlPlane.Methods.SessionsActive do
     if is_nil(session_key) or session_key == "" do
       {:error, {:invalid_request, "sessionKey is required", nil}}
     else
-      case LemonCore.RouterBridge.active_run(session_key) do
+      case LemonRouter.active_run(session_key) do
         {:ok, run_id} ->
           {:ok, response(session_key, run_id)}
 

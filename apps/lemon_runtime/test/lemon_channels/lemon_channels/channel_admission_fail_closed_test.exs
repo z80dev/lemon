@@ -47,9 +47,6 @@ defmodule LemonChannels.ChannelAdmissionFailClosedTest do
   end
 
   defmodule FakeRouter do
-    use LemonCore.RouterBridge.Router
-    use LemonCore.RouterBridge.RunOrchestrator
-
     def submit(run_request) do
       send(:persistent_term.get({__MODULE__, :test_pid}), {:submit_run, run_request})
       {:ok, "run_fail_closed_#{System.unique_integer([:positive])}"}
@@ -85,12 +82,12 @@ defmodule LemonChannels.ChannelAdmissionFailClosedTest do
     %{backend: EtsBackend} = :sys.get_state(Store)
     :sys.replace_state(Store, &%{&1 | backend: FaultBackend})
 
-    previous_bridge = Application.get_env(:lemon_core, :router_bridge)
+    previous_bridge = LemonRouter.TestHelper.snapshot()
     previous_gateway = Application.get_env(:lemon_core, @gateway_config_key)
     previous_test_mode = Application.get_env(:lemon_core, :config_test_mode)
 
     :persistent_term.put({FakeRouter, :test_pid}, self())
-    :ok = LemonCore.RouterBridge.configure(router: FakeRouter, run_orchestrator: FakeRouter)
+    :ok = LemonRouter.TestHelper.configure(router: FakeRouter, run_orchestrator: FakeRouter)
     Application.put_env(:lemon_core, :config_test_mode, true)
 
     Application.put_env(:lemon_core, @gateway_config_key, %{
@@ -108,7 +105,7 @@ defmodule LemonChannels.ChannelAdmissionFailClosedTest do
 
       :sys.replace_state(Store, &%{&1 | backend: EtsBackend})
       :persistent_term.erase({FakeRouter, :test_pid})
-      restore_env(:lemon_core, :router_bridge, previous_bridge)
+      LemonRouter.TestHelper.restore(previous_bridge)
       restore_env(:lemon_core, @gateway_config_key, previous_gateway)
       restore_env(:lemon_core, :config_test_mode, previous_test_mode)
     end)

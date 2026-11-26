@@ -11,8 +11,6 @@ defmodule LemonControlPlane.A2A.RunnerTest do
   alias LemonSkills.A2A.Protocol
 
   defmodule BlockingSubmitter do
-    use LemonCore.RouterBridge.RunOrchestrator
-
     @owner_key {__MODULE__, :owner}
 
     def set_owner(owner), do: :persistent_term.put(@owner_key, owner)
@@ -35,8 +33,6 @@ defmodule LemonControlPlane.A2A.RunnerTest do
   end
 
   defmodule AbortRouter do
-    use LemonCore.RouterBridge.Router
-
     @owner_key {__MODULE__, :owner}
     @result_key {__MODULE__, :result}
 
@@ -61,7 +57,7 @@ defmodule LemonControlPlane.A2A.RunnerTest do
 
   setup do
     previous_config = Application.get_env(:lemon_control_plane, :a2a_config)
-    previous_bridge = Application.get_env(:lemon_core, :router_bridge)
+    previous_bridge = LemonRouter.TestHelper.snapshot()
 
     previous_loopback =
       Application.get_env(:lemon_control_plane, :allow_unauthenticated_loopback_operator)
@@ -93,14 +89,14 @@ defmodule LemonControlPlane.A2A.RunnerTest do
     end
 
     :ok =
-      LemonCore.RouterBridge.configure(
+      LemonRouter.TestHelper.configure(
         run_orchestrator: BlockingSubmitter,
         router: AbortRouter
       )
 
     on_exit(fn ->
       restore_env(:lemon_control_plane, :a2a_config, previous_config)
-      restore_env(:lemon_core, :router_bridge, previous_bridge)
+      LemonRouter.TestHelper.restore(previous_bridge)
 
       restore_env(
         :lemon_control_plane,

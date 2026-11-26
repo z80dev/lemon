@@ -9,9 +9,6 @@ defmodule LemonChannels.Adapters.Telegram.TransportTopicTest do
   alias LemonCore.ProjectBindingStore
 
   defmodule TestRouter do
-    use LemonCore.RouterBridge.Router
-    use LemonCore.RouterBridge.RunOrchestrator
-
     def handle_inbound(msg) do
       if pid = :persistent_term.get({__MODULE__, :pid}, nil) do
         send(pid, {:inbound, msg})
@@ -111,7 +108,7 @@ defmodule LemonChannels.Adapters.Telegram.TransportTopicTest do
 
     stop_transport()
 
-    old_router_bridge = Application.get_env(:lemon_core, :router_bridge)
+    old_router_bridge = LemonRouter.TestHelper.snapshot()
     old_gateway_env = Application.get_env(:lemon_core, @gateway_config_key)
 
     :persistent_term.put({TestRouter, :pid}, self())
@@ -124,7 +121,7 @@ defmodule LemonChannels.Adapters.Telegram.TransportTopicTest do
       {:error, :already_registered} -> :ok
     end
 
-    :ok = LemonCore.RouterBridge.configure(router: TestRouter, run_orchestrator: TestRouter)
+    :ok = LemonRouter.TestHelper.configure(router: TestRouter, run_orchestrator: TestRouter)
 
     set_bindings([])
 
@@ -497,8 +494,7 @@ defmodule LemonChannels.Adapters.Telegram.TransportTopicTest do
     Application.put_env(:lemon_core, @gateway_config_key, env)
   end
 
-  defp restore_router_bridge(nil), do: Application.delete_env(:lemon_core, :router_bridge)
-  defp restore_router_bridge(config), do: Application.put_env(:lemon_core, :router_bridge, config)
+  defp restore_router_bridge(snapshot), do: LemonRouter.TestHelper.restore(snapshot)
 
   defp group_message_update(chat_id, text) do
     %{

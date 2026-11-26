@@ -10,7 +10,8 @@ defmodule LemonChannels.UserPromptSurface do
 
   alias LemonChannels.Adapters.Discord.StatusRenderer
   alias LemonChannels.RemoteApproval
-  alias LemonCore.{AgentRuntime, Bus, Event}
+  alias CodingAgent.ControlPlaneProvider
+  alias LemonCore.{Bus, Event}
 
   @deadline 300_000
 
@@ -73,7 +74,12 @@ defmodule LemonChannels.UserPromptSurface do
     :ok = Bus.subscribe(Bus.run_topic(request.run_id))
 
     result =
-      AgentRuntime.mutate(:user_prompt_bind, [key, self(), true, [max_timeout_ms: @deadline]])
+      ControlPlaneProvider.mutate(:user_prompt_bind, [
+        key,
+        self(),
+        true,
+        [max_timeout_ms: @deadline]
+      ])
 
     run = %{
       session_key: key,
@@ -291,7 +297,7 @@ defmodule LemonChannels.UserPromptSurface do
 
   defp resolve(prompt, response),
     do:
-      AgentRuntime.mutate(:user_prompt_resolve, [
+      ControlPlaneProvider.mutate(:user_prompt_resolve, [
         prompt.public["promptId"],
         prompt.session_key,
         prompt.public["runId"],
@@ -308,7 +314,7 @@ defmodule LemonChannels.UserPromptSurface do
         _ = Bus.unsubscribe(Bus.run_topic(id))
 
         if not Enum.any?(runs, fn {_, r} -> r.session_key == run.session_key end),
-          do: AgentRuntime.mutate(:user_prompt_bind, [run.session_key, self(), false])
+          do: ControlPlaneProvider.mutate(:user_prompt_bind, [run.session_key, self(), false])
 
         prompts = Map.reject(state.prompts, fn {_, p} -> p.public["runId"] == id end)
         %{state | runs: runs, prompts: prompts}

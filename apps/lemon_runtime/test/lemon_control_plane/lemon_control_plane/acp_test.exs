@@ -79,7 +79,7 @@ defmodule LemonControlPlane.ACPTest do
       Enum.map(
         [:acp_submitter, :acp_waiter, :acp_canceller],
         &{:lemon_control_plane, &1}
-      ) ++ [{:lemon_core, :agent_runtime_provider}]
+      ) ++ [{:coding_agent, :control_plane_provider}]
 
     previous = Map.new(keys, fn {app, key} -> {{app, key}, Application.get_env(app, key)} end)
 
@@ -1159,7 +1159,7 @@ defmodule LemonControlPlane.ACPTest do
   end
 
   test "an unavailable planning runtime cannot toggle plan mode" do
-    Application.delete_env(:lemon_core, :agent_runtime_provider)
+    Application.put_env(:coding_agent, :control_plane_provider, nil)
     id = new_session()
 
     assert {:error, -32_000, "native session planning is unavailable"} =
@@ -1222,7 +1222,7 @@ defmodule LemonControlPlane.ACPTest do
   test "/context shows the server breakdown and a matching usage update" do
     :persistent_term.put({ContextRuntime, :observer}, self())
     :persistent_term.put({ContextRuntime, :result}, :report)
-    :ok = Application.put_env(:lemon_core, :agent_runtime_provider, ContextRuntime)
+    :ok = Application.put_env(:coding_agent, :control_plane_provider, ContextRuntime)
     parent = self()
 
     {:ok, %{"result" => %{"sessionId" => id}}} =
@@ -1326,7 +1326,7 @@ defmodule LemonControlPlane.ACPTest do
 
   test "file commands are advertised after built-ins and submitted verbatim" do
     :persistent_term.put({CommandsRuntime, :observer}, self())
-    :ok = Application.put_env(:lemon_core, :agent_runtime_provider, CommandsRuntime)
+    :ok = Application.put_env(:coding_agent, :control_plane_provider, CommandsRuntime)
     parent = self()
 
     Application.put_env(:lemon_control_plane, :acp_submitter, fn request ->
@@ -1374,7 +1374,7 @@ defmodule LemonControlPlane.ACPTest do
   defp start_plan_runtime do
     :ets.new(PlanRuntime, [:named_table, :public, :set])
     :ets.insert(PlanRuntime, {:observer, self()})
-    :ok = Application.put_env(:lemon_core, :agent_runtime_provider, PlanRuntime)
+    :ok = Application.put_env(:coding_agent, :control_plane_provider, PlanRuntime)
   end
 
   test "unknown sessions and unsupported configuration fail closed" do
@@ -1477,7 +1477,7 @@ defmodule LemonControlPlane.ACPTest do
   end
 
   test "replay reconciles interrupted tools only from finalized durable runs" do
-    :ok = Application.put_env(:lemon_core, :agent_runtime_provider, InterruptedHistory)
+    :ok = Application.put_env(:coding_agent, :control_plane_provider, InterruptedHistory)
     id = new_session()
     session = get_acp_session!(id)
     run_id = LemonCore.Id.run_id()

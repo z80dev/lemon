@@ -20,9 +20,6 @@ defmodule LemonChannels.Adapters.Xmtp.BridgeConsentTest do
   @gateway_config_key :gateway_test_config
 
   defmodule ConsentRouter do
-    use LemonCore.RouterBridge.Router
-    use LemonCore.RouterBridge.RunOrchestrator
-
     def handle_inbound(_msg), do: :ok
 
     def submit(%LemonCore.RunRequest{} = request) do
@@ -75,17 +72,17 @@ defmodule LemonChannels.Adapters.Xmtp.BridgeConsentTest do
        %{tmp_dir: tmp_dir} do
     sdk = write_fake_sdk(tmp_dir)
     stop_transport()
-    old_router_bridge = Application.get_env(:lemon_core, :router_bridge)
+    old_router_bridge = LemonRouter.TestHelper.snapshot()
     old_gateway_env = Application.get_env(:lemon_core, @gateway_config_key)
     :persistent_term.put({ConsentRouter, :pid}, self())
-    :ok = LemonCore.RouterBridge.configure(router: ConsentRouter, run_orchestrator: ConsentRouter)
+    :ok = LemonRouter.TestHelper.configure(router: ConsentRouter, run_orchestrator: ConsentRouter)
 
     Application.put_env(:lemon_core, @gateway_config_key, %{enable_xmtp: true, xmtp: %{}})
 
     on_exit(fn ->
       stop_transport()
       :persistent_term.erase({ConsentRouter, :pid})
-      restore_env(:lemon_core, :router_bridge, old_router_bridge)
+      LemonRouter.TestHelper.restore(old_router_bridge)
       restore_env(:lemon_core, @gateway_config_key, old_gateway_env)
     end)
 

@@ -37,7 +37,7 @@ defmodule CodingAgent.Tools.Task.InvocationAuthority do
 
     if is_binary(source.run_id) and is_binary(source.lineage_handle) do
       submit =
-        context[:native_followup_submit] || (&LemonCore.RouterBridge.submit_native_followup/2)
+        context[:native_followup_submit] || (&LemonRouter.submit_native_followup/2)
 
       submit.(source, request)
     else

@@ -3,18 +3,17 @@ defmodule LemonControlPlane.Methods.SessionsSteerIntegrationTest do
 
   alias CodingAgent.{ControlPlaneProvider, Session, SessionManager}
   alias LemonControlPlane.Methods.{SessionsSteerPending, SessionsSteerWithdraw}
-  alias LemonCore.AgentRuntime
 
   @tag :tmp_dir
   test "the public withdrawal RPC removes only the exact native queued steer", %{tmp_dir: cwd} do
-    previous = AgentRuntime.provider()
-    :ok = AgentRuntime.register(ControlPlaneProvider)
+    previous = CodingAgent.ControlPlaneProvider.provider()
+    :ok = Application.put_env(:coding_agent, :control_plane_provider, ControlPlaneProvider)
     key = "agent:steer-rpc-#{System.unique_integer([:positive])}:main"
 
     on_exit(fn ->
       if previous,
-        do: AgentRuntime.register(previous),
-        else: Application.delete_env(:lemon_core, :agent_runtime_provider)
+        do: Application.put_env(:coding_agent, :control_plane_provider, previous),
+        else: Application.delete_env(:coding_agent, :control_plane_provider)
 
       File.rm_rf!(SessionManager.get_session_dir(cwd))
     end)

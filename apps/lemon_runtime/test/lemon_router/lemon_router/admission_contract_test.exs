@@ -18,7 +18,7 @@ defmodule LemonRouter.AdmissionContractTest do
 
   use ExUnit.Case, async: false
 
-  alias LemonCore.{RouterBridge, RunRequest, RunStore, Store}
+  alias LemonCore.{RunRequest, RunStore, Store}
   alias LemonRouter.{RunOrchestrator, RunProcess, SessionCoordinator, Slots, TestExecutor}
 
   defmodule RecordingRunProcess do
@@ -295,14 +295,14 @@ defmodule LemonRouter.AdmissionContractTest do
       :ok = LemonCore.Bus.subscribe(LemonCore.Bus.run_topic(id))
       on_exit(fn -> cleanup_run(id, waiting.session_key) end)
 
-      assert {:ok, ^id} = RouterBridge.submit_run(waiting)
+      assert {:ok, ^id} = LemonRouter.submit_run(waiting)
 
       assert eventually(fn ->
                is_pid(RunProcess.whereis(id)) and
                  match?({:ok, %{waitq: waitq}} when waitq >= 1, Slots.stats())
              end)
 
-      assert :ok = RouterBridge.abort_run(id, :user_requested)
+      assert :ok = LemonRouter.abort_run(id, :user_requested)
 
       assert_receive %LemonCore.Event{
                        type: :run_completed,
@@ -320,8 +320,8 @@ defmodule LemonRouter.AdmissionContractTest do
       assert %{summary: %{completed: %{ok: false}}} = RunStore.get(id)
 
       # A late replay of the cancelled intent is acknowledged, never re-executed.
-      assert {:ok, ^id} = RouterBridge.submit_run(waiting)
-      assert {:ok, %{run_id: ^id, state: :accepted}} = RouterBridge.run_receipt(id)
+      assert {:ok, ^id} = LemonRouter.submit_run(waiting)
+      assert {:ok, %{run_id: ^id, state: :accepted}} = LemonRouter.run_receipt(id)
       refute_receive {:test_executor_started, ^id, _sink, _ref}, 300
       refute LemonRouter.run_active?(id)
     end
@@ -349,13 +349,13 @@ defmodule LemonRouter.AdmissionContractTest do
           cleanup_run(queued_id, session_key)
         end)
 
-        assert {:ok, ^active_id} = RouterBridge.submit_run(active)
+        assert {:ok, ^active_id} = LemonRouter.submit_run(active)
         assert_receive {:test_executor_started, ^active_id, runner, _sink}, 2_000
 
-        assert {:ok, ^queued_id} = RouterBridge.submit_run(queued)
+        assert {:ok, ^queued_id} = LemonRouter.submit_run(queued)
 
         assert {:ok, %{state: :accepted, effective_mode: :queued}} =
-                 RouterBridge.run_receipt(queued_id)
+                 LemonRouter.run_receipt(queued_id)
 
         :ok = cancel_queued(unquote(cancel), queued_id)
         if unquote(complete_first?), do: TestExecutor.complete(runner, %{answer: "done"})
@@ -381,14 +381,14 @@ defmodule LemonRouter.AdmissionContractTest do
         refute LemonRouter.run_active?(queued_id)
         assert %{summary: %{completed: %{ok: false}}} = RunStore.get(queued_id)
 
-        assert {:ok, ^queued_id} = RouterBridge.submit_run(queued)
+        assert {:ok, ^queued_id} = LemonRouter.submit_run(queued)
         refute_receive {:test_executor_started, ^queued_id, _, _}, 300
         refute LemonRouter.run_active?(queued_id)
       end
     end
   end
 
-  defp cancel_queued(:cast, run_id), do: RouterBridge.abort_run(run_id, :user_requested)
+  defp cancel_queued(:cast, run_id), do: LemonRouter.abort_run(run_id, :user_requested)
 
   defp cancel_queued(:tombstone, run_id) do
     # The fence is durable but the recipient never got its cancellation cast.

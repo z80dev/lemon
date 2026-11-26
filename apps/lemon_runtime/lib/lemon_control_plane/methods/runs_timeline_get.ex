@@ -3,7 +3,8 @@ defmodule LemonControlPlane.Methods.RunsTimelineGet do
   @behaviour LemonControlPlane.Method
 
   alias LemonControlPlane.Methods.{RunOutcome, RunUsage}
-  alias LemonCore.{AgentRuntime, Introspection}
+  alias CodingAgent.ControlPlaneProvider
+  alias LemonCore.Introspection
 
   @event_limit 1_000
   @entry_limit 500
@@ -133,7 +134,7 @@ defmodule LemonControlPlane.Methods.RunsTimelineGet do
   end
 
   defp children(run_id) do
-    case AgentRuntime.query(:list_tasks, []) do
+    case ControlPlaneProvider.query(:list_tasks, []) do
       tasks when is_list(tasks) ->
         {:ok,
          for {id, record} <- tasks,

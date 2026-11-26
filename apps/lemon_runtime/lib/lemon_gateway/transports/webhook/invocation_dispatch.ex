@@ -1,9 +1,8 @@
 defmodule LemonGateway.Transports.Webhook.InvocationDispatch do
   @moduledoc """
-  Builds router submissions for webhook requests and dispatches them through RouterBridge.
+  Builds router submissions for webhook requests and dispatches them through LemonRouter.
   """
 
-  alias LemonCore.RouterBridge
   alias LemonGateway.Transports.Webhook.{Idempotency, Response, Submission}
 
   @spec submit_run(Plug.Conn.t(), binary(), map(), map(), map(), map(), keyword()) ::
@@ -49,7 +48,7 @@ defmodule LemonGateway.Transports.Webhook.InvocationDispatch do
   defp replay_identity(_), do: nil
 
   defp perform_submit(run_request, run_ctx, wait_setup, idempotency_ctx) do
-    case RouterBridge.submit_run(run_request) do
+    case LemonRouter.submit_run(run_request) do
       {:ok, submitted_run_id} when is_binary(submitted_run_id) ->
         case Idempotency.store_submission(
                idempotency_ctx,

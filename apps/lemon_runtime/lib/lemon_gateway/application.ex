@@ -22,13 +22,6 @@ defmodule LemonGateway.Application do
   end
 
   def start(_type, _args) do
-    # Channels and the control plane ask core for transport/config facts rather
-    # than reaching into this app; register ourselves as the implementation.
-    LemonCore.EngineInfoBridge.configure(
-      transport_registry: LemonGateway.TransportRegistry,
-      sms_inbox: LemonGateway.Sms.Inbox
-    )
-
     children =
       if gateway_ingress_enabled?() do
         # Bounded owner for voice-call LLM/TTS operations (#588).

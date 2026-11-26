@@ -7,7 +7,7 @@ defmodule LemonControlPlane.Methods.SessionsLabel do
   """
   @behaviour LemonControlPlane.Method
 
-  alias LemonCore.AgentRuntime
+  alias CodingAgent.ControlPlaneProvider
   alias LemonControlPlane.Methods.NativeSessions
 
   @max_label_chars 120
@@ -23,7 +23,7 @@ defmodule LemonControlPlane.Methods.SessionsLabel do
     with {:ok, key, cwd} <- NativeSessions.target(params),
          {:ok, entry_id} <- NativeSessions.string(params, "entryId", 256),
          {:ok, label} <- label(params) do
-      case AgentRuntime.mutate(:session_label, [key, cwd, entry_id, label]) do
+      case ControlPlaneProvider.mutate(:session_label, [key, cwd, entry_id, label]) do
         {:ok, result} when is_map(result) ->
           {:ok,
            result

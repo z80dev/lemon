@@ -1,7 +1,10 @@
 defmodule LemonControlPlane.SessionMaintenance do
   @moduledoc false
 
-  alias LemonCore.{AgentRuntime, Store}
+  require Logger
+
+  alias CodingAgent.ControlPlaneProvider
+  alias LemonCore.Store
 
   @table :session_maintenance_previews
   @index_table :session_maintenance_preview_index
@@ -29,7 +32,7 @@ defmodule LemonControlPlane.SessionMaintenance do
   end
 
   defp preview(cutoff) do
-    provider = AgentRuntime.provider()
+    provider = ControlPlaneProvider.provider()
 
     with {:ok, plan} <- call(provider, :session_maintenance_plan, [cutoff]),
          true <- valid_plan?(plan),
@@ -150,7 +153,7 @@ defmodule LemonControlPlane.SessionMaintenance do
            :ok <- Store.compare_and_delete(owner, @table, token, entry, durable: true),
            :ok <- write_index(owner, Map.delete(index, token)) do
         if entry[:older_than_ms] == cutoff and
-             entry[:provider] == AgentRuntime.provider() and
+             entry[:provider] == ControlPlaneProvider.provider() and
              entry[:store_owner] == Process.whereis(Store) and
              is_integer(entry[:expires_at_ms]) and
              entry.expires_at_ms > System.system_time(:millisecond) do
@@ -224,7 +227,7 @@ defmodule LemonControlPlane.SessionMaintenance do
   defp valid_plan?(_), do: false
 
   defp call(provider, function, args) do
-    LemonCore.RuntimeSeam.invoke(provider, function, args,
+    safe_invoke(provider, function, args,
       unavailable: {:error, :maintenance_unavailable},
       log: "SessionMaintenance plan",
       log_level: :warning
@@ -232,7 +235,7 @@ defmodule LemonControlPlane.SessionMaintenance do
   end
 
   defp execute_plan(provider, plan) do
-    LemonCore.RuntimeSeam.invoke(provider, :session_maintenance_execute, [plan],
+    safe_invoke(provider, :session_maintenance_execute, [plan],
       unavailable: :not_dispatched,
       exception: {:error, :outcome_unknown},
       exit: {:error, :outcome_unknown},
@@ -240,6 +243,40 @@ defmodule LemonControlPlane.SessionMaintenance do
       log: "SessionMaintenance execute"
     )
   end
+
+  defp safe_invoke(module, function, args, opts) do
+    if is_atom(module) and not is_nil(module) and Code.ensure_loaded?(module) and
+         function_exported?(module, function, length(args)) do
+      apply(module, function, args)
+    else
+      Keyword.get(opts, :unavailable)
+    end
+  rescue
+    _ -> invoke_failed(module, function, args, opts, :exception, :exception)
+  catch
+    :exit, reason -> invoke_failed(module, function, args, opts, :exit, exit_class(reason))
+    :throw, _ -> invoke_failed(module, function, args, opts, :throw, :throw)
+  end
+
+  defp invoke_failed(module, function, args, opts, kind, failure_class) do
+    label = Keyword.get(opts, :log, "SessionMaintenance")
+    default_level = if kind == :exit, do: :warning, else: :error
+    level = Keyword.get(opts, :log_level, default_level)
+
+    Logger.log(
+      level,
+      "#{label} callback failed callback=#{Exception.format_mfa(module, function, length(args))} " <>
+        "failure_class=#{failure_class}"
+    )
+
+    Keyword.get(opts, kind, Keyword.get(opts, :unavailable))
+  end
+
+  defp exit_class(:noproc), do: :no_process
+  defp exit_class({:noproc, _}), do: :no_process
+  defp exit_class(:timeout), do: :timeout
+  defp exit_class({:timeout, _}), do: :timeout
+  defp exit_class(_), do: :exit
 
   defp locked(fun) do
     case :global.trans({{__MODULE__, :previews}, self()}, fun, [node()], 3) do

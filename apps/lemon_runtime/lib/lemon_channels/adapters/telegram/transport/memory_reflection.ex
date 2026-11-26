@@ -4,7 +4,7 @@ defmodule LemonChannels.Adapters.Telegram.Transport.MemoryReflection do
   require Logger
 
   alias LemonChannels.SubmissionOutcome
-  alias LemonCore.{ChatScope, RouterBridge, RunRequest, RunStore}
+  alias LemonCore.{ChatScope, RunRequest, RunStore}
 
   @type callbacks :: %{
           required(:maybe_subscribe_to_run) => (binary() -> term()),
@@ -71,7 +71,7 @@ defmodule LemonChannels.Adapters.Telegram.Transport.MemoryReflection do
           meta: meta
         })
 
-      case RouterBridge.submit_run(request) do
+      case LemonRouter.submit_run(request) do
         {:ok, run_id} when is_binary(run_id) ->
           callbacks.maybe_subscribe_to_run.(run_id)
           :ok

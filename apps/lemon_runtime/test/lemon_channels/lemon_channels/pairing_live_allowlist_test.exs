@@ -9,9 +9,6 @@ defmodule LemonChannels.PairingLiveAllowlistTest do
   alias LemonChannels.Pairing
 
   defmodule Router do
-    use LemonCore.RouterBridge.Router
-    use LemonCore.RouterBridge.RunOrchestrator
-
     def handle_inbound(_msg), do: :ok
 
     def submit(%LemonCore.RunRequest{} = request) do
@@ -60,12 +57,12 @@ defmodule LemonChannels.PairingLiveAllowlistTest do
   setup do
     stop_transport()
 
-    old_router_bridge = Application.get_env(:lemon_core, :router_bridge)
+    old_router_bridge = LemonRouter.TestHelper.snapshot()
     old_gateway_env = Application.get_env(:lemon_core, @gateway_config_key)
 
     :persistent_term.put({Router, :pid}, self())
     API.register_test(self())
-    :ok = LemonCore.RouterBridge.configure(router: Router, run_orchestrator: Router)
+    :ok = LemonRouter.TestHelper.configure(router: Router, run_orchestrator: Router)
 
     existing = Application.get_env(:lemon_core, @gateway_config_key, %{})
     Application.put_env(:lemon_core, @gateway_config_key, Map.put(existing, :bindings, []))
@@ -76,9 +73,7 @@ defmodule LemonChannels.PairingLiveAllowlistTest do
       :persistent_term.erase({API, :pid})
       :persistent_term.erase({Router, :pid})
 
-      if old_router_bridge,
-        do: Application.put_env(:lemon_core, :router_bridge, old_router_bridge),
-        else: Application.delete_env(:lemon_core, :router_bridge)
+      LemonRouter.TestHelper.restore(old_router_bridge)
 
       if old_gateway_env,
         do: Application.put_env(:lemon_core, @gateway_config_key, old_gateway_env),

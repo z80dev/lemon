@@ -1101,7 +1101,7 @@ defmodule LemonRouter.RunProcess do
     end
 
     SurfaceManager.flush_all(state)
-    LemonCore.EventBridge.unsubscribe_run(state.run_id)
+    LemonControlPlane.EventBridge.unsubscribe_run(state.run_id)
     :ok
   end
 

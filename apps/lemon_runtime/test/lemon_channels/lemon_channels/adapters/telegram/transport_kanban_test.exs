@@ -31,12 +31,9 @@ defmodule LemonChannels.Adapters.Telegram.TransportKanbanTest do
 
   # The automation provider with the dispatcher replaced by `Dispatcher`.
   defmodule Commands do
-    @behaviour LemonCore.AutomationCommands
-
-    @impl true
     def handle(command, args, opts),
       do:
-        LemonAutomation.ChatCommands.handle(
+        LemonAutomation.ChatCommands.do_handle(
           command,
           args,
           Keyword.put(opts, :dispatcher_module, Dispatcher)
@@ -61,9 +58,9 @@ defmodule LemonChannels.Adapters.Telegram.TransportKanbanTest do
 
     {:ok, _} = Application.ensure_all_started(:lemon_runtime)
     previous_gateway = Application.get_env(:lemon_core, @gateway_config_key)
-    previous_commands = LemonCore.AutomationCommands.provider()
+    previous_commands = Application.get_env(:lemon_automation, :chat_commands_impl)
     :persistent_term.put({Dispatcher, :pid}, self())
-    :ok = LemonCore.AutomationCommands.register(Commands)
+    Application.put_env(:lemon_automation, :chat_commands_impl, Commands)
 
     Application.put_env(:lemon_core, @gateway_config_key, %{
       telegram: %{bot_token: "fake-token", api_mod: FakeAPI},
@@ -79,7 +76,7 @@ defmodule LemonChannels.Adapters.Telegram.TransportKanbanTest do
       FakeAPI.reset()
       :persistent_term.erase({Dispatcher, :pid})
       restore_env(:lemon_core, @gateway_config_key, previous_gateway)
-      :ok = LemonCore.AutomationCommands.register(previous_commands)
+      restore_env(:lemon_automation, :chat_commands_impl, previous_commands)
 
       KanbanStore.list_boards(limit: 1_000)
       |> Enum.filter(&String.starts_with?(&1.name, "chat-"))

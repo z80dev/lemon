@@ -11,7 +11,7 @@ defmodule LemonControlPlane.Methods.SessionsContext do
   """
   @behaviour LemonControlPlane.Method
 
-  alias LemonCore.AgentRuntime
+  alias CodingAgent.ControlPlaneProvider
   alias LemonControlPlane.Methods.NativeSessions
 
   @categories [
@@ -51,7 +51,7 @@ defmodule LemonControlPlane.Methods.SessionsContext do
   """
   @spec fetch(String.t(), String.t()) :: {:ok, map()} | {:error, term()}
   def fetch(session_key, cwd) do
-    case AgentRuntime.query(:session_context_usage, [session_key, cwd]) do
+    case ControlPlaneProvider.query(:session_context_usage, [session_key, cwd]) do
       {:ok, usage} when is_map(usage) -> project(session_key, usage)
       {:error, reason} -> NativeSessions.failure(reason)
       _ -> NativeSessions.failure(:unavailable)

@@ -1,11 +1,11 @@
 defmodule LemonRouter.Router do
   @moduledoc """
-  Router control surface registered with `LemonCore.RouterBridge`: session
-  and run aborts, keep-alive decisions and session queries.
+  Router control surface: session and run aborts, keep-alive decisions and
+  session queries.
 
   Channel ingress does not pass through this module: adapters submit a
   canonical `LemonCore.RunRequest` built by `LemonChannels.RunRequestBuilder`
-  via `LemonCore.RouterBridge.submit_run/1`.
+  via `LemonRouter.submit_run/1`.
   """
 
   alias LemonRouter.RunOrchestrator

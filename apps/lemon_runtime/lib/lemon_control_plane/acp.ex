@@ -35,7 +35,7 @@ defmodule LemonControlPlane.ACP do
   `/name args` is submitted verbatim and expanded by the native executor.
   """
 
-  alias LemonCore.AgentRuntime
+  alias CodingAgent.ControlPlaneProvider
 
   alias LemonControlPlane.ACP.ContextReport
   alias LemonControlPlane.Methods.{AgentWait, SessionsContext}
@@ -341,7 +341,7 @@ defmodule LemonControlPlane.ACP do
        when rest == "" or binary_part(rest, 0, 1) in [" ", "\n", "\t"] do
     compact_opts = [cwd: session.cwd, custom_instructions: String.trim(rest)]
 
-    case AgentRuntime.mutate(:compact_session, [session.session_key, compact_opts]) do
+    case ControlPlaneProvider.mutate(:compact_session, [session.session_key, compact_opts]) do
       :ok ->
         emit(
           session_id,
@@ -711,8 +711,8 @@ defmodule LemonControlPlane.ACP do
 
     result =
       if action == :status,
-        do: AgentRuntime.query(:session_plan, args),
-        else: AgentRuntime.mutate(:session_plan, args)
+        do: ControlPlaneProvider.query(:session_plan, args),
+        else: ControlPlaneProvider.mutate(:session_plan, args)
 
     case result do
       {:ok, %{"mode" => mode} = plan} when mode in ["code", "plan"] ->
@@ -748,7 +748,7 @@ defmodule LemonControlPlane.ACP do
   defp session_tool_policy(session) do
     cond do
       Map.get(session, :approval_mode) == "never" ->
-        case AgentRuntime.query(:tool_policy, [:read_only]) do
+        case ControlPlaneProvider.query(:tool_policy, [:read_only]) do
           policy when is_map(policy) -> policy
           _ -> %{allow: [], deny: [], profile: :unavailable}
         end
@@ -810,7 +810,7 @@ defmodule LemonControlPlane.ACP do
   # File-defined slash commands are listed but expanded server-side by the
   # native executor, so `/name args` is submitted verbatim like any prompt.
   defp file_commands(cwd) do
-    case AgentRuntime.query(:slash_commands, [cwd]) do
+    case ControlPlaneProvider.query(:slash_commands, [cwd]) do
       commands when is_list(commands) ->
         commands
         |> Enum.reject(
@@ -850,7 +850,7 @@ defmodule LemonControlPlane.ACP do
   defp expand_skill_command(prompt, _session), do: {:ok, prompt}
 
   defp project_todos(session_id, session, opts) do
-    case AgentRuntime.query(:session_todos, [session.session_key, session.cwd]) do
+    case ControlPlaneProvider.query(:session_todos, [session.session_key, session.cwd]) do
       {:ok, todos, _revision} when is_list(todos) ->
         state = LemonControlPlane.ACP.SessionUpdates.new(session_id, cwd: session.cwd)
         replay_event(state, {:todos_changed, todos}, opts)
@@ -1067,7 +1067,7 @@ defmodule LemonControlPlane.ACP do
   end
 
   defp native_history(session) do
-    case AgentRuntime.query(:session_history, [session.session_key, session.cwd]) do
+    case ControlPlaneProvider.query(:session_history, [session.session_key, session.cwd]) do
       {:ok, entries} when is_list(entries) -> {:ok, entries}
       _ -> :unavailable
     end
@@ -1120,7 +1120,11 @@ defmodule LemonControlPlane.ACP do
     if is_nil(source.last_run_id) and is_nil(LemonCore.ChatStateStore.get(source.session_key)) do
       :ok
     else
-      case AgentRuntime.mutate(:session_fork, [source.session_key, source.cwd, destination_key]) do
+      case ControlPlaneProvider.mutate(:session_fork, [
+             source.session_key,
+             source.cwd,
+             destination_key
+           ]) do
         :ok -> :ok
         {:error, :outcome_unknown} -> outcome_unknown("session fork")
         _ -> {:error, -32_000, "could not fork the persisted native session"}

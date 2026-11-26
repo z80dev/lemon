@@ -330,7 +330,7 @@ defmodule LemonChannels.Adapters.Email.Webhook do
   end
 
   # The runtime converts the message to the canonical RunRequest and crosses
-  # RouterBridge.submit_run/1. A provider Message-ID supplies a stable run
+  # LemonRouter.submit_run/1. A provider Message-ID supplies a stable run
   # reference so ambiguous submissions can be reconciled without inventing a
   # second identity.
   defp deliver_to_router(message, reservation, replay_content_identity),

@@ -109,8 +109,8 @@ defmodule LemonControlPlane.Methods.CommandsListTest do
 
   for {label, runtime} <- [missing: __MODULE__.MissingRuntime, failing: FailingRuntime] do
     test "a #{label} agent runtime is UNAVAILABLE, not an empty list", %{workspace: workspace} do
-      previous = Application.get_env(:lemon_core, :agent_runtime_provider)
-      Application.put_env(:lemon_core, :agent_runtime_provider, unquote(runtime))
+      previous = Application.get_env(:coding_agent, :control_plane_provider)
+      Application.put_env(:coding_agent, :control_plane_provider, unquote(runtime))
 
       try do
         assert {:error, {:unavailable, message}} =
@@ -119,8 +119,8 @@ defmodule LemonControlPlane.Methods.CommandsListTest do
         refute message =~ "private failure"
       after
         if previous,
-          do: Application.put_env(:lemon_core, :agent_runtime_provider, previous),
-          else: Application.delete_env(:lemon_core, :agent_runtime_provider)
+          do: Application.put_env(:coding_agent, :control_plane_provider, previous),
+          else: Application.delete_env(:coding_agent, :control_plane_provider)
       end
     end
   end

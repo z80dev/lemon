@@ -14,9 +14,6 @@ defmodule LemonChannels.Adapters.Discord.ThreadIdentityTest do
   @user_id 1_476_753_643_834_183_691
 
   defmodule FakeRouter do
-    use LemonCore.RouterBridge.Router
-    use LemonCore.RouterBridge.RunOrchestrator
-
     def submit(run_request) do
       send(:persistent_term.get({__MODULE__, :test_pid}), {:submit_run, run_request})
       {:ok, "run_thread_identity_#{System.unique_integer([:positive])}"}
@@ -36,7 +33,7 @@ defmodule LemonChannels.Adapters.Discord.ThreadIdentityTest do
     parent = self()
     previous_config = Application.get_env(:lemon_core, @gateway_config_key)
     previous_mode = Application.get_env(:lemon_core, :config_test_mode)
-    previous_bridge = Application.get_env(:lemon_core, :router_bridge)
+    previous_bridge = LemonRouter.TestHelper.snapshot()
     previous_fetcher = Application.get_env(:lemon_channels, :discord_channel_fetcher)
 
     Application.put_env(:lemon_core, :config_test_mode, true)
@@ -47,7 +44,7 @@ defmodule LemonChannels.Adapters.Discord.ThreadIdentityTest do
     })
 
     :persistent_term.put({FakeRouter, :test_pid}, parent)
-    :ok = LemonCore.RouterBridge.configure(router: FakeRouter, run_orchestrator: FakeRouter)
+    :ok = LemonRouter.TestHelper.configure(router: FakeRouter, run_orchestrator: FakeRouter)
 
     Application.put_env(:lemon_channels, :discord_interaction_responder, fn interaction,
                                                                             payload ->
@@ -61,7 +58,7 @@ defmodule LemonChannels.Adapters.Discord.ThreadIdentityTest do
       :persistent_term.erase({FakeRouter, :test_pid})
       Application.delete_env(:lemon_channels, :discord_interaction_responder)
       restore(:lemon_channels, :discord_channel_fetcher, previous_fetcher)
-      restore(:lemon_core, :router_bridge, previous_bridge)
+      LemonRouter.TestHelper.restore(previous_bridge)
       restore(:lemon_core, :config_test_mode, previous_mode)
       restore(:lemon_core, @gateway_config_key, previous_config)
     end)

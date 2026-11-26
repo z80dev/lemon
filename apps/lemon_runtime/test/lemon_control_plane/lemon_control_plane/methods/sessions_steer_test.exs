@@ -8,8 +8,6 @@ defmodule LemonControlPlane.Methods.SessionsSteerTest do
     SessionsSteerWithdraw
   }
 
-  alias LemonCore.AgentRuntime
-
   defmodule Provider do
     def session_steer(key, run_id, text, id) do
       send(self(), {:steer, key, run_id, text, id})
@@ -37,13 +35,13 @@ defmodule LemonControlPlane.Methods.SessionsSteerTest do
   end
 
   setup do
-    previous = AgentRuntime.provider()
-    :ok = Application.put_env(:lemon_core, :agent_runtime_provider, Provider)
+    previous = CodingAgent.ControlPlaneProvider.provider()
+    :ok = Application.put_env(:coding_agent, :control_plane_provider, Provider)
 
     on_exit(fn ->
       if previous,
-        do: Application.put_env(:lemon_core, :agent_runtime_provider, previous),
-        else: Application.delete_env(:lemon_core, :agent_runtime_provider)
+        do: Application.put_env(:coding_agent, :control_plane_provider, previous),
+        else: Application.delete_env(:coding_agent, :control_plane_provider)
     end)
 
     if Process.whereis(Registry) == nil, do: start_supervised!(Registry)
@@ -164,7 +162,7 @@ defmodule LemonControlPlane.Methods.SessionsSteerTest do
       assert {:error, {:unavailable, _, _}} = SessionsSteerPending.handle(target(), %{})
     end
 
-    Application.delete_env(:lemon_core, :agent_runtime_provider)
+    Application.put_env(:coding_agent, :control_plane_provider, nil)
     assert {:error, {:unavailable, _, _}} = SessionsSteerPending.handle(target(), %{})
 
     assert {:error, {:unavailable, _, %{"reason" => "unavailable"}}} =

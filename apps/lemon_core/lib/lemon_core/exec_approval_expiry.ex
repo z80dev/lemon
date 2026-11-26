@@ -249,12 +249,25 @@ defmodule LemonCore.ExecApprovalExpiry do
     end
   end
 
-  # Runtime lookup never calls a session process; native registries belong to
-  # the provider registered through the shared core seam.
+  # Runtime lookup never calls a session process.
   defp registered_session(id) when is_binary(id) do
-    case LemonCore.AgentRuntime.query(:native_session_owner, [id]) do
-      pid when is_pid(pid) -> pid
-      _ -> nil
+    case Application.get_env(:lemon_core, :native_session_owner_provider) do
+      module when is_atom(module) and not is_nil(module) ->
+        if Code.ensure_loaded?(module) and function_exported?(module, :native_session_owner, 1) do
+          try do
+            case module.native_session_owner(id) do
+              pid when is_pid(pid) -> pid
+              _ -> nil
+            end
+          rescue
+            _ -> nil
+          catch
+            _, _ -> nil
+          end
+        end
+
+      _ ->
+        nil
     end
   end
 

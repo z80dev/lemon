@@ -11,13 +11,13 @@ defmodule LemonControlPlane.ACP.TodoJournalTest do
   test "load, resume and fork publish the selected journal plan, not replayed tool plans", %{
     tmp_dir: cwd
   } do
-    previous = Application.get_env(:lemon_core, :agent_runtime_provider)
-    :ok = LemonCore.AgentRuntime.register(ControlPlaneProvider)
+    previous = Application.get_env(:coding_agent, :control_plane_provider)
+    :ok = Application.put_env(:coding_agent, :control_plane_provider, ControlPlaneProvider)
 
     on_exit(fn ->
       if previous,
-        do: Application.put_env(:lemon_core, :agent_runtime_provider, previous),
-        else: Application.delete_env(:lemon_core, :agent_runtime_provider)
+        do: Application.put_env(:coding_agent, :control_plane_provider, previous),
+        else: Application.delete_env(:coding_agent, :control_plane_provider)
     end)
 
     assert {:ok, created} = ACP.new_session(%{"cwd" => cwd})

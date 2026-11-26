@@ -45,7 +45,7 @@ defmodule LemonControlPlane.A2A.RouterTest do
     Application.put_env(:lemon_control_plane, :allow_unauthenticated_loopback_operator, true)
     on_exit(fn -> restore_env(:allow_unauthenticated_loopback_operator, previous_loopback) end)
     previous_config = Application.get_env(:lemon_control_plane, :a2a_config)
-    previous_bridge = Application.get_env(:lemon_core, :router_bridge)
+    previous_bridge = LemonRouter.TestHelper.snapshot()
     :persistent_term.put({RunStub, :owner}, self())
     :persistent_term.put({RunStub, :answer}, "hello from Lemon")
 
@@ -59,7 +59,7 @@ defmodule LemonControlPlane.A2A.RouterTest do
       max_context_turns: 100
     })
 
-    :ok = LemonCore.RouterBridge.configure(run_orchestrator: RunStub)
+    :ok = LemonRouter.TestHelper.configure(run_orchestrator: RunStub)
 
     if is_nil(Process.whereis(LemonControlPlane.A2A.RateLimiter)) do
       start_supervised!(
@@ -73,9 +73,7 @@ defmodule LemonControlPlane.A2A.RouterTest do
     on_exit(fn ->
       restore_env(:a2a_config, previous_config)
 
-      if previous_bridge,
-        do: Application.put_env(:lemon_core, :router_bridge, previous_bridge),
-        else: Application.delete_env(:lemon_core, :router_bridge)
+      LemonRouter.TestHelper.restore(previous_bridge)
 
       :persistent_term.erase({RunStub, :owner})
       :persistent_term.erase({RunStub, :answer})

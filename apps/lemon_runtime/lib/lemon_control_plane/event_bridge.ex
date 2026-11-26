@@ -143,16 +143,36 @@ defmodule LemonControlPlane.EventBridge do
   @doc """
   Subscribe to run events for a specific run_id.
   """
-  def subscribe_run(run_id) do
-    subscribe_topics(["run:#{run_id}"])
+  def subscribe_run(run_id) when is_binary(run_id) do
+    case Application.get_env(:lemon_control_plane, :event_bridge_impl, __MODULE__) do
+      __MODULE__ -> subscribe_topics(["run:#{run_id}"])
+      module -> dispatch_override(module, :subscribe_run, [run_id])
+    end
   end
 
   @doc """
   Unsubscribe from run events.
   """
-  def unsubscribe_run(run_id) do
-    unsubscribe_topics(["run:#{run_id}"])
+  def unsubscribe_run(run_id) when is_binary(run_id) do
+    case Application.get_env(:lemon_control_plane, :event_bridge_impl, __MODULE__) do
+      __MODULE__ -> unsubscribe_topics(["run:#{run_id}"])
+      module -> dispatch_override(module, :unsubscribe_run, [run_id])
+    end
   end
+
+  defp dispatch_override(module, fun, args) when is_atom(module) and not is_nil(module) do
+    if Code.ensure_loaded?(module) and function_exported?(module, fun, length(args)) do
+      _ = apply(module, fun, args)
+    end
+
+    :ok
+  rescue
+    _ -> :ok
+  catch
+    _, _ -> :ok
+  end
+
+  defp dispatch_override(_other, _fun, _args), do: :ok
 
   @doc """
   Subscribe the bridge to dynamic bus topics needed by active clients.

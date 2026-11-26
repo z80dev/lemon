@@ -60,18 +60,18 @@ defmodule LemonRouter.AgentMessagingRecoveryTest do
     original_agent_dir = System.get_env("LEMON_AGENT_DIR")
     original_runtime = Application.get_env(:lemon_router, :test_executor)
     original_pid = Application.get_env(:lemon_router, :named_agent_recovery_test_pid)
-    original_provider = Application.get_env(:lemon_core, :agent_runtime_provider)
+    original_provider = Application.get_env(:coding_agent, :control_plane_provider)
     System.put_env("LEMON_AGENT_DIR", Path.join(root, "agent"))
     Application.put_env(:lemon_router, :test_executor, ControlledExecutor)
     Application.put_env(:lemon_router, :named_agent_recovery_test_pid, self())
-    Application.put_env(:lemon_core, :agent_runtime_provider, ControlPlaneProvider)
+    Application.put_env(:coding_agent, :control_plane_provider, ControlPlaneProvider)
     cwd = Path.join(root, "original-workspace")
     File.mkdir_p!(cwd)
 
     on_exit(fn ->
       restore_env(:lemon_router, :test_executor, original_runtime)
       restore_env(:lemon_router, :named_agent_recovery_test_pid, original_pid)
-      restore_env(:lemon_core, :agent_runtime_provider, original_provider)
+      restore_env(:coding_agent, :control_plane_provider, original_provider)
 
       if original_agent_dir,
         do: System.put_env("LEMON_AGENT_DIR", original_agent_dir),

@@ -98,12 +98,12 @@ defmodule LemonChannels.Adapters.Email.WebhookTest do
 
   setup do
     previous_email = Application.get_env(:lemon_channels, Email)
-    previous_bridge = Application.get_env(:lemon_core, :router_bridge)
+    previous_router = LemonRouter.TestHelper.snapshot()
     previous_store = Application.get_env(:lemon_channels, :email_webhook_store)
 
     on_exit(fn ->
       restore(:lemon_channels, Email, previous_email)
-      restore(:lemon_core, :router_bridge, previous_bridge)
+      LemonRouter.TestHelper.restore(previous_router)
       restore(:lemon_channels, :email_webhook_store, previous_store)
       EmailWebhookBlockingRouter.clear_owner()
     end)
@@ -115,13 +115,7 @@ defmodule LemonChannels.Adapters.Email.WebhookTest do
   defp restore(app, key, value), do: Application.put_env(app, key, value)
 
   defp route_to(module) do
-    previous = Application.get_env(:lemon_core, :router_bridge, %{})
-
-    Application.put_env(
-      :lemon_core,
-      :router_bridge,
-      previous |> Map.put(:router, module) |> Map.put(:run_orchestrator, module)
-    )
+    LemonRouter.TestHelper.configure(router: module, run_orchestrator: module)
   end
 
   defp configure(opts), do: Application.put_env(:lemon_channels, Email, opts)

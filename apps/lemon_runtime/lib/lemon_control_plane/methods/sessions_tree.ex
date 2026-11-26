@@ -7,7 +7,7 @@ defmodule LemonControlPlane.Methods.SessionsTree do
   @behaviour LemonControlPlane.Method
 
   alias LemonControlPlane.Auth.Authorize
-  alias LemonCore.AgentRuntime
+  alias CodingAgent.ControlPlaneProvider
   alias LemonControlPlane.Methods.NativeSessions
 
   @metadata_fields ~w(id parentId type role timestamp isActive isLeaf rewindable)
@@ -26,7 +26,8 @@ defmodule LemonControlPlane.Methods.SessionsTree do
     with {:ok, key, cwd} <- NativeSessions.target(params),
          {:ok, limit} <- NativeSessions.integer(params, "limit", 100, 1, 500),
          {:ok, offset} <- NativeSessions.integer(params, "offset", 0, 0, 1_000_000) do
-      result = AgentRuntime.query(:session_tree, [key, cwd, [limit: limit, offset: offset]])
+      result =
+        ControlPlaneProvider.query(:session_tree, [key, cwd, [limit: limit, offset: offset]])
 
       case result do
         {:ok, %{"entries" => entries, "branches" => branches} = tree}

@@ -6,12 +6,8 @@ defmodule LemonChannels.RuntimeTest do
 
   alias LemonChannels.Adapters.Telegram.Transport.SessionRouting, as: TelegramSessionRouting
   alias LemonChannels.Runtime
-  alias LemonCore.RouterBridge
 
   defmodule RecordingRouter do
-    use LemonCore.RouterBridge.Router
-    use LemonCore.RouterBridge.RunOrchestrator
-
     def abort(session_key, reason), do: record({:abort, session_key, reason})
     def abort_run(run_id, reason), do: record({:abort_run, run_id, reason})
     def keep_run_alive(run_id, decision), do: record({:keep_run_alive, run_id, decision})
@@ -34,14 +30,10 @@ defmodule LemonChannels.RuntimeTest do
   end
 
   setup do
-    previous = Application.get_env(:lemon_core, :router_bridge)
+    previous = LemonRouter.TestHelper.snapshot()
 
     on_exit(fn ->
-      if is_nil(previous) do
-        Application.delete_env(:lemon_core, :router_bridge)
-      else
-        Application.put_env(:lemon_core, :router_bridge, previous)
-      end
+      LemonRouter.TestHelper.restore(previous)
     end)
 
     :persistent_term.put({RecordingRouter, :test_pid}, self())
@@ -56,7 +48,7 @@ defmodule LemonChannels.RuntimeTest do
 
   describe "with no router configured" do
     setup do
-      Application.delete_env(:lemon_core, :router_bridge)
+      LemonRouter.TestHelper.clear()
       :ok
     end
 
@@ -71,7 +63,12 @@ defmodule LemonChannels.RuntimeTest do
 
   describe "with a router configured" do
     setup do
-      :ok = RouterBridge.configure(router: RecordingRouter, run_orchestrator: RecordingRouter)
+      :ok =
+        LemonRouter.TestHelper.configure(
+          router: RecordingRouter,
+          run_orchestrator: RecordingRouter
+        )
+
       :ok
     end
 

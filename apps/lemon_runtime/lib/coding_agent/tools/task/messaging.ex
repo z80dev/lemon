@@ -16,7 +16,7 @@ defmodule CodingAgent.Tools.Task.Messaging do
   alias LemonAgent.AbortSignal
   alias LemonAgent.Types.{AgentTool, AgentToolResult}
   alias LemonAi.Types.TextContent
-  alias LemonCore.AgentMessaging
+  alias LemonRouter.AgentMessaging
 
   def tool(cwd, opts \\ []) do
     opts = Keyword.put(opts, :cwd, cwd)

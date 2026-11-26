@@ -295,15 +295,15 @@ defmodule LemonRouter.RunLifecycleTerminalizationTest do
 
   describe "unknown submission outcomes" do
     test "an unknown coordinator outcome keeps the run's event subscription" do
-      previous_bridge = Application.get_env(:lemon_core, :event_bridge_impl)
+      previous_bridge = Application.get_env(:lemon_control_plane, :event_bridge_impl)
       previous_coordinator = Application.get_env(:lemon_router, :session_coordinator)
       start_supervised!({ForwardingBridge, self()})
-      :ok = LemonCore.EventBridge.configure(ForwardingBridge)
+      :ok = Application.put_env(:lemon_control_plane, :event_bridge_impl, ForwardingBridge)
       Application.put_env(:lemon_router, :session_coordinator, OutcomeUnknownCoordinator)
       id = run_id()
 
       on_exit(fn ->
-        restore_env(:lemon_core, :event_bridge_impl, previous_bridge)
+        restore_env(:lemon_control_plane, :event_bridge_impl, previous_bridge)
         restore_env(:lemon_router, :session_coordinator, previous_coordinator)
         Store.delete(RunOrchestrator.admission_table(), id)
       end)

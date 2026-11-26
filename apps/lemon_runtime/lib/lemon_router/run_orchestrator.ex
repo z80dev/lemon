@@ -910,7 +910,7 @@ defmodule LemonRouter.RunOrchestrator do
 
     case build_unfenced_submission(request, orchestrator_state) do
       {:ok, %Submission{} = submission} ->
-        LemonCore.EventBridge.subscribe_run(run_id)
+        LemonControlPlane.EventBridge.subscribe_run(run_id)
 
         coordinator = session_coordinator_mod()
 
@@ -972,7 +972,7 @@ defmodule LemonRouter.RunOrchestrator do
             {:error, :outcome_unknown}
 
           {:error, reason} ->
-            LemonCore.EventBridge.unsubscribe_run(run_id)
+            LemonControlPlane.EventBridge.unsubscribe_run(run_id)
 
             Introspection.record(
               :orchestration_failed,

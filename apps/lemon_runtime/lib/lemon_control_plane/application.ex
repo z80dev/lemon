@@ -20,10 +20,6 @@ defmodule LemonControlPlane.Application do
   end
 
   defp start_supervisor do
-    # Allow :lemon_router to call LemonCore.EventBridge without depending on
-    # :lemon_control_plane at compile time.
-    :ok = LemonCore.EventBridge.configure(LemonControlPlane.EventBridge)
-
     children =
       [
         # Bounded in-memory log tail backing `logs.tail`

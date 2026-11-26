@@ -1,7 +1,6 @@
 defmodule LemonRouter.RouterTest do
   use ExUnit.Case, async: false
 
-  alias LemonCore.RouterBridge
   alias LemonRouter.Router
 
   defmodule SessionCoordinatorStubRouter do
@@ -44,7 +43,7 @@ defmodule LemonRouter.RouterTest do
     end)
 
     previous_session_coordinator = Application.get_env(:lemon_router, :session_coordinator)
-    previous_bridge = Application.get_env(:lemon_core, :router_bridge)
+    previous_router = LemonRouter.TestHelper.snapshot()
     Application.put_env(:lemon_router, :session_coordinator, SessionCoordinatorStubRouter)
     Application.put_env(:lemon_router, :router_test_pid, self())
 
@@ -60,10 +59,7 @@ defmodule LemonRouter.RouterTest do
         mod -> Application.put_env(:lemon_router, :session_coordinator, mod)
       end
 
-      case previous_bridge do
-        nil -> Application.delete_env(:lemon_core, :router_bridge)
-        config -> Application.put_env(:lemon_core, :router_bridge, config)
-      end
+      LemonRouter.TestHelper.restore(previous_router)
 
       Process.delete(:router_test_pid)
       Process.delete(:router_busy_result)
@@ -110,19 +106,19 @@ defmodule LemonRouter.RouterTest do
     assert_receive {:abort_session, "agent:test:main", :test_abort}
   end
 
-  test "RouterBridge reports an unknown abort outcome when tombstone registration exits" do
+  test "LemonRouter reports an unknown abort outcome when tombstone registration exits" do
     orchestrator = Process.whereis(LemonRouter.RunOrchestrator)
     assert is_pid(orchestrator)
     true = Process.unregister(LemonRouter.RunOrchestrator)
 
     try do
-      :ok = RouterBridge.configure(router: Router)
+      :ok = LemonRouter.TestHelper.configure(router: Router)
 
       assert {:error, :outcome_unknown} =
                Router.abort_run("run-tombstone-unavailable-direct", :test_abort)
 
       assert {:error, :outcome_unknown} =
-               RouterBridge.abort_run("run-tombstone-unavailable", :test_abort)
+               LemonRouter.abort_run("run-tombstone-unavailable", :test_abort)
 
       refute_receive {:abort_run, "run-tombstone-unavailable-direct", :test_abort}, 100
       refute_receive {:abort_run, "run-tombstone-unavailable", :test_abort}, 100

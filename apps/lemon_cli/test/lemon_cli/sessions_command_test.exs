@@ -337,8 +337,8 @@ defmodule LemonCli.SessionsCommandTest do
   end
 
   test "sessions context prints the daemon's context-window breakdown" do
-    previous = Application.get_env(:lemon_core, :agent_runtime_provider)
-    Application.put_env(:lemon_core, :agent_runtime_provider, ContextProvider)
+    previous = Application.get_env(:coding_agent, :control_plane_provider)
+    Application.put_env(:coding_agent, :control_plane_provider, ContextProvider)
     :persistent_term.put({ContextProvider, :result}, :report)
 
     on_exit(fn ->
@@ -346,8 +346,8 @@ defmodule LemonCli.SessionsCommandTest do
       :persistent_term.erase({ContextProvider, :request})
 
       if previous,
-        do: Application.put_env(:lemon_core, :agent_runtime_provider, previous),
-        else: Application.delete_env(:lemon_core, :agent_runtime_provider)
+        do: Application.put_env(:coding_agent, :control_plane_provider, previous),
+        else: Application.delete_env(:coding_agent, :control_plane_provider)
     end)
 
     key = "agent:default:tui:local:dm:context"

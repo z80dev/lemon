@@ -3,7 +3,7 @@ defmodule LemonChannels.Runtime do
   Channel-side entry points into the router: submit inbound messages, cancel
   runs, apply keep-alive decisions and ask whether a session is busy.
 
-  Everything goes through `LemonCore.RouterBridge` and returns the bridge's
+  Everything goes through `LemonRouter` and returns the bridge's
   answer unchanged, so an adapter can tell its user whether a cancel was
   delivered (`:ok`), definitely could not be delivered (`{:error, reason}`),
   or may have applied without a valid acknowledgement
@@ -15,7 +15,6 @@ defmodule LemonChannels.Runtime do
   alias LemonChannels.Telegram.ResumeIndexStore
   alias LemonChannels.Telegram.StateStore
   alias LemonCore.InboundMessage
-  alias LemonCore.RouterBridge
 
   @type failure :: {:error, :unavailable | term()}
 
@@ -43,7 +42,7 @@ defmodule LemonChannels.Runtime do
 
     _ = LemonChannels.UserPromptSurface.register(request)
 
-    case RouterBridge.submit_run(request) do
+    case LemonRouter.submit_run(request) do
       {:ok, run_id} ->
         if typing = Keyword.get(opts, :typing) do
           LemonChannels.TypingIndicator.start_run(run_id, typing)
@@ -78,7 +77,7 @@ defmodule LemonChannels.Runtime do
   def cancel_session(session_key, reason \\ :user_requested)
 
   def cancel_session(session_key, reason) when is_binary(session_key) and session_key != "" do
-    result = RouterBridge.abort_session(session_key, reason)
+    result = LemonRouter.abort_session(session_key, reason)
     if result == :ok, do: LemonChannels.TypingIndicator.stop_session(session_key)
     result
   end
@@ -89,7 +88,7 @@ defmodule LemonChannels.Runtime do
   def cancel_by_run_id(run_id, reason \\ :user_requested)
 
   def cancel_by_run_id(run_id, reason) when is_binary(run_id) and run_id != "" do
-    result = RouterBridge.abort_run(run_id, reason)
+    result = LemonRouter.abort_run(run_id, reason)
     if result == :ok, do: LemonChannels.TypingIndicator.stop_run(run_id)
     result
   end
@@ -101,7 +100,7 @@ defmodule LemonChannels.Runtime do
 
   def keep_run_alive(run_id, decision)
       when is_binary(run_id) and run_id != "" and decision in [:continue, :cancel] do
-    result = RouterBridge.keep_run_alive(run_id, decision)
+    result = LemonRouter.keep_run_alive(run_id, decision)
 
     if result == :ok and decision == :cancel,
       do: LemonChannels.TypingIndicator.stop_run(run_id)
@@ -118,7 +117,7 @@ defmodule LemonChannels.Runtime do
   """
   @spec session_busy?(binary()) :: {:ok, boolean()} | failure()
   def session_busy?(session_key) when is_binary(session_key) and session_key != "" do
-    RouterBridge.session_busy?(session_key)
+    LemonRouter.session_busy?(session_key)
   end
 
   def session_busy?(session_key), do: {:error, {:invalid_session_key, session_key}}

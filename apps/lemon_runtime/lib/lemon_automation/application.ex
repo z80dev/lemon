@@ -29,7 +29,6 @@ defmodule LemonAutomation.Application do
     with {:ok, pid} <- Supervisor.start_link(children, opts) do
       LemonSkills.CuratorReferences.register(LemonAutomation.CuratorReferences, pid)
       register_tools()
-      :ok = LemonCore.AutomationCommands.register(LemonAutomation.ChatCommands)
 
       :ok =
         LemonCore.SessionLifecycle.Participant.register(

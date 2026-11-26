@@ -7,7 +7,7 @@ defmodule LemonRouter.SessionCoordinator do
   interprets reducer effects, owns registry/process IO, and emits router phases.
 
   The internal LemonRouter.RunOrchestrator remains responsible for the initial
-  `LemonCore.EventBridge.subscribe_run/1` call on accepted router submissions.
+  `LemonControlPlane.EventBridge.subscribe_run/1` call on accepted router submissions.
   This coordinator only cleans up event bridge subscriptions when queued or
   pending submissions are later dropped from reducer state.
 
@@ -40,7 +40,7 @@ defmodule LemonRouter.SessionCoordinator do
   Submit a prepared router submission into the per-conversation coordinator.
 
   Orchestrator-facing code is expected to subscribe the run on
-  `LemonCore.EventBridge` before calling this function. The coordinator keeps
+  `LemonControlPlane.EventBridge` before calling this function. The coordinator keeps
   later queue cleanup consistent, but it does not claim initial subscription
   ownership from the orchestrator boundary.
   """
@@ -1209,7 +1209,7 @@ defmodule LemonRouter.SessionCoordinator do
       |> queued_or_pending_run_ids()
       |> MapSet.difference(retained_run_ids(next_state))
 
-    Enum.each(dropped_run_ids, &LemonCore.EventBridge.unsubscribe_run/1)
+    Enum.each(dropped_run_ids, &LemonControlPlane.EventBridge.unsubscribe_run/1)
   end
 
   defp retained_run_ids(%SessionState{} = state) do
@@ -1264,7 +1264,7 @@ defmodule LemonRouter.SessionCoordinator do
         meta = incoming_meta |> Map.delete("node") |> Map.put(:node, node)
         args = [active.cwd, prompt, meta]
 
-        case LemonCore.AgentRuntime.query(:prepare_prompt, args) do
+        case CodingAgent.ControlPlaneProvider.query(:prepare_prompt, args) do
           prepared when is_binary(prepared) -> prepared
           _ -> prompt
         end

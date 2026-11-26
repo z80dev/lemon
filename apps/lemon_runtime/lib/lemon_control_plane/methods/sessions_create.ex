@@ -2,7 +2,7 @@ defmodule LemonControlPlane.Methods.SessionsCreate do
   @moduledoc "Explicit, idempotent native session allocation before the first prompt."
   @behaviour LemonControlPlane.Method
 
-  alias LemonCore.AgentRuntime
+  alias CodingAgent.ControlPlaneProvider
   alias LemonControlPlane.Methods.NativeSessions
 
   @impl true
@@ -15,7 +15,7 @@ defmodule LemonControlPlane.Methods.SessionsCreate do
   def handle(params, _ctx) do
     with {:ok, key, cwd} <- NativeSessions.target(params),
          :ok <- canonical_key(key) do
-      case AgentRuntime.mutate(:session_create, [key, cwd]) do
+      case ControlPlaneProvider.mutate(:session_create, [key, cwd]) do
         {:ok, %{"sessionId" => id, "created" => created}}
         when is_binary(id) and id != "" and is_boolean(created) ->
           {:ok, %{"sessionKey" => key, "sessionId" => id, "created" => created}}

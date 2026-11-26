@@ -34,7 +34,7 @@ defmodule LemonControlPlane.Methods.SessionsPromptResolve do
           |> put_present(params, "answers")
           |> put_present(params, "notes")
 
-        case LemonCore.AgentRuntime.mutate(
+        case CodingAgent.ControlPlaneProvider.mutate(
                :user_prompt_resolve,
                [id, key, run_id, response, connection]
              ) do

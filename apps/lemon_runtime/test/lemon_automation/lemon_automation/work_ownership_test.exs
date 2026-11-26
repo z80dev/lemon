@@ -63,7 +63,8 @@ defmodule LemonAutomation.WorkOwnershipTest do
     end
   end
 
-  test "channels reach chat automation through the core command seam" do
-    assert LemonCore.AutomationCommands.provider() == LemonAutomation.ChatCommands
+  test "channels reach chat automation through LemonAutomation.ChatCommands directly" do
+    assert Code.ensure_loaded?(LemonAutomation.ChatCommands)
+    assert function_exported?(LemonAutomation.ChatCommands, :handle, 3)
   end
 end

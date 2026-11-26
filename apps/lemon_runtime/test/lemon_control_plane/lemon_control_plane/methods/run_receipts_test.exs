@@ -5,10 +5,10 @@ defmodule LemonControlPlane.Methods.RunReceiptsTest do
   alias LemonRouter.{RunOrchestrator, RunReceiptStore}
 
   setup do
-    previous = Application.get_env(:lemon_core, :router_bridge)
+    previous = LemonRouter.TestHelper.snapshot()
 
     :ok =
-      LemonCore.RouterBridge.configure(
+      LemonRouter.TestHelper.configure(
         run_orchestrator: RunOrchestrator,
         router: previous && previous[:router]
       )
@@ -16,9 +16,7 @@ defmodule LemonControlPlane.Methods.RunReceiptsTest do
     run_id = "run_wire_receipt_#{System.unique_integer([:positive, :monotonic])}"
 
     on_exit(fn ->
-      if previous,
-        do: Application.put_env(:lemon_core, :router_bridge, previous),
-        else: Application.delete_env(:lemon_core, :router_bridge)
+      LemonRouter.TestHelper.restore(previous)
 
       LemonCore.Store.delete(:run_receipts, run_id)
       LemonCore.Store.delete(RunOrchestrator.admission_table(), run_id)

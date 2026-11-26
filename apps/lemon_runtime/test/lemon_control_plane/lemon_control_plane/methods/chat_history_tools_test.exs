@@ -11,13 +11,13 @@ defmodule LemonControlPlane.Methods.ChatHistoryToolsTest do
   end
 
   setup do
-    previous = Application.get_env(:lemon_core, :agent_runtime_provider)
-    :ok = Application.put_env(:lemon_core, :agent_runtime_provider, Provider)
+    previous = Application.get_env(:coding_agent, :control_plane_provider)
+    :ok = Application.put_env(:coding_agent, :control_plane_provider, Provider)
 
     on_exit(fn ->
       if previous,
-        do: Application.put_env(:lemon_core, :agent_runtime_provider, previous),
-        else: Application.delete_env(:lemon_core, :agent_runtime_provider)
+        do: Application.put_env(:coding_agent, :control_plane_provider, previous),
+        else: Application.delete_env(:coding_agent, :control_plane_provider)
     end)
 
     :ok

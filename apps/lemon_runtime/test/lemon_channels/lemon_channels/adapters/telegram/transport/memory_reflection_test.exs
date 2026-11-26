@@ -4,12 +4,9 @@ defmodule LemonChannels.Adapters.Telegram.Transport.MemoryReflectionTest do
   import ExUnit.CaptureLog
 
   alias LemonChannels.Adapters.Telegram.Transport.MemoryReflection
-  alias LemonCore.{ChatScope, ChatStateStore, RouterBridge, RunHistoryStore, RunRequest, RunStore}
+  alias LemonCore.{ChatScope, ChatStateStore, RunHistoryStore, RunRequest, RunStore}
 
   defmodule CapturingRouter do
-    use LemonCore.RouterBridge.Router
-    use LemonCore.RouterBridge.RunOrchestrator
-
     def submit(%RunRequest{} = request) do
       send(:persistent_term.get({__MODULE__, :test_pid}), {:submitted, request})
 
@@ -21,9 +18,11 @@ defmodule LemonChannels.Adapters.Telegram.Transport.MemoryReflectionTest do
   end
 
   setup do
-    previous_router_bridge = Application.get_env(:lemon_core, :router_bridge)
+    previous_router_bridge = LemonRouter.TestHelper.snapshot()
     :persistent_term.put({CapturingRouter, :test_pid}, self())
-    :ok = RouterBridge.configure(router: CapturingRouter, run_orchestrator: CapturingRouter)
+
+    :ok =
+      LemonRouter.TestHelper.configure(router: CapturingRouter, run_orchestrator: CapturingRouter)
 
     on_exit(fn ->
       :persistent_term.erase({CapturingRouter, :test_pid})
@@ -296,6 +295,5 @@ defmodule LemonChannels.Adapters.Telegram.Transport.MemoryReflectionTest do
     assert %{kind: :channel_peer, sub_id: "abc_new_reflection"} = LemonCore.SessionKey.parse(sub)
   end
 
-  defp restore_router_bridge(nil), do: Application.delete_env(:lemon_core, :router_bridge)
-  defp restore_router_bridge(config), do: Application.put_env(:lemon_core, :router_bridge, config)
+  defp restore_router_bridge(snapshot), do: LemonRouter.TestHelper.restore(snapshot)
 end

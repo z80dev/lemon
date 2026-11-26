@@ -1,7 +1,7 @@
 defmodule LemonCore.AgentIdentityTest do
   use ExUnit.Case, async: false
 
-  alias LemonCore.{AgentIdentity, AgentMessaging, RunStore, Store}
+  alias LemonCore.{AgentIdentity, RunStore, Store}
   alias LemonCore.Store.SqliteBackend
 
   defmodule FailingBackend do
@@ -58,23 +58,6 @@ defmodule LemonCore.AgentIdentityTest do
           end
       end
     end
-  end
-
-  defmodule BrokenRuntime do
-    @behaviour LemonCore.AgentMessaging
-
-    def list(_scope, _opts), do: raise("private query failure")
-    def rename(_scope, _id, _name), do: :ok
-
-    def send(_scope, _source, _target, _text, _opts) do
-      Kernel.send(self(), :runtime_applied_before_failure)
-      raise "private mutation failure"
-    end
-
-    def get(_scope, _source, _message_id), do: exit(:noproc)
-    def register_external(_scope, _attrs, _pid), do: throw(:private_failure)
-    def unregister_external(_scope, _id, _pid), do: nil
-    def complete_external(_pid, _message_id, _completion), do: raise("private mutation failure")
   end
 
   setup do
@@ -551,47 +534,6 @@ defmodule LemonCore.AgentIdentityTest do
              AgentIdentity.register(scope, id, %{metadata: %{bot_id: String.duplicate("b", 257)}})
 
     assert {:ok, ^entry} = AgentIdentity.resolve(scope, id)
-  end
-
-  test "an unavailable runtime never invents a roster, rename or accepted message", %{
-    scope: scope
-  } do
-    previous = Application.get_env(:lemon_core, :agent_messaging_runtime)
-    on_exit(fn -> AgentMessaging.configure(previous) end)
-    assert :ok = AgentMessaging.configure(nil)
-    assert {:error, :unavailable} = AgentMessaging.list(scope)
-    assert {:error, :unavailable} = AgentMessaging.rename(scope, "bot://offline/first", "bob")
-
-    assert {:error, :unavailable} =
-             AgentMessaging.send(scope, "bot://offline/first", "@bob", "hello",
-               message_id: "offline-message"
-             )
-
-    assert {:error, :unavailable} =
-             AgentMessaging.get(scope, "bot://offline/first", "offline-message")
-  end
-
-  test "runtime failures preserve unknown mutations and unavailable queries", %{scope: scope} do
-    previous = Application.get_env(:lemon_core, :agent_messaging_runtime)
-    on_exit(fn -> AgentMessaging.configure(previous) end)
-    assert :ok = AgentMessaging.configure(BrokenRuntime)
-
-    assert {:error, :query_failed} = AgentMessaging.list(scope)
-    assert {:error, :unavailable} = AgentMessaging.get(scope, "bot://runtime/first", "message")
-    assert {:error, :outcome_unknown} = AgentMessaging.rename(scope, "bot://runtime/first", "bob")
-
-    assert {:error, :outcome_unknown} =
-             AgentMessaging.send(scope, "bot://runtime/first", "@bob", "hello",
-               message_id: "message"
-             )
-
-    assert_receive :runtime_applied_before_failure
-    assert {:error, :outcome_unknown} = AgentMessaging.register_external(scope, %{}, self())
-
-    assert {:error, :outcome_unknown} =
-             AgentMessaging.unregister_external(scope, "bot://runtime/first", self())
-
-    assert {:error, :outcome_unknown} = AgentMessaging.complete_external(self(), "message", %{})
   end
 
   defp fresh_token, do: Base.url_encode64(:crypto.strong_rand_bytes(16), padding: false)

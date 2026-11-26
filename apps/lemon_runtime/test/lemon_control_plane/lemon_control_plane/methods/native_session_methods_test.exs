@@ -75,13 +75,13 @@ defmodule LemonControlPlane.Methods.NativeSessionMethodsTest do
   end
 
   setup do
-    original = Application.get_env(:lemon_core, :agent_runtime_provider)
-    Application.put_env(:lemon_core, :agent_runtime_provider, Provider)
+    original = Application.get_env(:coding_agent, :control_plane_provider)
+    Application.put_env(:coding_agent, :control_plane_provider, Provider)
 
     on_exit(fn ->
       if original,
-        do: Application.put_env(:lemon_core, :agent_runtime_provider, original),
-        else: Application.delete_env(:lemon_core, :agent_runtime_provider)
+        do: Application.put_env(:coding_agent, :control_plane_provider, original),
+        else: Application.delete_env(:coding_agent, :control_plane_provider)
     end)
 
     if Process.whereis(Registry) == nil, do: start_supervised!(Registry)
@@ -130,7 +130,7 @@ defmodule LemonControlPlane.Methods.NativeSessionMethodsTest do
       end)
 
     assert_receive {:create, "agent:native_methods:main", "/workspace"}
-    assert log =~ "AgentRuntime mutation callback failed"
+    assert log =~ "ControlPlaneProvider mutation callback failed"
     refute log =~ "private failure"
   end
 
@@ -209,7 +209,7 @@ defmodule LemonControlPlane.Methods.NativeSessionMethodsTest do
     tmp_dir: cwd
   } do
     alias CodingAgent.SessionManager
-    Application.put_env(:lemon_core, :agent_runtime_provider, CodingAgent.ControlPlaneProvider)
+    Application.put_env(:coding_agent, :control_plane_provider, CodingAgent.ControlPlaneProvider)
     key = "agent:native_methods:media-#{LemonCore.Id.uuid()}"
 
     image = %{

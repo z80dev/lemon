@@ -27,7 +27,7 @@ defmodule LemonCore.ACPClientBridge do
 
   ## Failure contract
 
-  `request/4` answers rather than raises, mirroring `LemonCore.RouterBridge`.
+  `request/4` answers rather than raises.
   Three failure modes, deliberately distinguished so the caller can log the
   cause even though the consequence is the same (the file operation did not
   happen):

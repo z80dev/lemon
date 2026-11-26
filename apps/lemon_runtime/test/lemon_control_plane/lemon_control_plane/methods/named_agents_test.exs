@@ -331,7 +331,8 @@ defmodule LemonControlPlane.Methods.NamedAgentsTest do
   end
 
   test "an unavailable runtime is not reported as an empty roster or successful send" do
-    LemonCore.AgentMessaging.configure(nil)
+    previous = Application.fetch_env(:lemon_router, :agent_messaging_impl)
+    Application.put_env(:lemon_router, :agent_messaging_impl, nil)
 
     try do
       assert {:error,
@@ -355,7 +356,10 @@ defmodule LemonControlPlane.Methods.NamedAgentsTest do
                  context()
                )
     after
-      LemonCore.AgentMessaging.configure(LemonRouter.AgentMessaging)
+      case previous do
+        {:ok, value} -> Application.put_env(:lemon_router, :agent_messaging_impl, value)
+        :error -> Application.delete_env(:lemon_router, :agent_messaging_impl)
+      end
     end
   end
 

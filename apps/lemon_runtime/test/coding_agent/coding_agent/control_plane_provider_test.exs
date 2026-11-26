@@ -59,9 +59,9 @@ defmodule CodingAgent.ControlPlaneProviderTest do
     assert ControlPlaneProvider.session_todos(key, nil) == {:error, :session_not_found}
   end
 
-  test "the running application has registered this provider" do
-    assert LemonCore.AgentRuntime.provider() == ControlPlaneProvider
-    assert LemonCore.AgentRuntime.available?()
+  test "the control plane provider is active by default" do
+    assert ControlPlaneProvider.provider() == ControlPlaneProvider
+    assert Code.ensure_loaded?(ControlPlaneProvider)
   end
 
   describe "adapters return the shapes the control plane expects" do

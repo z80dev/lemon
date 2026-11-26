@@ -166,7 +166,7 @@ defmodule LemonControlPlane.Methods.ReadFailClosedTest do
   end
 
   defp with_fault(:task_runtime, fun) do
-    with_env(:lemon_core, :agent_runtime_provider, ExitingTaskRuntime, fun)
+    with_env(:coding_agent, :control_plane_provider, ExitingTaskRuntime, fun)
   end
 
   defp restore_store do

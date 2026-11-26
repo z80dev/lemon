@@ -26,6 +26,8 @@ defmodule LemonCore.ProviderManagement do
   ambiguous acknowledgement, so the result is `{:error, :outcome_unknown}` and is
   never retried automatically.
   """
+  require Logger
+
   @setting :provider_management_service
   @device_operations ~w(device.start device.poll device.challenge device.cancel device.complete)
   @operations ~w(list api_key.set disconnect default.set check import) ++ @device_operations
@@ -363,13 +365,7 @@ defmodule LemonCore.ProviderManagement do
 
     failed = failed_destination(operation)
 
-    case LemonCore.RuntimeSeam.invoke(service, function, args,
-           unavailable: :not_dispatched,
-           exception: failed,
-           exit: failed,
-           throw: failed,
-           log: "ProviderManagement #{operation}"
-         ) do
+    case safe_invoke(service, function, args, failed, "ProviderManagement #{operation}") do
       :not_dispatched ->
         {:error, :unavailable}
 
@@ -386,4 +382,39 @@ defmodule LemonCore.ProviderManagement do
         failed
     end
   end
+
+  defp safe_invoke(service, function, args, failed, label) do
+    if is_atom(service) and not is_nil(service) and Code.ensure_loaded?(service) and
+         function_exported?(service, function, length(args)) do
+      apply(service, function, args)
+    else
+      :not_dispatched
+    end
+  rescue
+    _ ->
+      log_invoke_failure(label, service, function, args, :error, :exception)
+      failed
+  catch
+    :exit, reason ->
+      log_invoke_failure(label, service, function, args, :warning, exit_class(reason))
+      failed
+
+    :throw, _ ->
+      log_invoke_failure(label, service, function, args, :error, :throw)
+      failed
+  end
+
+  defp log_invoke_failure(label, module, function, args, level, failure_class) do
+    Logger.log(
+      level,
+      "#{label} callback failed callback=#{Exception.format_mfa(module, function, length(args))} " <>
+        "failure_class=#{failure_class}"
+    )
+  end
+
+  defp exit_class(:noproc), do: :no_process
+  defp exit_class({:noproc, _}), do: :no_process
+  defp exit_class(:timeout), do: :timeout
+  defp exit_class({:timeout, _}), do: :timeout
+  defp exit_class(_), do: :exit
 end

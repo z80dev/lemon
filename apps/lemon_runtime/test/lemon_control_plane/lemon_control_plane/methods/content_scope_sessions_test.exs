@@ -109,13 +109,13 @@ defmodule LemonControlPlane.Methods.ContentScopeSessionsTest do
   end
 
   setup do
-    original = Application.get_env(:lemon_core, :agent_runtime_provider)
-    Application.put_env(:lemon_core, :agent_runtime_provider, FakeRuntime)
+    original = Application.get_env(:coding_agent, :control_plane_provider)
+    Application.put_env(:coding_agent, :control_plane_provider, FakeRuntime)
 
     on_exit(fn ->
       if is_nil(original),
-        do: Application.delete_env(:lemon_core, :agent_runtime_provider),
-        else: Application.put_env(:lemon_core, :agent_runtime_provider, original)
+        do: Application.delete_env(:coding_agent, :control_plane_provider),
+        else: Application.put_env(:coding_agent, :control_plane_provider, original)
     end)
 
     %{token: System.unique_integer([:positive])}

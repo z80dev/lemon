@@ -26,20 +26,20 @@ defmodule LemonControlPlane.Methods.SessionsMaintainTest do
 
   setup do
     if Process.whereis(Registry) == nil, do: start_supervised!(Registry)
-    previous_provider = Application.fetch_env(:lemon_core, :agent_runtime_provider)
+    previous_provider = Application.fetch_env(:coding_agent, :control_plane_provider)
     previews = Store.list(@preview_table)
 
     on_exit(fn ->
       case previous_provider do
-        :error -> Application.delete_env(:lemon_core, :agent_runtime_provider)
-        {:ok, provider} -> Application.put_env(:lemon_core, :agent_runtime_provider, provider)
+        :error -> Application.delete_env(:coding_agent, :control_plane_provider)
+        {:ok, provider} -> Application.put_env(:coding_agent, :control_plane_provider, provider)
       end
 
       Enum.each(Store.list(@preview_table), fn {key, _} -> Store.delete(@preview_table, key) end)
       Enum.each(previews, fn {key, value} -> Store.put(@preview_table, key, value) end)
     end)
 
-    :ok = Application.put_env(:lemon_core, :agent_runtime_provider, Runtime)
+    :ok = Application.put_env(:coding_agent, :control_plane_provider, Runtime)
     plan = plan()
     Process.put({Runtime, :plan}, {:ok, plan})
 

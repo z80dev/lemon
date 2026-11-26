@@ -15,9 +15,6 @@ defmodule LemonChannels.Adapters.Discord.TransportTest do
   @bot_user_id 1_476_753_643_834_183_690
 
   defmodule FakeRouter do
-    use LemonCore.RouterBridge.Router
-    use LemonCore.RouterBridge.RunOrchestrator
-
     def submit(run_request) do
       send(test_pid(), {:submit_run, run_request})
       :persistent_term.get({__MODULE__, :submit_result}, {:ok, "run_discord_dedupe_proof"})
@@ -1738,23 +1735,23 @@ defmodule LemonChannels.Adapters.Discord.TransportTest do
   end
 
   defp with_portable_runtime(fun) do
-    previous = Application.get_env(:lemon_core, :agent_runtime_provider)
+    previous = Application.get_env(:coding_agent, :control_plane_provider)
     :persistent_term.put({FakePortableRuntime, :test_pid}, self())
-    Application.put_env(:lemon_core, :agent_runtime_provider, FakePortableRuntime)
+    Application.put_env(:coding_agent, :control_plane_provider, FakePortableRuntime)
 
     try do
       fun.()
     after
       :persistent_term.erase({FakePortableRuntime, :test_pid})
       :persistent_term.erase({FakePortableRuntime, :owner_session})
-      restore_env(:lemon_core, :agent_runtime_provider, previous)
+      restore_env(:coding_agent, :control_plane_provider, previous)
     end
   end
 
   defp with_router_bridge(fun) do
-    previous = Application.get_env(:lemon_core, :router_bridge)
+    previous = LemonRouter.TestHelper.snapshot()
     :persistent_term.put({FakeRouter, :test_pid}, self())
-    :ok = LemonCore.RouterBridge.configure(router: FakeRouter, run_orchestrator: FakeRouter)
+    :ok = LemonRouter.TestHelper.configure(router: FakeRouter, run_orchestrator: FakeRouter)
 
     try do
       fun.()
@@ -1765,11 +1762,7 @@ defmodule LemonChannels.Adapters.Discord.TransportTest do
       :persistent_term.erase({FakeRouter, :abort_run_result})
       :persistent_term.erase({FakeRouter, :keepalive_result})
 
-      if previous == nil do
-        Application.delete_env(:lemon_core, :router_bridge)
-      else
-        Application.put_env(:lemon_core, :router_bridge, previous)
-      end
+      LemonRouter.TestHelper.restore(previous)
     end
   end
 

@@ -421,7 +421,7 @@ defmodule LemonControlPlane.Methods.Agent do
           {nil, nil}
       end
 
-    receipt = if run_id, do: LemonCore.RouterBridge.run_receipt(run_id), else: :unknown
+    receipt = if run_id, do: LemonRouter.run_receipt(run_id), else: :unknown
 
     case receipt do
       {:ok, %{state: state} = receipt} when state in [:accepted, :terminal] ->

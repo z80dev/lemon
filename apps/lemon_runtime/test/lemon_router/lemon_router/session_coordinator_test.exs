@@ -317,10 +317,16 @@ defmodule LemonRouter.SessionCoordinatorTest do
       end
     end)
 
-    original_bridge_impl = Application.get_env(:lemon_core, :event_bridge_impl)
+    original_bridge_impl = Application.get_env(:lemon_control_plane, :event_bridge_impl)
     original_bridge_test_pid = Application.get_env(:lemon_router, :event_bridge_test_pid)
     Application.put_env(:lemon_router, :event_bridge_test_pid, self())
-    :ok = LemonCore.EventBridge.configure(SessionCoordinatorEventBridgeStub)
+
+    :ok =
+      Application.put_env(
+        :lemon_control_plane,
+        :event_bridge_impl,
+        SessionCoordinatorEventBridgeStub
+      )
 
     Enum.each(~w(run1 run2 run3 run4 run-registry-repair), fn run_id ->
       LemonCore.Store.delete(:runs, run_id)
@@ -443,7 +449,7 @@ defmodule LemonRouter.SessionCoordinatorTest do
     :ok = submit(key, "run1", "one", :collect, run_supervisor)
     assert_receive {:started, "run1", _}
 
-    :ok = LemonCore.EventBridge.subscribe_run("run2")
+    :ok = LemonControlPlane.EventBridge.subscribe_run("run2")
     assert_receive {:bridge_subscribed, "run2"}
     :ok = submit(key, "run2", "two", :collect, run_supervisor)
     refute_receive {:started, "run2", _}, 100
@@ -462,7 +468,7 @@ defmodule LemonRouter.SessionCoordinatorTest do
     :ok = submit(key, "run1", "one", :collect, run_supervisor)
     assert_receive {:started, "run1", _}
 
-    :ok = LemonCore.EventBridge.subscribe_run("run2")
+    :ok = LemonControlPlane.EventBridge.subscribe_run("run2")
     assert_receive {:bridge_subscribed, "run2"}
     :ok = submit(key, "run2", "two", :collect, run_supervisor)
     refute_receive {:started, "run2", _}, 100
@@ -634,11 +640,11 @@ defmodule LemonRouter.SessionCoordinatorTest do
     :ok = submit(key, "run1", "one", :collect, run_supervisor)
     assert_receive {:started, "run1", _}
 
-    :ok = LemonCore.EventBridge.subscribe_run("run2")
+    :ok = LemonControlPlane.EventBridge.subscribe_run("run2")
     assert_receive {:bridge_subscribed, "run2"}
     :ok = submit(key, "run2", "part1", :followup, run_supervisor)
 
-    :ok = LemonCore.EventBridge.subscribe_run("run3")
+    :ok = LemonControlPlane.EventBridge.subscribe_run("run3")
     assert_receive {:bridge_subscribed, "run3"}
     :ok = submit(key, "run3", "part2", :followup, run_supervisor)
 
@@ -718,7 +724,7 @@ defmodule LemonRouter.SessionCoordinatorTest do
     :ok = submit(key, "run1", "one", :collect, run_supervisor)
     assert_receive {:started, "run1", _}
 
-    :ok = LemonCore.EventBridge.subscribe_run("run2")
+    :ok = LemonControlPlane.EventBridge.subscribe_run("run2")
     assert_receive {:bridge_subscribed, "run2"}
 
     failing_submission =
@@ -741,7 +747,7 @@ defmodule LemonRouter.SessionCoordinatorTest do
     :ok = submit(key, "run1", "one", :collect, run_supervisor)
     assert_receive {:started, "run1", _}
 
-    :ok = LemonCore.EventBridge.subscribe_run(failed_run_id)
+    :ok = LemonControlPlane.EventBridge.subscribe_run(failed_run_id)
     assert_receive {:bridge_subscribed, ^failed_run_id}
     :ok = LemonCore.Bus.subscribe(LemonCore.Bus.run_topic(failed_run_id))
 
@@ -825,7 +831,7 @@ defmodule LemonRouter.SessionCoordinatorTest do
     :ok = submit(key, "run1", "one", :collect, run_supervisor)
     assert_receive {:started, "run1", _}
 
-    :ok = LemonCore.EventBridge.subscribe_run("run2")
+    :ok = LemonControlPlane.EventBridge.subscribe_run("run2")
     assert_receive {:bridge_subscribed, "run2"}
     :ok = submit(key, "run2", "two", :collect, run_supervisor)
     refute_receive {:started, "run2", _}, 100
@@ -845,7 +851,7 @@ defmodule LemonRouter.SessionCoordinatorTest do
     assert_receive {:started, "run1", _}
     runtime_run = start_supervised!({SessionCoordinatorRuntimeRunStub, run_id: "run1"})
 
-    :ok = LemonCore.EventBridge.subscribe_run("run2")
+    :ok = LemonControlPlane.EventBridge.subscribe_run("run2")
     assert_receive {:bridge_subscribed, "run2"}
     :ok = submit(key, "run2", "two", :steer, run_supervisor)
 
@@ -866,7 +872,7 @@ defmodule LemonRouter.SessionCoordinatorTest do
     assert_receive {:started, "run1", _}
     runtime_run = start_supervised!({SessionCoordinatorRuntimeRunStub, run_id: "run1"})
 
-    :ok = LemonCore.EventBridge.subscribe_run("run2")
+    :ok = LemonControlPlane.EventBridge.subscribe_run("run2")
     assert_receive {:bridge_subscribed, "run2"}
     :ok = submit(key, "run2", "two", :steer, run_supervisor)
 
@@ -886,7 +892,7 @@ defmodule LemonRouter.SessionCoordinatorTest do
     assert_receive {:started, "run1", _}
     runtime_run = start_supervised!({SessionCoordinatorRuntimeRunStub, run_id: "run1"})
 
-    :ok = LemonCore.EventBridge.subscribe_run("run2")
+    :ok = LemonControlPlane.EventBridge.subscribe_run("run2")
     assert_receive {:bridge_subscribed, "run2"}
     :ok = submit(key, "run2", "two", :steer_backlog, run_supervisor)
 
@@ -937,13 +943,19 @@ defmodule LemonRouter.SessionCoordinatorTest do
     other_command = Path.join(other_cwd, ".claude/commands/review.md")
     File.mkdir_p!(Path.dirname(other_command))
     File.write!(other_command, "Do not use incoming cwd")
-    original_provider = Application.get_env(:lemon_core, :agent_runtime_provider)
-    :ok = LemonCore.AgentRuntime.register(CodingAgent.ControlPlaneProvider)
+    original_provider = Application.get_env(:coding_agent, :control_plane_provider)
+
+    :ok =
+      Application.put_env(
+        :coding_agent,
+        :control_plane_provider,
+        CodingAgent.ControlPlaneProvider
+      )
 
     on_exit(fn ->
       if original_provider,
-        do: Application.put_env(:lemon_core, :agent_runtime_provider, original_provider),
-        else: Application.delete_env(:lemon_core, :agent_runtime_provider)
+        do: Application.put_env(:coding_agent, :control_plane_provider, original_provider),
+        else: Application.delete_env(:coding_agent, :control_plane_provider)
     end)
 
     key = {:session, unique_session_key()}
@@ -2726,11 +2738,11 @@ defmodule LemonRouter.SessionCoordinatorTest do
   end
 
   defp restore_event_bridge_impl(nil) do
-    Application.delete_env(:lemon_core, :event_bridge_impl)
+    Application.delete_env(:lemon_control_plane, :event_bridge_impl)
   end
 
   defp restore_event_bridge_impl(value) do
-    Application.put_env(:lemon_core, :event_bridge_impl, value)
+    Application.put_env(:lemon_control_plane, :event_bridge_impl, value)
   end
 
   defp with_stopped_run_registry(fun) when is_function(fun, 0) do

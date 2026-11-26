@@ -8,7 +8,7 @@ defmodule LemonChannels.PortableCommand do
   """
 
   alias LemonChannels.CommandCatalog
-  alias LemonCore.{RouterBridge, RunHistoryStore}
+  alias LemonCore.RunHistoryStore
   alias LemonAgent.UsageDiagnostics
 
   @default_limit 10
@@ -105,7 +105,7 @@ defmodule LemonChannels.PortableCommand do
 
     active =
       if is_binary(session_key) and session_key != "",
-        do: RouterBridge.active_run(session_key),
+        do: LemonRouter.active_run(session_key),
         else: :none
 
     recent =
@@ -152,7 +152,7 @@ defmodule LemonChannels.PortableCommand do
   end
 
   defp render_tasks do
-    case LemonCore.AgentRuntime.query(:list_tasks, []) do
+    case CodingAgent.ControlPlaneProvider.query(:list_tasks, []) do
       tasks when is_list(tasks) ->
         tasks
         |> Enum.map(&task_row/1)
@@ -191,7 +191,7 @@ defmodule LemonChannels.PortableCommand do
   defp task_row(_), do: nil
 
   defp compact(%{session_key: session_key}) when is_binary(session_key) and session_key != "" do
-    case LemonCore.AgentRuntime.mutate(:compact_session, [session_key, []]) do
+    case CodingAgent.ControlPlaneProvider.mutate(:compact_session, [session_key, []]) do
       :ok ->
         {:ok, "Compacted the current Lemon session context."}
 
@@ -279,7 +279,7 @@ defmodule LemonChannels.PortableCommand do
       |> maybe_put(:model, context[:model])
       |> maybe_put(:thinking_level, context[:thinking_level])
 
-    case LemonCore.AgentRuntime.mutate(:background_start, [prompt, opts]) do
+    case CodingAgent.ControlPlaneProvider.mutate(:background_start, [prompt, opts]) do
       {:ok, %{id: id}} when is_binary(id) and id != "" ->
         background_started_result(id)
 
@@ -372,10 +372,10 @@ defmodule LemonChannels.PortableCommand do
         {:error, :not_found}
 
       session_key when function == :background_cancel_scoped ->
-        LemonCore.AgentRuntime.mutate(function, args_fn.(session_key))
+        CodingAgent.ControlPlaneProvider.mutate(function, args_fn.(session_key))
 
       session_key ->
-        LemonCore.AgentRuntime.query(function, args_fn.(session_key))
+        CodingAgent.ControlPlaneProvider.query(function, args_fn.(session_key))
     end
   end
 
@@ -453,7 +453,7 @@ defmodule LemonChannels.PortableCommand do
       session_key when is_binary(session_key) and session_key != "" ->
         opts = maybe_put([], :timeout_ms, context[:timeout_ms])
 
-        case LemonCore.AgentRuntime.query(:side_query, [session_key, question, opts]) do
+        case CodingAgent.ControlPlaneProvider.query(:side_query, [session_key, question, opts]) do
           {:ok, answer} when is_binary(answer) ->
             {:ok, answer}
 

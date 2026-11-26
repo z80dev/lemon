@@ -1,7 +1,7 @@
 defmodule LemonAutomation.ChatCommands.Kanban do
   @moduledoc """
   `/kanban` chat commands, reached from channel transports through
-  `LemonCore.AutomationCommands`.
+  `LemonAutomation.ChatCommands`.
 
   The transport supplies trusted context only: the chat principal
   (`:agent_id`, `:session_key`), the bound workspace (`:workspace`), the channel

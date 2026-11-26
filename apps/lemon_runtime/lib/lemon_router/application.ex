@@ -1,8 +1,6 @@
 defmodule LemonRouter.Application do
   @moduledoc false
 
-  require Logger
-
   @default_run_process_limit 500
 
   def child_spec(opts) do
@@ -73,8 +71,6 @@ defmodule LemonRouter.Application do
 
     case Supervisor.start_link(children, opts) do
       {:ok, pid} ->
-        configure_router_bridge()
-        :ok = LemonCore.AgentMessaging.configure(LemonRouter.AgentMessaging)
         :ok = LemonCore.Drain.register(:router, LemonRouter.RestartCarryover, order: 50)
 
         :ok =
@@ -112,25 +108,6 @@ defmodule LemonRouter.Application do
 
   defp health_enabled? do
     Application.get_env(:lemon_router, :health_enabled, true)
-  end
-
-  defp configure_router_bridge do
-    # Configure only after router processes are started to avoid startup-order races.
-    case LemonCore.RouterBridge.configure_guarded(
-           run_orchestrator: LemonRouter.RunOrchestrator,
-           router: LemonRouter.Router
-         ) do
-      :ok ->
-        :ok
-
-      {:error, {:already_configured, key, existing, incoming}} ->
-        Logger.warning(
-          "RouterBridge already configured for #{inspect(key)} with #{inspect(existing)}; keeping existing value and ignoring #{inspect(incoming)}"
-        )
-
-      {:error, reason} ->
-        Logger.warning("RouterBridge guarded configure failed: #{inspect(reason)}")
-    end
   end
 
   defp run_process_limit do

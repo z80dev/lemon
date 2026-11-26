@@ -96,18 +96,18 @@ defmodule LemonCore.ExecApprovalExpiryTest do
   end
 
   test "runtime provider supplies an owner without a core dependency on its registry" do
-    previous = Application.get_env(:lemon_core, :agent_runtime_provider)
+    previous = Application.get_env(:lemon_core, :native_session_owner_provider)
     owner = spawn(fn -> receive do: (:stop -> :ok) end)
     Process.register(owner, :approval_runtime_owner)
-    assert :ok = Application.put_env(:lemon_core, :agent_runtime_provider, OwnerProvider)
+    assert :ok = Application.put_env(:lemon_core, :native_session_owner_provider, OwnerProvider)
 
     on_exit(fn ->
       Process.exit(owner, :kill)
 
       if previous do
-        Application.put_env(:lemon_core, :agent_runtime_provider, previous)
+        Application.put_env(:lemon_core, :native_session_owner_provider, previous)
       else
-        Application.delete_env(:lemon_core, :agent_runtime_provider)
+        Application.delete_env(:lemon_core, :native_session_owner_provider)
       end
     end)
 

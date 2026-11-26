@@ -78,13 +78,13 @@ defmodule LemonControlPlane.Methods.SubagentsTest do
   end
 
   setup do
-    previous = Application.get_env(:lemon_core, :agent_runtime_provider)
-    Application.put_env(:lemon_core, :agent_runtime_provider, Runtime)
+    previous = Application.get_env(:coding_agent, :control_plane_provider)
+    Application.put_env(:coding_agent, :control_plane_provider, Runtime)
 
     on_exit(fn ->
       if previous,
-        do: Application.put_env(:lemon_core, :agent_runtime_provider, previous),
-        else: Application.delete_env(:lemon_core, :agent_runtime_provider)
+        do: Application.put_env(:coding_agent, :control_plane_provider, previous),
+        else: Application.delete_env(:coding_agent, :control_plane_provider)
     end)
   end
 
@@ -206,7 +206,7 @@ defmodule LemonControlPlane.Methods.SubagentsTest do
   end
 
   test "an unregistered runtime is unavailable, not an empty roster" do
-    Application.delete_env(:lemon_core, :agent_runtime_provider)
+    Application.put_env(:coding_agent, :control_plane_provider, nil)
 
     assert {:error, {:unavailable, _, _}} = SubagentsList.handle(%{"sessionKey" => @key}, %{})
 

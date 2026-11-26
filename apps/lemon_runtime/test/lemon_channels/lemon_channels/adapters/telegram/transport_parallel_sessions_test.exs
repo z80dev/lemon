@@ -7,8 +7,6 @@ defmodule LemonChannels.Adapters.Telegram.TransportParallelSessionsTest do
   alias LemonChannels.Telegram.{ResumeIndexStore, StateStore}
 
   defmodule ParallelTestRouter do
-    use LemonCore.RouterBridge.Router
-    use LemonCore.RouterBridge.RunOrchestrator
     @busy_sessions_key {__MODULE__, :busy_sessions}
 
     def handle_inbound(msg) do
@@ -124,14 +122,14 @@ defmodule LemonChannels.Adapters.Telegram.TransportParallelSessionsTest do
 
     stop_transport()
 
-    old_router_bridge = Application.get_env(:lemon_core, :router_bridge)
+    old_router_bridge = LemonRouter.TestHelper.snapshot()
     old_gateway_config_env = Application.get_env(:lemon_channels, :gateway)
 
     :persistent_term.put({ParallelTestRouter, :pid}, self())
     ParallelMockAPI.register_test(self())
 
     :ok =
-      LemonCore.RouterBridge.configure(
+      LemonRouter.TestHelper.configure(
         router: ParallelTestRouter,
         run_orchestrator: ParallelTestRouter
       )
@@ -684,8 +682,7 @@ defmodule LemonChannels.Adapters.Telegram.TransportParallelSessionsTest do
     Application.put_env(:lemon_channels, :gateway, env)
   end
 
-  defp restore_router_bridge(nil), do: Application.delete_env(:lemon_core, :router_bridge)
-  defp restore_router_bridge(config), do: Application.put_env(:lemon_core, :router_bridge, config)
+  defp restore_router_bridge(snapshot), do: LemonRouter.TestHelper.restore(snapshot)
 
   defp stop_transport do
     if pid = Process.whereis(Elixir.LemonChannels.Adapters.Telegram.Transport) do

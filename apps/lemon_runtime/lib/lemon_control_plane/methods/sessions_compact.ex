@@ -10,7 +10,7 @@ defmodule LemonControlPlane.Methods.SessionsCompact do
 
   @behaviour LemonControlPlane.Method
 
-  alias LemonCore.AgentRuntime
+  alias CodingAgent.ControlPlaneProvider
   alias LemonControlPlane.Methods.NativeSessions
 
   @impl true
@@ -66,7 +66,7 @@ defmodule LemonControlPlane.Methods.SessionsCompact do
   defp put_optional(opts, key, value), do: Keyword.put(opts, key, value)
 
   defp compact_session(session_key, opts) do
-    case AgentRuntime.mutate(:compact_session, [session_key, opts]) do
+    case ControlPlaneProvider.mutate(:compact_session, [session_key, opts]) do
       :ok -> :ok
       {:error, :session_registry_not_available} -> {:error, :unavailable}
       {:error, reason} -> {:error, reason}

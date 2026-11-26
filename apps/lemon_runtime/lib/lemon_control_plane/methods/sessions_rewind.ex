@@ -2,7 +2,7 @@ defmodule LemonControlPlane.Methods.SessionsRewind do
   @moduledoc "Previews and confirms native session rewinds."
   @behaviour LemonControlPlane.Method
 
-  alias LemonCore.AgentRuntime
+  alias CodingAgent.ControlPlaneProvider
   alias LemonControlPlane.Methods.NativeSessions
 
   @impl true
@@ -31,8 +31,8 @@ defmodule LemonControlPlane.Methods.SessionsRewind do
 
       result =
         if dry_run,
-          do: AgentRuntime.query(:session_rewind, args),
-          else: AgentRuntime.mutate(:session_rewind, args)
+          do: ControlPlaneProvider.query(:session_rewind, args),
+          else: ControlPlaneProvider.mutate(:session_rewind, args)
 
       case result do
         {:ok, result} when is_map(result) ->

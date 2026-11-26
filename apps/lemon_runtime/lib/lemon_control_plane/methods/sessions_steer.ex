@@ -7,7 +7,7 @@ defmodule LemonControlPlane.Methods.SessionsSteer do
   @behaviour LemonControlPlane.Method
 
   alias LemonControlPlane.Methods.NativeSessions
-  alias LemonCore.AgentRuntime
+  alias CodingAgent.ControlPlaneProvider
 
   # Operator message policy matches the Agent Hub's 32 KiB input bound.
   @max_prompt_bytes 32 * 1024
@@ -24,7 +24,7 @@ defmodule LemonControlPlane.Methods.SessionsSteer do
          {:ok, run_id} <- NativeSessions.string(params, "runId", 256),
          {:ok, id} <- NativeSessions.string(params, "messageId", 256),
          {:ok, prompt} <- NativeSessions.string(params, "prompt", @max_prompt_bytes) do
-      case AgentRuntime.mutate(:session_steer, [key, run_id, prompt, id]) do
+      case ControlPlaneProvider.mutate(:session_steer, [key, run_id, prompt, id]) do
         {:ok, %{id: ^id, accepted_after_turn: turn}} when is_integer(turn) and turn >= 0 ->
           {:ok,
            %{
@@ -66,7 +66,7 @@ defmodule LemonControlPlane.Methods.SessionsSteerWithdraw do
   @behaviour LemonControlPlane.Method
 
   alias LemonControlPlane.Methods.{NativeSessions, SessionsSteer}
-  alias LemonCore.AgentRuntime
+  alias CodingAgent.ControlPlaneProvider
 
   @impl true
   def name, do: "sessions.steer.withdraw"
@@ -78,7 +78,7 @@ defmodule LemonControlPlane.Methods.SessionsSteerWithdraw do
   def handle(params, _ctx) when is_map(params) do
     with {:ok, key} <- NativeSessions.string(params, "sessionKey", 1024),
          {:ok, id} <- NativeSessions.string(params, "messageId", 256) do
-      case AgentRuntime.mutate(:session_withdraw_steer, [key, id]) do
+      case ControlPlaneProvider.mutate(:session_withdraw_steer, [key, id]) do
         :ok -> {:ok, %{"sessionKey" => key, "messageId" => id, "withdrawn" => true}}
         {:error, reason} -> SessionsSteer.failure(reason)
         _ -> SessionsSteer.failure(:outcome_unknown)
@@ -100,7 +100,7 @@ defmodule LemonControlPlane.Methods.SessionsSteerPending do
 
   alias LemonControlPlane.Auth.Authorize
   alias LemonControlPlane.Methods.NativeSessions
-  alias LemonCore.AgentRuntime
+  alias CodingAgent.ControlPlaneProvider
 
   # Queue-panel policy: at most 100 identities with 512-character previews per read.
   @max_items 100
@@ -118,7 +118,7 @@ defmodule LemonControlPlane.Methods.SessionsSteerPending do
 
     with {:ok, key} <- NativeSessions.string(params, "sessionKey", 1024),
          {:ok, limit} <- NativeSessions.integer(params, "limit", @max_items, 1, @max_items) do
-      case AgentRuntime.query(:session_pending_steers, [key]) do
+      case ControlPlaneProvider.query(:session_pending_steers, [key]) do
         {:ok, items} when is_list(items) ->
           projected = items |> Enum.take(limit) |> Enum.map(&project(&1, content?))
 

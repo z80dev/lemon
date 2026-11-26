@@ -18,7 +18,6 @@ defmodule LemonRouter.AgentMessaging do
   """
 
   use GenServer
-  @behaviour LemonCore.AgentMessaging
 
   alias LemonCore.{AgentIdentity, Bus, MapHelpers, RunStore}
   alias LemonRouter.{AgentMessageStore, AgentMessagingSessions}
@@ -30,29 +29,112 @@ defmodule LemonRouter.AgentMessaging do
 
   def start_link(opts \\ []), do: GenServer.start_link(__MODULE__, opts, name: __MODULE__)
 
-  @impl true
-  def list(scope, opts \\ []), do: call({:list, scope, opts}, :query_failed)
-  @impl true
-  def rename(scope, id, name), do: call({:rename, scope, id, name}, :outcome_unknown)
-  @impl true
+  def list(scope, opts \\ []),
+    do: invoke_runtime(:list, [scope, opts], {:list, scope, opts}, :query, :list)
+
+  def rename(scope, id, name),
+    do: invoke_runtime(:rename, [scope, id, name], {:rename, scope, id, name}, :mutation, :map)
+
   def send(scope, source_id, target, text, opts \\ []),
-    do: call({:send, scope, source_id, target, text, opts}, :outcome_unknown)
+    do:
+      invoke_runtime(
+        :send,
+        [scope, source_id, target, text, opts],
+        {:send, scope, source_id, target, text, opts},
+        :mutation,
+        :map
+      )
 
-  @impl true
   def get(scope, source_id, message_id),
-    do: call({:get, scope, source_id, message_id}, :query_failed)
+    do:
+      invoke_runtime(
+        :get,
+        [scope, source_id, message_id],
+        {:get, scope, source_id, message_id},
+        :query,
+        :map
+      )
 
-  @impl true
   def register_external(scope, attrs, conn_pid),
-    do: call({:register_external, scope, attrs, conn_pid}, :outcome_unknown)
+    do:
+      invoke_runtime(
+        :register_external,
+        [scope, attrs, conn_pid],
+        {:register_external, scope, attrs, conn_pid},
+        :mutation,
+        :map
+      )
 
-  @impl true
   def unregister_external(scope, id, conn_pid),
-    do: call({:unregister_external, scope, id, conn_pid}, :outcome_unknown)
+    do:
+      invoke_runtime(
+        :unregister_external,
+        [scope, id, conn_pid],
+        {:unregister_external, scope, id, conn_pid},
+        :mutation,
+        :ok
+      )
 
-  @impl true
   def complete_external(conn_pid, message_id, completion),
-    do: call({:complete_external, conn_pid, message_id, completion}, :outcome_unknown)
+    do:
+      invoke_runtime(
+        :complete_external,
+        [conn_pid, message_id, completion],
+        {:complete_external, conn_pid, message_id, completion},
+        :mutation,
+        :map
+      )
+
+  defp invoke_runtime(function, args, message, operation, shape) do
+    case Application.get_env(:lemon_router, :agent_messaging_impl, __MODULE__) do
+      __MODULE__ ->
+        failure = if operation == :mutation, do: :outcome_unknown, else: :query_failed
+        call(message, failure)
+
+      nil ->
+        {:error, :unavailable}
+
+      module when is_atom(module) ->
+        dispatch_override(module, function, args, operation, shape)
+
+      _ ->
+        {:error, :unavailable}
+    end
+  end
+
+  defp dispatch_override(module, function, args, operation, shape) do
+    result =
+      if Code.ensure_loaded?(module) and function_exported?(module, function, length(args)) do
+        try do
+          apply(module, function, args)
+        rescue
+          _ -> dispatch_failure(operation, :query_failed)
+        catch
+          :exit, _ -> dispatch_failure(operation, :unavailable)
+          :throw, _ -> dispatch_failure(operation, :unavailable)
+        end
+      else
+        dispatch_failure(operation, :query_failed)
+      end
+
+    acknowledgement(result, shape, operation)
+  end
+
+  defp acknowledgement({:error, _} = error, _shape, _operation), do: error
+  defp acknowledgement(:ok, :ok, _operation), do: :ok
+  defp acknowledgement({:ok, value}, :map, _operation) when is_map(value), do: {:ok, value}
+
+  defp acknowledgement({:ok, entries}, :list, operation) when is_list(entries) do
+    if Enum.all?(entries, &is_map/1),
+      do: {:ok, entries},
+      else: dispatch_failure(operation, :query_failed)
+  end
+
+  defp acknowledgement(_result, _shape, operation),
+    do: dispatch_failure(operation, :query_failed)
+
+  defp dispatch_failure(:mutation, _reason), do: {:error, :outcome_unknown}
+  defp dispatch_failure(:query, reason), do: {:error, reason}
 
   defp call(message, failure) do
     if Process.whereis(__MODULE__) do

@@ -24,8 +24,8 @@ defmodule LemonControlPlane.Methods.RunsTimelineGetTest do
   setup do
     {:ok, _} = Application.ensure_all_started(:lemon_core)
     original = :sys.get_state(Store)
-    provider = Application.get_env(:lemon_core, :agent_runtime_provider)
-    Application.put_env(:lemon_core, :agent_runtime_provider, Tasks)
+    provider = Application.get_env(:coding_agent, :control_plane_provider)
+    Application.put_env(:coding_agent, :control_plane_provider, Tasks)
 
     :sys.replace_state(Store, fn state ->
       {:ok, backend_state} = EtsBackend.init([])
@@ -39,8 +39,8 @@ defmodule LemonControlPlane.Methods.RunsTimelineGetTest do
       end)
 
       if provider,
-        do: Application.put_env(:lemon_core, :agent_runtime_provider, provider),
-        else: Application.delete_env(:lemon_core, :agent_runtime_provider)
+        do: Application.put_env(:coding_agent, :control_plane_provider, provider),
+        else: Application.delete_env(:coding_agent, :control_plane_provider)
     end)
 
     %{run_id: "timeline-#{LemonCore.Id.uuid()}", at_ms: System.system_time(:millisecond)}

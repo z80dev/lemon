@@ -9,7 +9,7 @@ defmodule CodingAgent.SessionMaintenanceTest do
   }
 
   alias CodingAgent.Session.Ownership
-  alias LemonCore.{AgentRuntime, Store}
+  alias LemonCore.Store
   alias LemonControlPlane.SessionLifecycle
 
   @cutoff 1_700_000_000_000
@@ -23,11 +23,11 @@ defmodule CodingAgent.SessionMaintenanceTest do
     cwd = Path.join(root, "workspace")
     File.mkdir_p!(cwd)
     previous_directory = System.get_env("LEMON_AGENT_DIR")
-    previous_provider = Application.fetch_env(:lemon_core, :agent_runtime_provider)
+    previous_provider = Application.fetch_env(:coding_agent, :control_plane_provider)
     {:ok, retained} = Store.fetch_all(@table)
     Enum.each(retained, fn {key, _} -> :ok = Store.delete(@table, key) end)
     System.put_env("LEMON_AGENT_DIR", Path.join(root, "agent"))
-    :ok = AgentRuntime.register(ControlPlaneProvider)
+    :ok = Application.put_env(:coding_agent, :control_plane_provider, ControlPlaneProvider)
 
     if Process.whereis(CodingAgent.MutationLock) == nil do
       start_supervised!(CodingAgent.MutationLock)
@@ -44,8 +44,8 @@ defmodule CodingAgent.SessionMaintenanceTest do
       end
 
       case previous_provider do
-        {:ok, value} -> Application.put_env(:lemon_core, :agent_runtime_provider, value)
-        :error -> Application.delete_env(:lemon_core, :agent_runtime_provider)
+        {:ok, value} -> Application.put_env(:coding_agent, :control_plane_provider, value)
+        :error -> Application.delete_env(:coding_agent, :control_plane_provider)
       end
 
       File.rm_rf!(root)

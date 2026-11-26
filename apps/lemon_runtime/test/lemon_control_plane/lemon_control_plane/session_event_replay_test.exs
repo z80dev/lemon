@@ -5,7 +5,7 @@ defmodule LemonControlPlane.SessionEventReplayTest do
   alias LemonControlPlane.Methods.{Registry, SessionsEvents, SessionsSnapshot}
   alias LemonControlPlane.Protocol.{Frames, Schemas}
   alias LemonControlPlane.WS.Connection
-  alias LemonCore.{AgentRuntime, Event}
+  alias LemonCore.Event
 
   defmodule Runtime do
     def session_event_replay(key, cursor, limit) do
@@ -52,7 +52,7 @@ defmodule LemonControlPlane.SessionEventReplayTest do
   end
 
   setup do
-    original = Application.get_env(:lemon_core, :agent_runtime_provider)
+    original = Application.get_env(:coding_agent, :control_plane_provider)
     original_runtime = Application.get_env(:lemon_control_plane, Runtime)
     observer = self()
     key = "agent:cursor_replay_#{System.unique_integer([:positive])}:main"
@@ -74,13 +74,13 @@ defmodule LemonControlPlane.SessionEventReplayTest do
       )
 
     Application.put_env(:lemon_control_plane, Runtime, state)
-    :ok = Application.put_env(:lemon_core, :agent_runtime_provider, Runtime)
+    :ok = Application.put_env(:coding_agent, :control_plane_provider, Runtime)
     if is_nil(Process.whereis(Registry)), do: start_supervised!(Registry)
     if is_nil(Process.whereis(Connections)), do: start_supervised!(Connections)
     if is_nil(Process.whereis(EventBridge)), do: start_supervised!(EventBridge)
 
     on_exit(fn ->
-      restore_env(:lemon_core, :agent_runtime_provider, original)
+      restore_env(:coding_agent, :control_plane_provider, original)
       restore_env(:lemon_control_plane, Runtime, original_runtime)
     end)
 
@@ -95,13 +95,7 @@ defmodule LemonControlPlane.SessionEventReplayTest do
     assert {:error, _} = Schemas.validate("sessions.events", %{"sessionKey" => c.key})
     assert "session.event" in Frames.supported_events()
 
-    assert {:session_event_replay, 3} in LemonCore.AgentRuntime.Provider.behaviour_info(
-             :callbacks
-           )
-
-    refute {:session_event_replay, 3} in LemonCore.AgentRuntime.Provider.behaviour_info(
-             :optional_callbacks
-           )
+    assert function_exported?(CodingAgent.ControlPlaneProvider, :session_event_replay, 3)
 
     assert {:ok, %{"status" => "ok", "entries" => [], "cursor" => cursor, "hasMore" => false}} =
              Registry.dispatch("sessions.events", params(c), ctx())
@@ -286,9 +280,9 @@ defmodule LemonControlPlane.SessionEventReplayTest do
                SessionsEvents.handle(params(c), ctx())
     end
 
-    :ok = Application.put_env(:lemon_core, :agent_runtime_provider, MissingRuntime)
+    :ok = Application.put_env(:coding_agent, :control_plane_provider, MissingRuntime)
     assert {:error, {:unavailable, _, nil}} = SessionsEvents.handle(params(c), ctx())
-    Application.delete_env(:lemon_core, :agent_runtime_provider)
+    Application.put_env(:coding_agent, :control_plane_provider, nil)
     assert {:error, {:unavailable, _, nil}} = SessionsEvents.handle(params(c), ctx())
   end
 
@@ -436,7 +430,13 @@ defmodule LemonControlPlane.SessionEventReplayTest do
     alias CodingAgent.Session
     alias CodingAgent.Session.Presentation
 
-    :ok = AgentRuntime.register(CodingAgent.ControlPlaneProvider)
+    :ok =
+      Application.put_env(
+        :coding_agent,
+        :control_plane_provider,
+        CodingAgent.ControlPlaneProvider
+      )
+
     register(c, ctx().auth)
 
     opts =

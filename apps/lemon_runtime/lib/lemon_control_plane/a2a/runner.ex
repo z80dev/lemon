@@ -5,7 +5,7 @@ defmodule LemonControlPlane.A2A.Runner do
 
   alias LemonAgent.Security.ExternalContent
   alias LemonControlPlane.A2A.Config
-  alias LemonCore.{Bus, Id, RouterBridge, RunRequest, RunStore, SessionKey}
+  alias LemonCore.{Bus, Id, RunRequest, RunStore, SessionKey}
   alias LemonSkills.A2AStore
   alias LemonSkills.A2A.Protocol
 
@@ -363,7 +363,7 @@ defmodule LemonControlPlane.A2A.Runner do
   end
 
   defp safe_submit(request) do
-    RouterBridge.submit_run(request)
+    LemonRouter.submit_run(request)
   rescue
     _error -> {:error, :outcome_unknown}
   catch
@@ -556,7 +556,7 @@ defmodule LemonControlPlane.A2A.Runner do
   end
 
   defp completion_from_receipt(run_id) do
-    case LemonCore.RouterBridge.run_receipt(run_id) do
+    case LemonRouter.run_receipt(run_id) do
       {:ok, %{state: :aborted}} ->
         {:error, :canceled}
 

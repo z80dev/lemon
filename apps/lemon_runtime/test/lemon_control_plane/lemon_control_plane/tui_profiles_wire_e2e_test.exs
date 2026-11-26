@@ -34,7 +34,7 @@ defmodule LemonControlPlane.TuiProfilesWireE2ETest do
     File.mkdir_p!(state)
 
     previous_paths = Application.get_env(:lemon_core, :paths)
-    previous_bridge = Application.get_env(:lemon_core, :router_bridge)
+    previous_bridge = LemonRouter.TestHelper.snapshot()
     previous_token = Application.get_env(:lemon_control_plane, :operator_token)
 
     previous_loopback =
@@ -46,14 +46,14 @@ defmodule LemonControlPlane.TuiProfilesWireE2ETest do
     Application.put_env(:lemon_control_plane, :tui_profiles_wire_test_pid, self())
 
     :ok =
-      LemonCore.RouterBridge.configure(
+      LemonRouter.TestHelper.configure(
         run_orchestrator: LemonControlPlane.TuiProfilesWireRouter,
         router: previous_bridge && previous_bridge[:router]
       )
 
     on_exit(fn ->
       restore_env(:lemon_core, :paths, previous_paths)
-      restore_env(:lemon_core, :router_bridge, previous_bridge)
+      LemonRouter.TestHelper.restore(previous_bridge)
       restore_env(:lemon_control_plane, :operator_token, previous_token)
 
       restore_env(

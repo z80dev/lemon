@@ -5,7 +5,7 @@ defmodule LemonControlPlane.Methods.SessionsPlan do
   """
   @behaviour LemonControlPlane.Method
 
-  alias LemonCore.AgentRuntime
+  alias CodingAgent.ControlPlaneProvider
   alias LemonControlPlane.Methods.NativeSessions
 
   @actions %{"status" => :status, "enter" => :enter, "exit" => :exit}
@@ -23,8 +23,8 @@ defmodule LemonControlPlane.Methods.SessionsPlan do
       # `status` only reads the plan; `enter` and `exit` change the session.
       result =
         if action == :status,
-          do: AgentRuntime.query(:session_plan, args),
-          else: AgentRuntime.mutate(:session_plan, args)
+          do: ControlPlaneProvider.query(:session_plan, args),
+          else: ControlPlaneProvider.mutate(:session_plan, args)
 
       case result do
         {:ok, plan} when is_map(plan) -> {:ok, %{"sessionKey" => key, "plan" => plan}}

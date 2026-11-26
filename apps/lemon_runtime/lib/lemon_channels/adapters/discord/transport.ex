@@ -1,6 +1,6 @@
 defmodule LemonChannels.Adapters.Discord.Transport do
   @moduledoc """
-  Discord transport that routes inbound events to LemonRouter through RouterBridge.
+  Discord transport that routes inbound events to LemonRouter through LemonRouter.
   Feature-complete with model picker, thinking, resume, cancel, trigger, cwd, and reactions.
 
   Events run in temporary supervised tasks, in arrival order, so slow platform I/O
@@ -30,6 +30,7 @@ defmodule LemonChannels.Adapters.Discord.Transport do
   alias LemonChannels.Adapters.Telegram.Transport.ResumeSelection
   alias LemonChannels.BindingResolver
   alias LemonChannels.CommandAuthority
+  alias LemonAutomation.ChatCommands
   alias LemonCore.Cwd
   alias LemonChannels.Discord.KnownTargetStore
   alias LemonChannels.ImageDownload
@@ -39,13 +40,11 @@ defmodule LemonChannels.Adapters.Discord.Transport do
   alias LemonCore.Dedupe.Ets
 
   alias LemonCore.{
-    AutomationCommands,
     ChatStateStore,
     Event,
     InboundMessage,
     ProjectBindingStore,
     ResumeToken,
-    RouterBridge,
     SessionKey,
     Store
   }
@@ -1776,7 +1775,7 @@ defmodule LemonChannels.Adapters.Discord.Transport do
   defp handle_cancel_interaction(interaction, state) do
     session_key = interaction_session_key(interaction, state)
 
-    case RouterBridge.active_run(session_key) do
+    case LemonRouter.active_run(session_key) do
       {:ok, run_id} ->
         case LemonChannels.Runtime.cancel_by_run_id(run_id, :user_requested) do
           :ok ->
@@ -1899,7 +1898,7 @@ defmodule LemonChannels.Adapters.Discord.Transport do
     # continuations run off this process and post their result as a follow-up.
     # A goal service that does not answer yields an outcome-unknown reply.
     text =
-      AutomationCommands.handle(:goal, args,
+      ChatCommands.handle(:goal, args,
         session_key: session_key,
         agent_id: BindingResolver.resolve_agent_id(scope),
         workspace: BindingResolver.resolve_cwd(scope),
@@ -1931,7 +1930,7 @@ defmodule LemonChannels.Adapters.Discord.Transport do
     # refused here; reads stay scoped to this channel's own session principal.
     respond_ephemeral(
       interaction,
-      AutomationCommands.handle(:kanban, args,
+      ChatCommands.handle(:kanban, args,
         agent_id: BindingResolver.resolve_agent_id(scope),
         session_key: interaction_session_key(interaction, state),
         workspace: BindingResolver.resolve_cwd(scope),
@@ -2114,7 +2113,7 @@ defmodule LemonChannels.Adapters.Discord.Transport do
   defp with_owned_run(interaction, run_id, state, fun) do
     session_key = interaction_to_inbound(interaction, "", state).meta[:session_key]
 
-    case RouterBridge.active_run(session_key) do
+    case LemonRouter.active_run(session_key) do
       {:ok, ^run_id} ->
         fun.()
 

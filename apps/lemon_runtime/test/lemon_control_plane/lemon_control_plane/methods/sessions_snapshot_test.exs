@@ -1,10 +1,9 @@
-
 defmodule LemonControlPlane.Methods.SessionsSnapshotTest do
   use ExUnit.Case, async: false
 
   alias CodingAgent.Executor.Event
   alias LemonControlPlane.Methods.{Registry, SessionsSnapshot}
-  alias LemonCore.{AgentRuntime, ExecApprovalStore, RunStore, Store}
+  alias LemonCore.{ExecApprovalStore, RunStore, Store}
 
   # Fault injection lives at the existing runtime seam. Real run/approval owners
   # remain authoritative; barriers replace sleeps and synchronize the lost-event
@@ -47,7 +46,7 @@ defmodule LemonControlPlane.Methods.SessionsSnapshotTest do
   end
 
   setup do
-    original = Application.get_env(:lemon_core, :agent_runtime_provider)
+    original = Application.get_env(:coding_agent, :control_plane_provider)
     original_runtime = Application.get_env(:lemon_control_plane, Runtime)
     key = "agent:snapshot_#{System.unique_integer([:positive])}:main"
     id = "run_#{System.unique_integer([:positive])}"
@@ -70,14 +69,14 @@ defmodule LemonControlPlane.Methods.SessionsSnapshotTest do
       )
 
     Application.put_env(:lemon_control_plane, Runtime, state)
-    :ok = Application.put_env(:lemon_core, :agent_runtime_provider, Runtime)
+    :ok = Application.put_env(:coding_agent, :control_plane_provider, Runtime)
     :ok = RunStore.create_session_index(key, LemonCore.SessionKey.agent_id(key), :tui)
     if Process.whereis(Registry) == nil, do: start_supervised!(Registry)
 
     on_exit(fn ->
       if original,
-        do: Application.put_env(:lemon_core, :agent_runtime_provider, original),
-        else: Application.delete_env(:lemon_core, :agent_runtime_provider)
+        do: Application.put_env(:coding_agent, :control_plane_provider, original),
+        else: Application.delete_env(:coding_agent, :control_plane_provider)
 
       if original_runtime,
         do: Application.put_env(:lemon_control_plane, Runtime, original_runtime),
@@ -104,7 +103,13 @@ defmodule LemonControlPlane.Methods.SessionsSnapshotTest do
     dir = Path.join(System.tmp_dir!(), "snapshot-fresh-#{System.unique_integer([:positive])}")
     File.mkdir_p!(dir)
     on_exit(fn -> File.rm_rf!(dir) end)
-    :ok = AgentRuntime.register(CodingAgent.ControlPlaneProvider)
+
+    :ok =
+      Application.put_env(
+        :coding_agent,
+        :control_plane_provider,
+        CodingAgent.ControlPlaneProvider
+      )
 
     # Force the historical direct-key lookup to encounter a delegated session.
     # Task children share the routing key but own a distinct invocation/journal.
@@ -157,7 +162,13 @@ defmodule LemonControlPlane.Methods.SessionsSnapshotTest do
     alias CodingAgent.Session.Presentation
     alias LemonAgent.Test.Mocks
 
-    :ok = AgentRuntime.register(CodingAgent.ControlPlaneProvider)
+    :ok =
+      Application.put_env(
+        :coding_agent,
+        :control_plane_provider,
+        CodingAgent.ControlPlaneProvider
+      )
+
     :ok = LemonCore.Bus.subscribe("exec_approvals")
     on_exit(fn -> LemonCore.Bus.unsubscribe("exec_approvals") end)
     File.write!(Path.join(c.tmp_dir, "child.txt"), "child-owned read")
@@ -239,7 +250,12 @@ defmodule LemonControlPlane.Methods.SessionsSnapshotTest do
   test "two live root owners are unavailable rather than choosing registration order", c do
     alias CodingAgent.Session.Presentation
 
-    :ok = AgentRuntime.register(CodingAgent.ControlPlaneProvider)
+    :ok =
+      Application.put_env(
+        :coding_agent,
+        :control_plane_provider,
+        CodingAgent.ControlPlaneProvider
+      )
 
     for id <- [:first_root, :second_root] do
       opts =
@@ -674,7 +690,7 @@ defmodule LemonControlPlane.Methods.SessionsSnapshotTest do
 
     Agent.update(c.state, &%{&1 | native_result: {:error, :unavailable}})
     assert {:error, {:unavailable, _, nil}} = SessionsSnapshot.handle(params(c), ctx())
-    :ok = Application.put_env(:lemon_core, :agent_runtime_provider, MissingRuntime)
+    :ok = Application.put_env(:coding_agent, :control_plane_provider, MissingRuntime)
     assert {:error, {:unavailable, _, nil}} = SessionsSnapshot.handle(params(c), ctx())
   end
 
@@ -1005,7 +1021,12 @@ defmodule LemonControlPlane.Methods.SessionsSnapshotTest do
         last_resume_token: manager.header.id
       })
 
-    :ok = AgentRuntime.register(CodingAgent.ControlPlaneProvider)
+    :ok =
+      Application.put_env(
+        :coding_agent,
+        :control_plane_provider,
+        CodingAgent.ControlPlaneProvider
+      )
 
     on_exit(fn ->
       LemonCore.ChatStateStore.delete(c.key)
@@ -1116,7 +1137,12 @@ defmodule LemonControlPlane.Methods.SessionsSnapshotTest do
         last_resume_token: root.header.id
       })
 
-    :ok = AgentRuntime.register(CodingAgent.ControlPlaneProvider)
+    :ok =
+      Application.put_env(
+        :coding_agent,
+        :control_plane_provider,
+        CodingAgent.ControlPlaneProvider
+      )
 
     on_exit(fn ->
       LemonCore.ChatStateStore.delete(c.key)
@@ -1392,7 +1418,13 @@ defmodule LemonControlPlane.Methods.SessionsSnapshotTest do
         last_resume_token: session.header.id
       })
 
-    :ok = AgentRuntime.register(CodingAgent.ControlPlaneProvider)
+    :ok =
+      Application.put_env(
+        :coding_agent,
+        :control_plane_provider,
+        CodingAgent.ControlPlaneProvider
+      )
+
     target = Map.put(params(c), "cwd", cwd)
 
     on_exit(fn ->

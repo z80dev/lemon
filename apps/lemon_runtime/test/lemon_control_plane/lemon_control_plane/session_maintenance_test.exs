@@ -24,12 +24,12 @@ defmodule LemonControlPlane.SessionMaintenanceTest do
   end
 
   setup do
-    provider = Application.fetch_env(:lemon_core, :agent_runtime_provider)
+    provider = Application.fetch_env(:coding_agent, :control_plane_provider)
     {:ok, retained} = Store.fetch_all(@table)
     Enum.each(retained, fn {key, _} -> :ok = Store.delete(@table, key) end)
     {:ok, saved_index} = Store.fetch(@index_table, @index_key)
     :ok = Store.delete(@index_table, @index_key)
-    :ok = Application.put_env(:lemon_core, :agent_runtime_provider, Provider)
+    :ok = Application.put_env(:coding_agent, :control_plane_provider, Provider)
 
     Process.put(:maintenance_plan, %{
       candidates: [%{kind: :archive, id: "/private/journal", bytes: 12}],
@@ -44,8 +44,8 @@ defmodule LemonControlPlane.SessionMaintenanceTest do
       if saved_index, do: Store.put(@index_table, @index_key, saved_index)
 
       case provider do
-        {:ok, value} -> Application.put_env(:lemon_core, :agent_runtime_provider, value)
-        :error -> Application.delete_env(:lemon_core, :agent_runtime_provider)
+        {:ok, value} -> Application.put_env(:coding_agent, :control_plane_provider, value)
+        :error -> Application.delete_env(:coding_agent, :control_plane_provider)
       end
     end)
 
@@ -97,7 +97,7 @@ defmodule LemonControlPlane.SessionMaintenanceTest do
                SessionLifecycle.maintenance(older_than_ms: cutoff)
     end
 
-    Application.delete_env(:lemon_core, :agent_runtime_provider)
+    Application.put_env(:coding_agent, :control_plane_provider, nil)
 
     assert {:error, :maintenance_unavailable} =
              SessionLifecycle.maintenance(older_than_ms: @cutoff)
@@ -219,7 +219,7 @@ defmodule LemonControlPlane.SessionMaintenanceTest do
 
   test "changing providers invalidates an issued preview" do
     assert {:ok, preview} = SessionLifecycle.maintenance(older_than_ms: @cutoff)
-    Application.delete_env(:lemon_core, :agent_runtime_provider)
+    Application.put_env(:coding_agent, :control_plane_provider, nil)
     assert {:error, :confirmation_mismatch} = execute(preview.confirmation_token)
     refute_received {:executed, _}
   end

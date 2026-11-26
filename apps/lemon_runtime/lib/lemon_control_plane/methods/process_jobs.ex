@@ -251,7 +251,7 @@ defmodule LemonControlPlane.Methods.ProcessJobsList do
 
   alias LemonControlPlane.Auth.Authorize
   alias LemonControlPlane.Methods.ProcessJobsSupport, as: Support
-  alias LemonCore.AgentRuntime
+  alias CodingAgent.ControlPlaneProvider
 
   @impl true
   def name, do: "process.jobs.list"
@@ -262,7 +262,7 @@ defmodule LemonControlPlane.Methods.ProcessJobsList do
   @impl true
   def handle(params, ctx) do
     with {:ok, key} <- Support.key(params) do
-      case AgentRuntime.query(:session_jobs, [key]) do
+      case ControlPlaneProvider.query(:session_jobs, [key]) do
         {:ok, result} ->
           case Support.project_list(key, result, Authorize.content?(ctx)) do
             {:ok, payload} -> {:ok, payload}
@@ -293,7 +293,7 @@ defmodule LemonControlPlane.Methods.ProcessJobsInspect do
   alias LemonControlPlane.Auth.Authorize
   alias LemonControlPlane.Methods.NativeSessions
   alias LemonControlPlane.Methods.ProcessJobsSupport, as: Support
-  alias LemonCore.AgentRuntime
+  alias CodingAgent.ControlPlaneProvider
 
   @impl true
   def name, do: "process.jobs.inspect"
@@ -313,7 +313,7 @@ defmodule LemonControlPlane.Methods.ProcessJobsInspect do
              0,
              Support.max_tail_bytes()
            ) do
-      case AgentRuntime.query(:session_job, [key, job_id, [tail_bytes: tail]]) do
+      case ControlPlaneProvider.query(:session_job, [key, job_id, [tail_bytes: tail]]) do
         {:ok, result} ->
           case Support.project_detail(key, result, Authorize.content?(ctx)) do
             {:ok, payload} -> {:ok, payload}
@@ -341,7 +341,7 @@ defmodule LemonControlPlane.Methods.ProcessJobsCancel do
   @behaviour LemonControlPlane.Method
 
   alias LemonControlPlane.Methods.ProcessJobsSupport, as: Support
-  alias LemonCore.AgentRuntime
+  alias CodingAgent.ControlPlaneProvider
 
   @impl true
   def name, do: "process.jobs.cancel"
@@ -353,7 +353,7 @@ defmodule LemonControlPlane.Methods.ProcessJobsCancel do
   def handle(params, _ctx) do
     with {:ok, key} <- Support.key(params),
          {:ok, job_id} <- Support.job_id(params) do
-      case AgentRuntime.mutate(:session_job_cancel, [key, job_id]) do
+      case ControlPlaneProvider.mutate(:session_job_cancel, [key, job_id]) do
         {:ok, result} ->
           case Support.project_cancel(key, job_id, result) do
             {:ok, payload} -> {:ok, payload}

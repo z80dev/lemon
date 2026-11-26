@@ -132,7 +132,7 @@ defmodule LemonGateway.IngressBootTest do
 
     assert %{"status" => "accepted", "run_id" => run_id} = Jason.decode!(response)
     assert is_binary(run_id) and run_id != ""
-    _ = LemonCore.RouterBridge.abort_run(run_id)
+    _ = LemonRouter.abort_run(run_id)
   end
 
   test "TOML-only SMS accepts and stores a signed message", %{path: path, enabled_example: config} do

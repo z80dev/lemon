@@ -7,9 +7,6 @@ defmodule LemonChannels.Adapters.Xmtp.TransportTest do
   alias LemonCore.InboundMessage
 
   defmodule XmtpTestRouter do
-    use LemonCore.RouterBridge.Router
-    use LemonCore.RouterBridge.RunOrchestrator
-
     def handle_inbound(msg) do
       if pid = :persistent_term.get({__MODULE__, :pid}, nil) do
         send(pid, {:inbound, msg})
@@ -54,13 +51,13 @@ defmodule LemonChannels.Adapters.Xmtp.TransportTest do
   setup do
     stop_transport()
 
-    old_router_bridge = Application.get_env(:lemon_core, :router_bridge)
+    old_router_bridge = LemonRouter.TestHelper.snapshot()
     old_gateway_env = Application.get_env(:lemon_core, @gateway_config_key)
 
     :persistent_term.put({XmtpTestRouter, :pid}, self())
 
     :ok =
-      LemonCore.RouterBridge.configure(router: XmtpTestRouter, run_orchestrator: XmtpTestRouter)
+      LemonRouter.TestHelper.configure(router: XmtpTestRouter, run_orchestrator: XmtpTestRouter)
 
     Application.put_env(:lemon_core, @gateway_config_key, %{
       enable_xmtp: true,
@@ -76,7 +73,7 @@ defmodule LemonChannels.Adapters.Xmtp.TransportTest do
       stop_transport()
       :persistent_term.erase({XmtpTestRouter, :pid})
       :persistent_term.erase({XmtpTestRouter, :submit_result})
-      restore_env(:lemon_core, :router_bridge, old_router_bridge)
+      LemonRouter.TestHelper.restore(old_router_bridge)
       restore_env(:lemon_core, @gateway_config_key, old_gateway_env)
     end)
 

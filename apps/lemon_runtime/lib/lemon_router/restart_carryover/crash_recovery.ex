@@ -134,7 +134,7 @@ defmodule LemonRouter.RestartCarryover.CrashRecovery do
   defp unknown_calls(%RunRequest{resume: nil}), do: {:ok, []}
 
   defp unknown_calls(%RunRequest{cwd: cwd, resume: resume}) do
-    LemonCore.AgentRuntime.query(:interrupted_tool_calls, [cwd, resume])
+    CodingAgent.ControlPlaneProvider.query(:interrupted_tool_calls, [cwd, resume])
   end
 
   @doc false

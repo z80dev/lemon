@@ -15,7 +15,7 @@ defmodule LemonControlPlane.Methods.RunsReceiptGet do
     with true <- Map.has_key?(params, "runId"),
          true <- is_boolean(Map.get(params, "includeAnswer", false)),
          {:ok, run_id} <- ChatSubmission.run_id(params) do
-      case LemonCore.RouterBridge.run_receipt(run_id) do
+      case LemonRouter.run_receipt(run_id) do
         {:ok, receipt} -> {:ok, %{"receipt" => ChatSubmission.project(receipt)}}
         {:error, :not_found} -> {:error, Errors.error(:not_found, "Run receipt not found")}
         _ -> {:error, Errors.error(:unavailable, "Run receipt is unavailable")}

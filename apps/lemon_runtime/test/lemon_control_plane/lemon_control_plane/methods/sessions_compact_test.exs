@@ -15,14 +15,14 @@ defmodule LemonControlPlane.Methods.SessionsCompactTest do
   end
 
   setup do
-    original = Application.get_env(:lemon_core, :agent_runtime_provider)
-    Application.put_env(:lemon_core, :agent_runtime_provider, RecordingProvider)
+    original = Application.get_env(:coding_agent, :control_plane_provider)
+    Application.put_env(:coding_agent, :control_plane_provider, RecordingProvider)
 
     on_exit(fn ->
       if is_nil(original) do
-        Application.delete_env(:lemon_core, :agent_runtime_provider)
+        Application.delete_env(:coding_agent, :control_plane_provider)
       else
-        Application.put_env(:lemon_core, :agent_runtime_provider, original)
+        Application.put_env(:coding_agent, :control_plane_provider, original)
       end
     end)
 
@@ -163,11 +163,7 @@ defmodule LemonControlPlane.Methods.SessionsCompactTest do
   test "compacts a stopped durable native session using cwd and the real :ok return contract" do
     alias CodingAgent.SessionManager
 
-    Application.put_env(
-      :lemon_core,
-      :agent_runtime_provider,
-      CodingAgent.ControlPlaneProvider
-    )
+    Application.put_env(:coding_agent, :control_plane_provider, CodingAgent.ControlPlaneProvider)
 
     cwd = Path.join(System.tmp_dir!(), "compact-rpc-#{System.unique_integer([:positive])}")
     File.mkdir_p!(cwd)

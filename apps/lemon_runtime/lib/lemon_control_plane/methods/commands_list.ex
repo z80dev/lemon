@@ -16,7 +16,7 @@ defmodule LemonControlPlane.Methods.CommandsList do
 
   alias LemonControlPlane.Methods.SkillsSupport
   alias LemonControlPlane.Protocol.Errors
-  alias LemonCore.AgentRuntime
+  alias CodingAgent.ControlPlaneProvider
 
   @max_commands 1_000
   @max_cwd_bytes 4_096
@@ -32,7 +32,7 @@ defmodule LemonControlPlane.Methods.CommandsList do
   @impl true
   def handle(params, _ctx) do
     with {:ok, cwd} <- cwd(params || %{}) do
-      case AgentRuntime.query(:slash_commands, [cwd]) do
+      case ControlPlaneProvider.query(:slash_commands, [cwd]) do
         commands when is_list(commands) ->
           {:ok,
            %{

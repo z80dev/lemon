@@ -16,8 +16,6 @@ defmodule LemonControlPlane.A2A.ChannelPolicyTest do
   @floor_tools ~w(bash write edit patch hashline_edit)
 
   defmodule CapturingOrchestrator do
-    @behaviour LemonCore.RouterBridge.RunOrchestrator
-
     @impl true
     def submit(%RunRequest{} = request) do
       send(:persistent_term.get({__MODULE__, :owner}), {:a2a_policy_submit, request})
@@ -27,7 +25,7 @@ defmodule LemonControlPlane.A2A.ChannelPolicyTest do
 
   setup do
     previous_config = Application.get_env(:lemon_control_plane, :a2a_config)
-    previous_bridge = Application.get_env(:lemon_core, :router_bridge)
+    previous_bridge = LemonRouter.TestHelper.snapshot()
     suffix = System.unique_integer([:positive])
     peer_id = "policy-peer-#{suffix}"
     trusted_id = "trusted-peer-#{suffix}"
@@ -65,7 +63,7 @@ defmodule LemonControlPlane.A2A.ChannelPolicyTest do
       peers: peers
     })
 
-    :ok = LemonCore.RouterBridge.configure(run_orchestrator: CapturingOrchestrator)
+    :ok = LemonRouter.TestHelper.configure(run_orchestrator: CapturingOrchestrator)
 
     if is_nil(Process.whereis(LemonControlPlane.A2A.RateLimiter)) do
       start_supervised!(
@@ -78,7 +76,7 @@ defmodule LemonControlPlane.A2A.ChannelPolicyTest do
 
     on_exit(fn ->
       restore_env(:lemon_control_plane, :a2a_config, previous_config)
-      restore_env(:lemon_core, :router_bridge, previous_bridge)
+      LemonRouter.TestHelper.restore(previous_bridge)
       System.delete_env(secret_name)
       System.delete_env(trusted_secret_name)
       :persistent_term.erase({CapturingOrchestrator, :owner})

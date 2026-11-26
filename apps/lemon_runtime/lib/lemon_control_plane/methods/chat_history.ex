@@ -15,7 +15,7 @@ defmodule LemonControlPlane.Methods.ChatHistory do
   alias LemonControlPlane.EventProjection
   alias LemonControlPlane.Methods.NativeSessions
   alias LemonControlPlane.Protocol.Errors
-  alias LemonCore.AgentRuntime
+  alias CodingAgent.ControlPlaneProvider
 
   @metadata_fields ~w(id role timestampMs ok toolCallId toolName phase cancelled durationMs)
 
@@ -59,7 +59,7 @@ defmodule LemonControlPlane.Methods.ChatHistory do
   defp history(params, session_key, limit, before_id, full_text) do
     if Map.has_key?(params, "cwd") do
       with {:ok, _key, cwd} <- NativeSessions.target(params) do
-        case AgentRuntime.query(:session_history, [session_key, cwd]) do
+        case ControlPlaneProvider.query(:session_history, [session_key, cwd]) do
           {:ok, entries} when is_list(entries) ->
             with {:ok, runs} <- run_history(session_key, 200) do
               entries = LemonControlPlane.ACP.History.reconcile_answers(entries, runs)

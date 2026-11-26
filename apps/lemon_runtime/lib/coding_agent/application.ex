@@ -103,7 +103,12 @@ defmodule CodingAgent.Application do
     case Supervisor.start_link(children, opts) do
       {:ok, _supervisor} = ok ->
         CodingAgent.Search.Registry.init()
-        register_control_plane_provider()
+
+        Application.put_env(
+          :lemon_core,
+          :native_session_owner_provider,
+          CodingAgent.ControlPlaneProvider
+        )
 
         :ok =
           LemonCore.SessionLifecycle.Participant.register(
@@ -116,18 +121,6 @@ defmodule CodingAgent.Application do
 
       other ->
         other
-    end
-  end
-
-  # Runtime consumers reach this agent through the shared core registry.
-  defp register_control_plane_provider do
-    case LemonCore.AgentRuntime.register(CodingAgent.ControlPlaneProvider) do
-      :ok ->
-        :ok
-
-      {:error, reason} ->
-        Logger.error("agent runtime provider not registered: #{reason}")
-        :ok
     end
   end
 

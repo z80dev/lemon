@@ -1,6 +1,4 @@
 defmodule LemonGateway.WebhookChannelProvenanceTestOrchestrator do
-  @behaviour LemonCore.RouterBridge.RunOrchestrator
-
   def submit(request) do
     send(
       Application.fetch_env!(:lemon_gateway, :webhook_provenance_test_pid),
@@ -35,7 +33,7 @@ defmodule LemonGateway.WebhookChannelProvenanceTest do
     {:ok, _} = Application.ensure_all_started(:lemon_core)
     if Process.whereis(Idempotency) == nil, do: start_supervised!(Idempotency)
 
-    original_bridge = Application.get_env(:lemon_core, :router_bridge)
+    original_bridge = LemonRouter.TestHelper.snapshot()
     original_pid = Application.get_env(:lemon_gateway, :webhook_provenance_test_pid)
     original_home = System.get_env("HOME")
     original_override = Application.get_env(:lemon_core, :gateway_test_config)
@@ -51,14 +49,14 @@ defmodule LemonGateway.WebhookChannelProvenanceTest do
     File.mkdir_p!(Path.join(home, ".lemon"))
 
     :ok =
-      LemonCore.RouterBridge.configure(
+      LemonRouter.TestHelper.configure(
         run_orchestrator: LemonGateway.WebhookChannelProvenanceTestOrchestrator,
         router: original_bridge && original_bridge[:router]
       )
 
     on_exit(fn ->
       LemonCore.ConfigCache.clear()
-      restore_env(:lemon_core, :router_bridge, original_bridge)
+      LemonRouter.TestHelper.restore(original_bridge)
       restore_env(:lemon_gateway, :webhook_provenance_test_pid, original_pid)
       restore_env(:lemon_core, :gateway_test_config, original_override)
       restore_env(:lemon_gateway, :config_path, original_config_path)

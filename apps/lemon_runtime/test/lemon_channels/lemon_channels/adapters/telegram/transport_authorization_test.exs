@@ -3,9 +3,6 @@ defmodule LemonChannels.Adapters.Telegram.TransportAuthorizationTest do
   use ExUnit.Case, async: false
 
   defmodule AuthTestRouter do
-    use LemonCore.RouterBridge.Router
-    use LemonCore.RouterBridge.RunOrchestrator
-
     def handle_inbound(msg) do
       if pid = :persistent_term.get({__MODULE__, :pid}, nil) do
         send(pid, {:inbound, msg})
@@ -98,14 +95,14 @@ defmodule LemonChannels.Adapters.Telegram.TransportAuthorizationTest do
 
     stop_transport()
 
-    old_router_bridge = Application.get_env(:lemon_core, :router_bridge)
+    old_router_bridge = LemonRouter.TestHelper.snapshot()
     old_gateway_env = Application.get_env(:lemon_core, @gateway_config_key)
 
     :persistent_term.put({AuthTestRouter, :pid}, self())
     AuthMockAPI.register_test(self())
 
     :ok =
-      LemonCore.RouterBridge.configure(router: AuthTestRouter, run_orchestrator: AuthTestRouter)
+      LemonRouter.TestHelper.configure(router: AuthTestRouter, run_orchestrator: AuthTestRouter)
 
     set_bindings([])
 
@@ -350,8 +347,7 @@ defmodule LemonChannels.Adapters.Telegram.TransportAuthorizationTest do
     Application.put_env(:lemon_core, @gateway_config_key, env)
   end
 
-  defp restore_router_bridge(nil), do: Application.delete_env(:lemon_core, :router_bridge)
-  defp restore_router_bridge(config), do: Application.put_env(:lemon_core, :router_bridge, config)
+  defp restore_router_bridge(snapshot), do: LemonRouter.TestHelper.restore(snapshot)
 
   defp scope_binding(chat_id) do
     %{

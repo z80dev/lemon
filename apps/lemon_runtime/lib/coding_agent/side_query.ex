@@ -16,7 +16,7 @@ defmodule CodingAgent.SideQuery do
   alias LemonAgent.AbortSignal
   alias LemonAgent.Types.AgentToolResult
   alias LemonAi.Types.{AssistantMessage, TextContent, UserMessage}
-  alias LemonCore.{MapHelpers, PolicyStore, RouterBridge, RunStore}
+  alias LemonCore.{MapHelpers, PolicyStore, RunStore}
 
   @default_timeout_ms 30_000
   @max_timeout_ms 120_000
@@ -117,7 +117,7 @@ defmodule CodingAgent.SideQuery do
 
   defp durable_context(session_key, opts) do
     history_fn = Keyword.get(opts, :history_fn, &RunStore.history/2)
-    active_run_fn = Keyword.get(opts, :active_run_fn, &RouterBridge.active_run/1)
+    active_run_fn = Keyword.get(opts, :active_run_fn, &LemonRouter.active_run/1)
     run_get_fn = Keyword.get(opts, :run_get_fn, &RunStore.get/1)
     history = history_fn.(session_key, limit: history_limit(opts))
     history = maybe_include_active_summary(history, session_key, active_run_fn, run_get_fn)

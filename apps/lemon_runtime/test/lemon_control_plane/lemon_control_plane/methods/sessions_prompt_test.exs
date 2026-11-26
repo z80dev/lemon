@@ -5,16 +5,22 @@ defmodule LemonControlPlane.Methods.SessionsPromptTest do
   alias LemonControlPlane.EventBridge
   alias LemonControlPlane.Methods.{Registry, SessionsPromptBind, SessionsPromptResolve}
   alias LemonControlPlane.Protocol.{Frames, Schemas}
-  alias LemonCore.{AgentRuntime, Bus, Event}
+  alias LemonCore.{Bus, Event}
 
   setup do
-    previous = AgentRuntime.provider()
-    :ok = AgentRuntime.register(CodingAgent.ControlPlaneProvider)
+    previous = CodingAgent.ControlPlaneProvider.provider()
+
+    :ok =
+      Application.put_env(
+        :coding_agent,
+        :control_plane_provider,
+        CodingAgent.ControlPlaneProvider
+      )
 
     on_exit(fn ->
       if previous,
-        do: AgentRuntime.register(previous),
-        else: Application.delete_env(:lemon_core, :agent_runtime_provider)
+        do: Application.put_env(:coding_agent, :control_plane_provider, previous),
+        else: Application.delete_env(:coding_agent, :control_plane_provider)
     end)
 
     unless Process.whereis(UserPrompt), do: start_supervised!(UserPrompt)

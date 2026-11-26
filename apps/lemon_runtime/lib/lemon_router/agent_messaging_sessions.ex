@@ -323,7 +323,7 @@ defmodule LemonRouter.AgentMessagingSessions do
         {:ok, %{context | meta: Map.merge(meta, Map.take(runtime_meta, [:mcp_servers]))}}
 
       Map.get(context, :runtime_context_required, false) ->
-        case LemonCore.AgentRuntime.query(
+        case CodingAgent.ControlPlaneProvider.query(
                :session_addressing_context,
                [context.session_key],
                {:error, :context_unavailable}
@@ -346,7 +346,7 @@ defmodule LemonRouter.AgentMessagingSessions do
 
   defp legacy_runtime_context(key) do
     result =
-      LemonCore.AgentRuntime.query(
+      CodingAgent.ControlPlaneProvider.query(
         :session_addressing_context,
         [key],
         {:error, :context_unavailable}

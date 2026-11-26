@@ -614,7 +614,7 @@ defmodule LemonAutomation.GoalLoopManager do
           active_run: %{
             id: run_id,
             kind: nil,
-            router_mod: LemonCore.RouterBridge,
+            router_mod: LemonRouter,
             phase: :reconciling,
             aborted: persisted["abortAttempted"] == true,
             abort_result: abort_result
@@ -982,7 +982,7 @@ defmodule LemonAutomation.GoalLoopManager do
           router_mod.abort_run(run_id)
 
         true ->
-          LemonCore.RouterBridge.abort_run(run_id, :goal_loop_hard_stop)
+          LemonRouter.abort_run(run_id, :goal_loop_hard_stop)
       end
 
     normalize_abort_result(result)

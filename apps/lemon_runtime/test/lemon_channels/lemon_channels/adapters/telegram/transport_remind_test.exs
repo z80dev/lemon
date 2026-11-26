@@ -51,12 +51,9 @@ defmodule LemonChannels.Adapters.Telegram.TransportRemindTest do
   end
 
   defmodule Commands do
-    @behaviour LemonCore.AutomationCommands
-
-    @impl true
     def handle(command, args, opts),
       do:
-        LemonAutomation.ChatCommands.handle(
+        LemonAutomation.ChatCommands.do_handle(
           command,
           args,
           Keyword.put(opts, :cron_module, FakeCron)
@@ -74,9 +71,9 @@ defmodule LemonChannels.Adapters.Telegram.TransportRemindTest do
     FakeAPI.reset()
 
     {:ok, _} = Application.ensure_all_started(:lemon_runtime)
-    previous_commands = LemonCore.AutomationCommands.provider()
+    previous_commands = Application.get_env(:lemon_automation, :chat_commands_impl)
     previous_gateway = Application.get_env(:lemon_core, @gateway_config_key)
-    :ok = LemonCore.AutomationCommands.register(Commands)
+    Application.put_env(:lemon_automation, :chat_commands_impl, Commands)
 
     Application.put_env(:lemon_core, @gateway_config_key, %{
       telegram: %{bot_token: "fake-token", api_mod: FakeAPI}
@@ -87,7 +84,7 @@ defmodule LemonChannels.Adapters.Telegram.TransportRemindTest do
     on_exit(fn ->
       stop_transport()
       FakeAPI.reset()
-      :ok = LemonCore.AutomationCommands.register(previous_commands)
+      restore_env(:lemon_automation, :chat_commands_impl, previous_commands)
       restore_env(:lemon_core, @gateway_config_key, previous_gateway)
     end)
 

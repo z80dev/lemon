@@ -200,7 +200,7 @@ defmodule LemonControlPlane.Methods.BackgroundStart do
   @behaviour LemonControlPlane.Method
 
   alias LemonControlPlane.Methods.BackgroundCommandSupport, as: Support
-  alias LemonCore.AgentRuntime
+  alias CodingAgent.ControlPlaneProvider
 
   @impl true
   def name, do: "background.start"
@@ -211,7 +211,7 @@ defmodule LemonControlPlane.Methods.BackgroundStart do
   @impl true
   def handle(%{"prompt" => prompt} = params, _ctx) when is_binary(prompt) do
     with :ok <- Support.validate_thinking_level(params) do
-      case AgentRuntime.mutate(:background_start, [prompt, Support.opts(params)]) do
+      case ControlPlaneProvider.mutate(:background_start, [prompt, Support.opts(params)]) do
         {:ok, result} ->
           case Support.project_start(result) do
             {:ok, payload} -> {:ok, payload}
@@ -235,7 +235,7 @@ defmodule LemonControlPlane.Methods.BackgroundList do
   @behaviour LemonControlPlane.Method
 
   alias LemonControlPlane.Methods.BackgroundCommandSupport, as: Support
-  alias LemonCore.AgentRuntime
+  alias CodingAgent.ControlPlaneProvider
 
   @impl true
   def name, do: "background.list"
@@ -247,7 +247,7 @@ defmodule LemonControlPlane.Methods.BackgroundList do
   def handle(params, _ctx) do
     opts = if is_binary(params["status"]), do: [status: params["status"]], else: []
 
-    case AgentRuntime.query(:background_list, [opts]) do
+    case ControlPlaneProvider.query(:background_list, [opts]) do
       runs when is_list(runs) ->
         case Support.project_runs(runs) do
           {:ok, projected} -> {:ok, %{"runs" => projected, "total" => length(projected)}}
@@ -268,7 +268,7 @@ defmodule LemonControlPlane.Methods.BackgroundStatus do
   @behaviour LemonControlPlane.Method
 
   alias LemonControlPlane.Methods.BackgroundCommandSupport, as: Support
-  alias LemonCore.AgentRuntime
+  alias CodingAgent.ControlPlaneProvider
 
   @impl true
   def name, do: "background.status"
@@ -278,7 +278,7 @@ defmodule LemonControlPlane.Methods.BackgroundStatus do
 
   @impl true
   def handle(%{"id" => id}, _ctx) when is_binary(id) do
-    case AgentRuntime.query(:background_status, [id]) do
+    case ControlPlaneProvider.query(:background_status, [id]) do
       {:ok, result} ->
         case Support.project_summary(result) do
           {:ok, payload} -> {:ok, payload}
@@ -306,7 +306,7 @@ defmodule LemonControlPlane.Methods.BackgroundResult do
 
   alias LemonControlPlane.Auth.Authorize
   alias LemonControlPlane.Methods.BackgroundCommandSupport, as: Support
-  alias LemonCore.AgentRuntime
+  alias CodingAgent.ControlPlaneProvider
 
   @impl true
   def name, do: "background.result"
@@ -316,7 +316,7 @@ defmodule LemonControlPlane.Methods.BackgroundResult do
 
   @impl true
   def handle(%{"id" => id}, ctx) when is_binary(id) do
-    case AgentRuntime.query(:background_result, [id]) do
+    case ControlPlaneProvider.query(:background_result, [id]) do
       {:ok, answer} when is_binary(answer) ->
         {:ok, ready(id, answer, Authorize.content?(ctx))}
 
@@ -353,7 +353,7 @@ defmodule LemonControlPlane.Methods.BackgroundCancel do
   @behaviour LemonControlPlane.Method
 
   alias LemonControlPlane.Methods.BackgroundCommandSupport, as: Support
-  alias LemonCore.AgentRuntime
+  alias CodingAgent.ControlPlaneProvider
 
   @impl true
   def name, do: "background.cancel"
@@ -363,7 +363,7 @@ defmodule LemonControlPlane.Methods.BackgroundCancel do
 
   @impl true
   def handle(%{"id" => id}, _ctx) when is_binary(id) do
-    case AgentRuntime.mutate(:background_cancel, [id]) do
+    case ControlPlaneProvider.mutate(:background_cancel, [id]) do
       :ok -> {:ok, %{"id" => id, "cancelled" => true}}
       {:error, reason} -> Support.error(:cancel, reason)
       _other -> Support.error(:cancel, :outcome_unknown)
@@ -378,7 +378,7 @@ defmodule LemonControlPlane.Methods.SessionBtw do
   @behaviour LemonControlPlane.Method
 
   alias LemonControlPlane.Methods.BackgroundCommandSupport, as: Support
-  alias LemonCore.AgentRuntime
+  alias CodingAgent.ControlPlaneProvider
 
   @impl true
   def name, do: "session.btw"
@@ -394,7 +394,7 @@ defmodule LemonControlPlane.Methods.SessionBtw do
     if is_binary(source) and source != "" and is_binary(question) and String.trim(question) != "" do
       opts = Support.opts(params)
 
-      case AgentRuntime.query(:side_query, [source, question, opts]) do
+      case ControlPlaneProvider.query(:side_query, [source, question, opts]) do
         {:ok, answer} when is_binary(answer) ->
           {:ok, %{"answer" => answer, "parentHistoryChanged" => false, "tools" => []}}
 

@@ -9,7 +9,7 @@ defmodule LemonControlPlane.Methods.SessionsActiveList do
 
   @behaviour LemonControlPlane.Method
 
-  alias LemonCore.AgentRuntime
+  alias CodingAgent.ControlPlaneProvider
 
   @impl true
   def name, do: "sessions.active.list"
@@ -156,7 +156,7 @@ defmodule LemonControlPlane.Methods.SessionsActiveList do
   defp harness_snapshot(_), do: nil
 
   defp todo_progress(session_key) do
-    case AgentRuntime.query(:todo_progress, [session_key]) do
+    case ControlPlaneProvider.query(:todo_progress, [session_key]) do
       progress when is_map(progress) ->
         actionable_count = Map.get(progress, :actionable_count, 0)
 

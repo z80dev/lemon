@@ -18,7 +18,6 @@ defmodule LemonSkills.Context do
 
   alias LemonSkills.Context.{Document, URLFetcher}
   alias LemonCore.SafeGit
-  alias LemonCore.RuntimeSeam
 
   @version 1
   @default_max_output_bytes 120_000
@@ -267,11 +266,11 @@ defmodule LemonSkills.Context do
   end
 
   defp export_session(key, opts) do
-    :context_session_exporter
-    |> RuntimeSeam.provider()
-    |> RuntimeSeam.invoke(:export, [key, opts],
-      unavailable: {:error, :session_export_unavailable}
-    )
+    LemonControlPlane.SessionLifecycle.export(key, opts)
+  rescue
+    _ -> {:error, :session_export_unavailable}
+  catch
+    _, _ -> {:error, :session_export_unavailable}
   end
 
   defp source(reference, type, label, content, selected_items, omissions, metadata) do

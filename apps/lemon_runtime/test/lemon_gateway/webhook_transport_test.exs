@@ -1,6 +1,4 @@
 defmodule LemonGateway.WebhookTransportTestOrchestrator do
-  @behaviour LemonCore.RouterBridge.RunOrchestrator
-
   def submit(request) do
     send(
       Application.fetch_env!(:lemon_gateway, :webhook_transport_test_pid),
@@ -105,7 +103,7 @@ defmodule LemonGateway.WebhookTransportTest do
 
     original_webhook_env = Application.get_env(:lemon_gateway, :webhook)
     original_override = Application.get_env(:lemon_core, :gateway_test_config)
-    original_bridge = Application.get_env(:lemon_core, :router_bridge)
+    original_bridge = LemonRouter.TestHelper.snapshot()
     original_test_pid = Application.get_env(:lemon_gateway, :webhook_transport_test_pid)
 
     original_submit_result =
@@ -124,7 +122,7 @@ defmodule LemonGateway.WebhookTransportTest do
     )
 
     :ok =
-      LemonCore.RouterBridge.configure(
+      LemonRouter.TestHelper.configure(
         run_orchestrator: LemonGateway.WebhookTransportTestOrchestrator,
         router: original_bridge && original_bridge[:router]
       )
@@ -132,7 +130,7 @@ defmodule LemonGateway.WebhookTransportTest do
     on_exit(fn ->
       restore_env(:lemon_gateway, :webhook, original_webhook_env)
       restore_env(:lemon_core, :gateway_test_config, original_override)
-      restore_env(:lemon_core, :router_bridge, original_bridge)
+      LemonRouter.TestHelper.restore(original_bridge)
       restore_env(:lemon_gateway, :webhook_transport_test_pid, original_test_pid)
 
       restore_env(

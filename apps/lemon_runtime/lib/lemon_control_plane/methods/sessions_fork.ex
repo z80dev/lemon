@@ -2,7 +2,7 @@ defmodule LemonControlPlane.Methods.SessionsFork do
   @moduledoc "Forks a native session and registers its independent durable child."
   @behaviour LemonControlPlane.Method
 
-  alias LemonCore.AgentRuntime
+  alias CodingAgent.ControlPlaneProvider
   alias LemonControlPlane.Methods.NativeSessions
   alias LemonCore.SessionKey
   alias LemonControlPlane.SessionLifecycle
@@ -33,7 +33,7 @@ defmodule LemonControlPlane.Methods.SessionsFork do
             do: [source, cwd, destination, [entry_id: entry_id]],
             else: [source, cwd, destination]
 
-        case AgentRuntime.mutate(:session_fork, args) do
+        case ControlPlaneProvider.mutate(:session_fork, args) do
           :ok ->
             case SessionLifecycle.register_fork(source, destination) do
               :ok -> {:ok, %{"sessionKey" => destination, "sourceSessionKey" => source}}

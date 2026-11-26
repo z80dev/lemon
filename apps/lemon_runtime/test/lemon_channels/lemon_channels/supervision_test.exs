@@ -2,37 +2,16 @@ defmodule LemonChannels.SupervisionTest do
   use ExUnit.Case, async: false
 
   alias LemonChannels.{Supervision, SupervisionNotice, SupervisionStore}
-  alias LemonCore.{ChannelSupervision, Store}
+  alias LemonCore.Store
 
   @store __MODULE__.Store
 
   setup do
-    original_provider = Application.fetch_env(:lemon_core, :channel_supervision_provider)
-
-    on_exit(fn ->
-      case original_provider do
-        {:ok, provider} ->
-          Application.put_env(:lemon_core, :channel_supervision_provider, provider)
-
-        :error ->
-          Application.delete_env(:lemon_core, :channel_supervision_provider)
-      end
-    end)
-
     start_supervised!({Store, name: @store, backend: Store.EtsBackend, cached_tables: []})
     :ok
   end
 
-  test "isolated workers never register a global provider" do
-    Application.delete_env(:lemon_core, :channel_supervision_provider)
-    worker()
-    assert ChannelSupervision.provider() == nil
-    stop_supervised!(Supervision)
-    worker(name: __MODULE__.IsolatedWorker)
-    assert ChannelSupervision.provider() == nil
-  end
-
-  test "default startup registers the provider and worker downtime preserves store operations" do
+  test "worker downtime preserves store-backed operations" do
     supervisor = Process.whereis(LemonChannels.Supervisor)
 
     if supervisor && Process.whereis(Supervision) do
@@ -40,12 +19,9 @@ defmodule LemonChannels.SupervisionTest do
       on_exit(fn -> Supervisor.restart_child(supervisor, Supervision) end)
     end
 
-    Application.delete_env(:lemon_core, :channel_supervision_provider)
     worker(name: Supervision)
-    assert ChannelSupervision.provider() == Supervision
     stop_supervised!(Supervision)
     assert Process.whereis(Supervision) == nil
-    assert ChannelSupervision.provider() == Supervision
 
     run_id = "bridge-#{System.unique_integer([:positive, :monotonic])}"
     session = "agent:operator:main"
@@ -60,13 +36,13 @@ defmodule LemonChannels.SupervisionTest do
       Store.delete(:channels_supervision_notices, notice_key)
     end)
 
-    assert :ok = ChannelSupervision.bind_run(run_id, session, target)
-    assert {:ok, ^target} = ChannelSupervision.target_for_run(run_id, session)
+    assert :ok = Supervision.bind_run(run_id, session, target)
+    assert {:ok, ^target} = Supervision.target_for_run(run_id, session)
 
     assert {:error, :session_mismatch} =
-             ChannelSupervision.target_for_run(run_id, session <> ":sub:other")
+             Supervision.target_for_run(run_id, session <> ":sub:other")
 
-    assert {:error, :supervision_unavailable} = ChannelSupervision.notify(target, notice)
+    assert {:error, :supervision_unavailable} = Supervision.notify(target, notice)
 
     assert {:ok, %{delivery_state: :pending, attempts: 0}} =
              SupervisionStore.notice(Store, identity)

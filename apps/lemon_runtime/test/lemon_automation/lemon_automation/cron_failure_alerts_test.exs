@@ -3,7 +3,7 @@ defmodule LemonAutomation.CronFailureAlertsTest do
 
   alias LemonAutomation.{CronJob, CronManager, CronRun, CronStore, RunNotifications}
   alias LemonAutomation.Doctor.Checks.Cron, as: CronCheck
-  alias LemonCore.{ChannelSupervision, Store}
+  alias LemonCore.Store
   alias LemonCore.Doctor.CronDiagnostics
 
   defp initialized_manager do
@@ -21,7 +21,6 @@ defmodule LemonAutomation.CronFailureAlertsTest do
   end
 
   defmodule Notices do
-    @behaviour ChannelSupervision
     def bind_run(_id, _session, _target), do: :ok
     def target_for_run(_id, _session), do: :none
 
@@ -32,10 +31,10 @@ defmodule LemonAutomation.CronFailureAlertsTest do
   end
 
   setup do
-    previous_provider = ChannelSupervision.provider()
+    previous_provider = Application.get_env(:lemon_automation, :channel_supervision)
     previous_gateway = Application.get_env(:lemon_core, :gateway_test_config)
     id = "failure_alert_#{System.unique_integer([:positive, :monotonic])}"
-    :ok = ChannelSupervision.register(Notices)
+    Application.put_env(:lemon_automation, :channel_supervision, Notices)
     Application.put_env(:lemon_automation, :failure_alert_test_pid, self())
 
     Application.put_env(:lemon_core, :gateway_test_config, %{
@@ -55,7 +54,7 @@ defmodule LemonAutomation.CronFailureAlertsTest do
     CronStore.put_job(job)
 
     on_exit(fn ->
-      restore(:lemon_core, :channel_supervision_provider, previous_provider)
+      restore(:lemon_automation, :channel_supervision, previous_provider)
       restore(:lemon_core, :gateway_test_config, previous_gateway)
       Application.delete_env(:lemon_automation, :failure_alert_test_pid)
       Application.delete_env(:lemon_automation, :failure_alert_test_result)

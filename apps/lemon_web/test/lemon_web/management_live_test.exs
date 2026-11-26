@@ -31,7 +31,7 @@ defmodule LemonWeb.ManagementLiveTest do
   setup do
     keys = [:active_runs_fun, :fork_test_parent, :fork_test_result]
     previous = Map.new(keys, &{&1, Application.fetch_env(:lemon_web, &1)})
-    provider = Application.fetch_env(:lemon_core, :agent_runtime_provider)
+    provider = Application.fetch_env(:coding_agent, :control_plane_provider)
 
     Application.put_env(:lemon_web, :active_runs_fun, fn -> {:ok, []} end)
 
@@ -42,8 +42,8 @@ defmodule LemonWeb.ManagementLiveTest do
       end)
 
       case provider do
-        {:ok, value} -> Application.put_env(:lemon_core, :agent_runtime_provider, value)
-        :error -> Application.delete_env(:lemon_core, :agent_runtime_provider)
+        {:ok, value} -> Application.put_env(:coding_agent, :control_plane_provider, value)
+        :error -> Application.delete_env(:coding_agent, :control_plane_provider)
       end
     end)
 
@@ -359,7 +359,7 @@ defmodule LemonWeb.ManagementLiveTest do
       on_exit(fn -> LemonWeb.TestSupport.SessionCleanup.delete(source) end)
       seed_session(source, "run-fork-#{suffix}", "fork me", "ok")
 
-      Application.put_env(:lemon_core, :agent_runtime_provider, ForkProvider)
+      Application.put_env(:coding_agent, :control_plane_provider, ForkProvider)
       Application.put_env(:lemon_web, :fork_test_parent, self())
 
       {:ok, view, _html} = live(conn, "/sessions/#{source}")
@@ -382,7 +382,7 @@ defmodule LemonWeb.ManagementLiveTest do
       on_exit(fn -> LemonWeb.TestSupport.SessionCleanup.delete(source) end)
       seed_session(source, "run-fork-unknown-#{suffix}", "fork me", "ok")
 
-      Application.put_env(:lemon_core, :agent_runtime_provider, ForkProvider)
+      Application.put_env(:coding_agent, :control_plane_provider, ForkProvider)
       Application.put_env(:lemon_web, :fork_test_parent, self())
       Application.put_env(:lemon_web, :fork_test_result, {:error, :outcome_unknown})
 

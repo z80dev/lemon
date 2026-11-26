@@ -61,7 +61,7 @@ defmodule LemonControlPlane.Methods.ProfilesTest do
     File.mkdir_p!(state)
 
     previous_paths = Application.get_env(:lemon_core, :paths)
-    previous_bridge = Application.get_env(:lemon_core, :router_bridge)
+    previous_bridge = LemonRouter.TestHelper.snapshot()
     Application.put_env(:lemon_core, :paths, home_state_dir: state, global_config: config)
     Application.put_env(:lemon_control_plane, :profiles_test_pid, self())
 
@@ -72,14 +72,14 @@ defmodule LemonControlPlane.Methods.ProfilesTest do
     )
 
     :ok =
-      LemonCore.RouterBridge.configure(
+      LemonRouter.TestHelper.configure(
         run_orchestrator: LemonControlPlane.ProfilesTestRouter,
         router: previous_bridge && previous_bridge[:router]
       )
 
     on_exit(fn ->
       restore_env(:lemon_core, :paths, previous_paths)
-      restore_env(:lemon_core, :router_bridge, previous_bridge)
+      LemonRouter.TestHelper.restore(previous_bridge)
       Application.delete_env(:lemon_control_plane, :profiles_test_pid)
       Application.delete_env(:lemon_control_plane, :profiles_test_submit_result)
 

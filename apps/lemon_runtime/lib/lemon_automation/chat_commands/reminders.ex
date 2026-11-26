@@ -1,7 +1,7 @@
 defmodule LemonAutomation.ChatCommands.Reminders do
   @moduledoc """
   Channel-agnostic `/remind`, `/reminders`, and `/unremind` handling, reached
-  from channel transports through `LemonCore.AutomationCommands`.
+  from channel transports through `LemonAutomation.ChatCommands`.
 
   Reminders are ordinary one-shot or recurring cron jobs created through the
   same `LemonAutomation.CronManager` API the agent `cron` tool uses. The job's

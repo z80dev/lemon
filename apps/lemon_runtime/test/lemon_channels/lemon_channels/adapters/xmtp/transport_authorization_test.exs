@@ -13,9 +13,6 @@ defmodule LemonChannels.Adapters.Xmtp.TransportAuthorizationTest do
   alias LemonCore.Dedupe.Ets
 
   defmodule AuthTestRouter do
-    use LemonCore.RouterBridge.Router
-    use LemonCore.RouterBridge.RunOrchestrator
-
     def handle_inbound(msg) do
       if pid = :persistent_term.get({__MODULE__, :pid}, nil), do: send(pid, {:inbound, msg})
       :ok
@@ -41,13 +38,13 @@ defmodule LemonChannels.Adapters.Xmtp.TransportAuthorizationTest do
   setup do
     stop_transport()
 
-    old_router_bridge = Application.get_env(:lemon_core, :router_bridge)
+    old_router_bridge = LemonRouter.TestHelper.snapshot()
     old_gateway_env = Application.get_env(:lemon_core, @gateway_config_key)
 
     :persistent_term.put({AuthTestRouter, :pid}, self())
 
     :ok =
-      LemonCore.RouterBridge.configure(router: AuthTestRouter, run_orchestrator: AuthTestRouter)
+      LemonRouter.TestHelper.configure(router: AuthTestRouter, run_orchestrator: AuthTestRouter)
 
     Application.put_env(:lemon_core, @gateway_config_key, %{
       enable_xmtp: true,
@@ -57,7 +54,7 @@ defmodule LemonChannels.Adapters.Xmtp.TransportAuthorizationTest do
     on_exit(fn ->
       stop_transport()
       :persistent_term.erase({AuthTestRouter, :pid})
-      restore_env(:lemon_core, :router_bridge, old_router_bridge)
+      LemonRouter.TestHelper.restore(old_router_bridge)
       restore_env(:lemon_core, @gateway_config_key, old_gateway_env)
     end)
 

@@ -24,7 +24,7 @@ defmodule LemonControlPlane.Methods.SessionsPromptBind do
         {:error, {:invalid_request, "A live WebSocket connection is required", nil}}
 
       true ->
-        case LemonCore.AgentRuntime.mutate(
+        case CodingAgent.ControlPlaneProvider.mutate(
                :user_prompt_bind,
                if(html_forms and enabled,
                  do: [key, connection, enabled, [html_forms: true]],

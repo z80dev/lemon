@@ -50,9 +50,9 @@ defmodule LemonControlPlane.Methods.ContentScopeTest do
   end
 
   setup do
-    original = Application.get_env(:lemon_core, :agent_runtime_provider)
+    original = Application.get_env(:coding_agent, :control_plane_provider)
     original_ring = Application.get_env(:lemon_control_plane, :log_ring_module)
-    Application.put_env(:lemon_core, :agent_runtime_provider, FakeRuntime)
+    Application.put_env(:coding_agent, :control_plane_provider, FakeRuntime)
     Application.put_env(:lemon_control_plane, :log_ring_module, LogRing)
     :persistent_term.put({FakeRuntime, :answer}, @content)
     :persistent_term.put({LogRing, :message}, "user said: #{@content}")
@@ -63,8 +63,8 @@ defmodule LemonControlPlane.Methods.ContentScopeTest do
       :persistent_term.erase({LogRing, :message})
 
       if is_nil(original),
-        do: Application.delete_env(:lemon_core, :agent_runtime_provider),
-        else: Application.put_env(:lemon_core, :agent_runtime_provider, original)
+        do: Application.delete_env(:coding_agent, :control_plane_provider),
+        else: Application.put_env(:coding_agent, :control_plane_provider, original)
 
       if is_nil(original_ring),
         do: Application.delete_env(:lemon_control_plane, :log_ring_module),

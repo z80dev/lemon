@@ -12,6 +12,8 @@ defmodule LemonCore.CodeReload do
   `Module.refresh_sessions/0` returns `%{refreshed:, busy:, failed:}` counts.
   """
 
+  require Logger
+
   @type result :: %{reloaded: [module()], in_use: [module()], failed: [{module(), term()}]}
   @type session_counts :: %{
           refreshed: non_neg_integer(),
@@ -30,13 +32,7 @@ defmodule LemonCore.CodeReload do
     refresher =
       :lemon_core |> Application.get_env(__MODULE__, []) |> Keyword.get(:session_refresher)
 
-    case LemonCore.RuntimeSeam.invoke(refresher, :refresh_sessions, [],
-           unavailable: %{refreshed: 0, busy: 0, failed: 0},
-           exception: {:error, :outcome_unknown},
-           exit: {:error, :outcome_unknown},
-           throw: {:error, :outcome_unknown},
-           log: "CodeReload session refresh"
-         ) do
+    case safe_refresh(refresher) do
       %{refreshed: refreshed, busy: busy, failed: failed} = counts
       when is_integer(refreshed) and refreshed >= 0 and is_integer(busy) and busy >= 0 and
              is_integer(failed) and failed >= 0 ->
@@ -46,6 +42,41 @@ defmodule LemonCore.CodeReload do
         {:error, :outcome_unknown}
     end
   end
+
+  defp safe_refresh(refresher) do
+    if is_atom(refresher) and not is_nil(refresher) and Code.ensure_loaded?(refresher) and
+         function_exported?(refresher, :refresh_sessions, 0) do
+      refresher.refresh_sessions()
+    else
+      %{refreshed: 0, busy: 0, failed: 0}
+    end
+  rescue
+    _ ->
+      log_refresh_failure(refresher, :error, :exception)
+      {:error, :outcome_unknown}
+  catch
+    :exit, reason ->
+      log_refresh_failure(refresher, :warning, exit_class(reason))
+      {:error, :outcome_unknown}
+
+    :throw, _ ->
+      log_refresh_failure(refresher, :error, :throw)
+      {:error, :outcome_unknown}
+  end
+
+  defp log_refresh_failure(module, level, failure_class) do
+    Logger.log(
+      level,
+      "CodeReload session refresh callback failed callback=#{Exception.format_mfa(module, :refresh_sessions, 0)} " <>
+        "failure_class=#{failure_class}"
+    )
+  end
+
+  defp exit_class(:noproc), do: :no_process
+  defp exit_class({:noproc, _}), do: :no_process
+  defp exit_class(:timeout), do: :timeout
+  defp exit_class({:timeout, _}), do: :timeout
+  defp exit_class(_), do: :exit
 
   @doc "Reloads modified loaded modules, optionally restricted to `:only_under` directories."
   @spec reload_modified(keyword()) :: result()

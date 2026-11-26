@@ -6,7 +6,7 @@ defmodule CodingAgent.Tools.TaskNamedMessagingTest do
   alias CodingAgent.Tools.Task.Messaging
   alias LemonAgent.AbortSignal
   alias LemonAgent.Types.AgentToolResult
-  alias LemonCore.AgentMessaging
+  alias LemonRouter.AgentMessaging
 
   # A stateful runtime boundary: admission is sender-scoped, fixed IDs reserve
   # one intent, and status reads reconcile it without dispatching another turn.
@@ -145,9 +145,15 @@ defmodule CodingAgent.Tools.TaskNamedMessagingTest do
 
   setup do
     start_supervised!(Runtime)
-    previous = Application.get_env(:lemon_core, :agent_messaging_runtime)
-    assert :ok = AgentMessaging.configure(Runtime)
-    on_exit(fn -> AgentMessaging.configure(previous) end)
+    previous = Application.fetch_env(:lemon_router, :agent_messaging_impl)
+    Application.put_env(:lemon_router, :agent_messaging_impl, Runtime)
+
+    on_exit(fn ->
+      case previous do
+        {:ok, value} -> Application.put_env(:lemon_router, :agent_messaging_impl, value)
+        :error -> Application.delete_env(:lemon_router, :agent_messaging_impl)
+      end
+    end)
 
     opts = [
       session_key: "agent:research:main",

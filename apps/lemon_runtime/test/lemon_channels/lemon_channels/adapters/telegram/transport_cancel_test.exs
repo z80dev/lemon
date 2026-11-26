@@ -28,9 +28,6 @@ defmodule LemonChannels.Adapters.Telegram.TransportCancelTest do
   ]
 
   defmodule CancelTestRouter do
-    use LemonCore.RouterBridge.Router
-    use LemonCore.RouterBridge.RunOrchestrator
-
     def handle_inbound(msg) do
       if pid = :persistent_term.get({__MODULE__, :pid}, nil) do
         send(pid, {:inbound, msg})
@@ -213,7 +210,7 @@ defmodule LemonChannels.Adapters.Telegram.TransportCancelTest do
     {:ok, rows} = PolicyStore.fetch_chats()
     for {{"telegram", _, _, _} = route, _row} <- rows, do: :ok = PolicyStore.delete_chat(route)
 
-    old_router_bridge = Application.get_env(:lemon_core, :router_bridge)
+    old_router_bridge = LemonRouter.TestHelper.snapshot()
     old_gateway_config_env = Application.get_env(:lemon_channels, :gateway)
     old_home = System.get_env("HOME")
     old_provider_env = snapshot_env(@provider_env_vars)
@@ -240,7 +237,7 @@ defmodule LemonChannels.Adapters.Telegram.TransportCancelTest do
     CancelMockAPI.register_test(self())
 
     :ok =
-      LemonCore.RouterBridge.configure(
+      LemonRouter.TestHelper.configure(
         router: CancelTestRouter,
         run_orchestrator: CancelTestRouter
       )
@@ -1689,8 +1686,7 @@ defmodule LemonChannels.Adapters.Telegram.TransportCancelTest do
     Application.put_env(:lemon_channels, :gateway, env)
   end
 
-  defp restore_router_bridge(nil), do: Application.delete_env(:lemon_core, :router_bridge)
-  defp restore_router_bridge(config), do: Application.put_env(:lemon_core, :router_bridge, config)
+  defp restore_router_bridge(snapshot), do: LemonRouter.TestHelper.restore(snapshot)
 
   defp snapshot_env(names), do: Map.new(names, &{&1, System.get_env(&1)})
 

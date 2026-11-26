@@ -3,11 +3,9 @@ defmodule LemonChannels.Telegram.PerChatStateTest do
 
   alias LemonChannels.Adapters.Telegram.Transport.PerChatState
   alias LemonChannels.Adapters.Telegram.Transport.ResumeSelection
-  alias LemonCore.{ChatState, ResumeToken, RouterBridge}
+  alias LemonCore.{ChatState, ResumeToken}
 
   defmodule PerChatStateAbortRouter do
-    use LemonCore.RouterBridge.Router
-
     def abort(session_key, reason) do
       send(:persistent_term.get({__MODULE__, :test_pid}), {:abort, session_key, reason})
       :persistent_term.get({__MODULE__, :result})
@@ -15,9 +13,9 @@ defmodule LemonChannels.Telegram.PerChatStateTest do
   end
 
   setup do
-    previous_bridge = Application.get_env(:lemon_core, :router_bridge)
+    previous_bridge = LemonRouter.TestHelper.snapshot()
     :persistent_term.put({PerChatStateAbortRouter, :test_pid}, self())
-    :ok = RouterBridge.configure(router: PerChatStateAbortRouter)
+    :ok = LemonRouter.TestHelper.configure(router: PerChatStateAbortRouter)
 
     on_exit(fn ->
       :persistent_term.erase({PerChatStateAbortRouter, :test_pid})
@@ -57,6 +55,5 @@ defmodule LemonChannels.Telegram.PerChatStateTest do
     refute_receive {:abort, _, _}
   end
 
-  defp restore_router_bridge(nil), do: Application.delete_env(:lemon_core, :router_bridge)
-  defp restore_router_bridge(config), do: Application.put_env(:lemon_core, :router_bridge, config)
+  defp restore_router_bridge(snapshot), do: LemonRouter.TestHelper.restore(snapshot)
 end

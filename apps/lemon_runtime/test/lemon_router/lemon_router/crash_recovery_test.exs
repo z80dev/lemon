@@ -92,7 +92,7 @@ defmodule LemonRouter.CrashRecoveryTest do
       {:lemon_router, :session_coordinator},
       {:lemon_router, :crash_test_pid},
       {:lemon_router, :crash_test_ack},
-      {:lemon_core, :agent_runtime_provider}
+      {:coding_agent, :control_plane_provider}
     ]
 
     original =
@@ -111,7 +111,7 @@ defmodule LemonRouter.CrashRecoveryTest do
     Application.put_env(:lemon_router, :session_coordinator, Coordinator)
     Application.put_env(:lemon_router, :crash_test_pid, self())
     Application.put_env(:lemon_router, :crash_test_ack, :ok)
-    Application.put_env(:lemon_core, :agent_runtime_provider, JournalProvider)
+    Application.put_env(:coding_agent, :control_plane_provider, JournalProvider)
     set_flag("on")
     write_journal(dir)
     {:ok, _} = Application.ensure_all_started(:lemon_runtime)

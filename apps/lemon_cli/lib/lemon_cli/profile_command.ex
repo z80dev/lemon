@@ -2,12 +2,12 @@ defmodule LemonCli.ProfileCommand do
   @moduledoc """
   Packaged CLI lifecycle and canonical-chat surface for user-managed profiles.
 
-  The command delegates storage to `LemonCore.ProfileStore` and run submission
-  to the optional router bridge, keeping `lemon_cli` independent of the router
-  application while still working in the assembled Lemon runtime release.
+  The command delegates storage to `LemonCore.ProfileStore` and submits runs
+  directly to `LemonRouter` when running inside the runtime daemon, falling
+  back to `LemonCli.ControlPlaneClient` in one-shot CLI invocations.
   """
 
-  alias LemonCore.{Id, ProfileStore, RouterBridge}
+  alias LemonCore.{Id, ProfileStore}
   alias LemonAgent.NodeRegistry
 
   @exit_ok 0
@@ -198,7 +198,7 @@ defmodule LemonCli.ProfileCommand do
   defp submit_chat(request, profile, opts) do
     request = ensure_submission_run_id(request)
 
-    case RouterBridge.submit_run(request) do
+    case submit_local_router(request) do
       {:ok, run_id} ->
         {:ok, chat_result(run_id, request, profile)}
 
@@ -231,6 +231,23 @@ defmodule LemonCli.ProfileCommand do
 
       {:error, _reason} ->
         {:error, :submission_rejected}
+    end
+  end
+
+  defp submit_local_router(request) do
+    case Application.fetch_env(:lemon_router, :run_orchestrator) do
+      {:ok, nil} ->
+        {:error, :unavailable}
+
+      {:ok, _custom} ->
+        LemonRouter.submit_run(request)
+
+      :error ->
+        if is_pid(Process.whereis(LemonRouter.RunOrchestrator)) do
+          LemonRouter.submit_run(request)
+        else
+          {:error, :unavailable}
+        end
     end
   end
 

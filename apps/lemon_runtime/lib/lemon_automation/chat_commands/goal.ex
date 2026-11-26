@@ -1,7 +1,7 @@
 defmodule LemonAutomation.ChatCommands.Goal do
   @moduledoc """
   `/goal` chat commands, reached from channel transports through
-  `LemonCore.AutomationCommands`.
+  `LemonAutomation.ChatCommands`.
 
   The transport supplies trusted context only: the chat session (the
   `session_key` argument), `:agent_id`, the bound workspace (`:workspace`) and

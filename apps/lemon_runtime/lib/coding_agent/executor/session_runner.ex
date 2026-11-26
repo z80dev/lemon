@@ -561,7 +561,7 @@ defmodule CodingAgent.Executor.SessionRunner do
     token = %LemonCore.ResumeToken{engine: @engine, value: session_id}
 
     with :ok <- CodingAgent.Session.save(session) do
-      case LemonCore.RouterBridge.register_native_resume(run_id, token) do
+      case LemonRouter.register_native_resume(run_id, token) do
         {:error, :unavailable} = error ->
           if InvocationAuthority.managed_metadata?(meta), do: error, else: :ok
 
@@ -579,7 +579,7 @@ defmodule CodingAgent.Executor.SessionRunner do
 
     receipt =
       Keyword.get(opts, :native_source_floor_fun) ||
-        (&LemonCore.RouterBridge.register_native_source_floor/2)
+        (&LemonRouter.register_native_source_floor/2)
 
     if is_nil(source.run_id) and is_nil(source.lineage_handle) do
       if Keyword.get(opts, :native_managed_context) == true,

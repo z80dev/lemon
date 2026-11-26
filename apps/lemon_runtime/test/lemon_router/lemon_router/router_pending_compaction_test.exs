@@ -10,12 +10,10 @@ defmodule LemonRouter.RouterPendingCompactionTest do
   use ExUnit.Case, async: false
 
   alias LemonRouter.{PendingCompaction, ResumeResolver}
-  alias LemonCore.{ExecutionCommand, InboundMessage, RouterBridge}
+  alias LemonCore.{ExecutionCommand, InboundMessage}
   alias LemonRouter.PendingCompactionStore
 
   defmodule RunOrchestratorStubPendingCompaction do
-    use LemonCore.RouterBridge.RunOrchestrator
-
     @impl true
     def submit(request) do
       if pid = Process.get(:router_test_pid) do
@@ -35,10 +33,10 @@ defmodule LemonRouter.RouterPendingCompactionTest do
       Registry.start_link(keys: :unique, name: LemonRouter.SessionRegistry)
     end)
 
-    previous_bridge = Application.get_env(:lemon_core, :router_bridge)
+    previous_bridge = LemonRouter.TestHelper.snapshot()
 
     :ok =
-      RouterBridge.configure([run_orchestrator: RunOrchestratorStubPendingCompaction],
+      LemonRouter.TestHelper.configure([run_orchestrator: RunOrchestratorStubPendingCompaction],
         mode: :merge
       )
 
@@ -46,10 +44,7 @@ defmodule LemonRouter.RouterPendingCompactionTest do
     Process.delete(:router_submit_result)
 
     on_exit(fn ->
-      case previous_bridge do
-        nil -> Application.delete_env(:lemon_core, :router_bridge)
-        config -> Application.put_env(:lemon_core, :router_bridge, config)
-      end
+      LemonRouter.TestHelper.restore(previous_bridge)
 
       Process.delete(:router_test_pid)
       Process.delete(:router_submit_result)

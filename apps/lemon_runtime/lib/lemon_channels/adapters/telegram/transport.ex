@@ -37,12 +37,13 @@ defmodule LemonChannels.Adapters.Telegram.Transport do
   alias LemonChannels.Adapters.Telegram.Transport.UpdateProcessor
   alias LemonChannels.Adapters.Telegram.Transport.VoiceHandler
   alias LemonChannels.BindingResolver
+  alias LemonAutomation.ChatCommands
   alias LemonCore.Cwd
   alias LemonChannels.SubmissionOutcome
   alias LemonChannels.Telegram.Delivery
   alias LemonChannels.Telegram.{OffsetStore, PollerLock}
   alias LemonChannels.Telegram.TransportShared
-  alias LemonCore.{AutomationCommands, ChatScope}
+  alias LemonCore.ChatScope
   alias LemonCore.Config
   alias LemonCore.MapHelpers
 
@@ -1515,7 +1516,7 @@ defmodule LemonChannels.Adapters.Telegram.Transport do
 
       _ =
         reply.(
-          AutomationCommands.handle(:goal, args,
+          ChatCommands.handle(:goal, args,
             session_key: session_key,
             agent_id: agent_id,
             workspace: BindingResolver.resolve_cwd(scope),
@@ -1557,7 +1558,7 @@ defmodule LemonChannels.Adapters.Telegram.Transport do
           chat_id,
           thread_id,
           user_msg_id,
-          AutomationCommands.handle(:kanban, args,
+          ChatCommands.handle(:kanban, args,
             agent_id: BindingResolver.resolve_agent_id(scope),
             session_key: session_key,
             workspace: BindingResolver.resolve_cwd(scope),
@@ -1603,7 +1604,7 @@ defmodule LemonChannels.Adapters.Telegram.Transport do
           chat_id,
           thread_id,
           user_msg_id,
-          AutomationCommands.handle(command, args,
+          ChatCommands.handle(command, args,
             session_key: session_key,
             agent_id: agent_id,
             created_via: "telegram"

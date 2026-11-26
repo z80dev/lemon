@@ -28,7 +28,13 @@ defmodule LemonRouter do
   ```
   """
 
+  require Logger
+
   alias LemonCore.RunRequest
+
+  @type unavailable :: {:error, :unavailable}
+  @type outcome_unknown :: {:error, :outcome_unknown}
+  @type query_failed :: {:error, :query_failed}
 
   @doc """
   Submit a run request to the router.
@@ -54,9 +60,190 @@ defmodule LemonRouter do
   defdelegate abort(session_key, reason \\ :user_requested), to: LemonRouter.Router
 
   @doc """
-  Abort a specific run by ID.
+  Submit a canonical run request with mutation-safety normalization.
+
+  Success is normalized to `{:ok, nonempty_run_id}`. A raised exception,
+  thrown term, malformed acknowledgement, timeout, or ambiguous callback exit
+  returns `{:error, :outcome_unknown}`: the run may have been accepted, so
+  retrying can create a duplicate unless the caller reconciles the original
+  request independently.
   """
-  defdelegate abort_run(run_id, reason \\ :user_requested), to: LemonRouter.Router
+  @spec submit_run(RunRequest.t()) ::
+          {:ok, binary()} | unavailable() | outcome_unknown() | {:error, term()}
+  def submit_run(%RunRequest{} = params) do
+    :run_orchestrator
+    |> safe_call(:submit, [params], :mutation)
+    |> expect_run_id()
+  end
+
+  @doc """
+  Admit a fixed-ID fresh native run using immutable, private source provenance.
+  """
+  @spec submit_native_followup(term(), RunRequest.t()) ::
+          {:ok, binary()} | unavailable() | outcome_unknown() | {:error, term()}
+  def submit_native_followup(source, %RunRequest{} = request) do
+    :run_orchestrator
+    |> safe_call(:submit_native_followup, [source, request], :mutation)
+    |> expect_run_id()
+  end
+
+  @doc "Seal actual immutable native startup policy before model or tool execution."
+  @spec register_native_source_floor(term(), map()) ::
+          :ok | unavailable() | outcome_unknown() | {:error, term()}
+  def register_native_source_floor(source, effective_policy) do
+    :run_orchestrator
+    |> safe_call(:register_native_source_floor, [source, effective_policy], :mutation)
+    |> expect_ok()
+  end
+
+  @doc "Durably bind a native run's journal before its first model or tool call."
+  @spec register_native_resume(binary(), term()) ::
+          :ok | unavailable() | outcome_unknown() | {:error, term()}
+  def register_native_resume(run_id, resume) do
+    :run_orchestrator
+    |> safe_call(:register_native_resume, [run_id, resume], :mutation)
+    |> expect_ok()
+  end
+
+  @doc "Submit with a fixed ID and return the queue-owned admission receipt."
+  @spec submit_run_with_receipt(RunRequest.t()) ::
+          {:ok, map()} | unavailable() | outcome_unknown() | {:error, term()}
+  def submit_run_with_receipt(%RunRequest{} = request) do
+    case safe_call(:run_orchestrator, :submit_with_receipt, [request], :mutation) do
+      {:ok,
+       %{run_id: id, state: :accepted, effective_mode: mode, target_run_id: target} = receipt}
+      when is_binary(id) and id != "" and id == request.run_id and
+             mode in [
+               :new_run,
+               :queued,
+               :merged,
+               :steer_pending,
+               :steer,
+               :steer_backlog_pending,
+               :steer_backlog,
+               :redirect_pending,
+               :redirect,
+               :interrupt
+             ] and is_binary(target) and target != "" ->
+        {:ok, receipt}
+
+      {:error, _} = error ->
+        error
+
+      _ ->
+        {:error, :outcome_unknown}
+    end
+  end
+
+  @doc """
+  Read the durable receipt for the original intent; never dispatches.
+  """
+  @spec run_receipt(binary()) ::
+          {:ok, map()} | unavailable() | query_failed() | {:error, term()}
+  def run_receipt(run_id) when is_binary(run_id) and run_id != "" do
+    case safe_call(:run_orchestrator, :run_receipt, [run_id], :query) do
+      {:ok, %{run_id: ^run_id} = receipt} -> {:ok, receipt}
+      {:error, _} = error -> error
+      _ -> {:error, :query_failed}
+    end
+  end
+
+  @doc """
+  Abort all runs for a session with mutation-safety normalization.
+  """
+  @spec abort_session(binary(), term()) ::
+          :ok | unavailable() | outcome_unknown() | {:error, term()}
+  def abort_session(session_key, reason \\ :user_requested)
+
+  def abort_session(session_key, reason) when is_binary(session_key) and session_key != "" do
+    :router
+    |> safe_call(:abort, [session_key, reason], :mutation)
+    |> expect_ok()
+  end
+
+  def abort_session(session_key, _reason), do: {:error, {:invalid_session_key, session_key}}
+
+  @doc """
+  Abort a specific run by ID with mutation-safety normalization.
+  """
+  @spec abort_run(binary(), term()) ::
+          :ok | unavailable() | outcome_unknown() | {:error, term()}
+  def abort_run(run_id, reason \\ :user_requested)
+
+  def abort_run(run_id, reason) when is_binary(run_id) and run_id != "" do
+    :router
+    |> safe_call(:abort_run, [run_id, reason], :mutation)
+    |> expect_ok()
+  end
+
+  def abort_run(run_id, _reason), do: {:error, {:invalid_run_id, run_id}}
+
+  @doc """
+  Apply a watchdog keepalive decision to a specific run.
+  """
+  @spec keep_run_alive(binary(), :continue | :cancel) ::
+          :ok | unavailable() | outcome_unknown() | {:error, term()}
+  def keep_run_alive(run_id, decision \\ :continue)
+
+  def keep_run_alive(run_id, decision)
+      when is_binary(run_id) and run_id != "" and decision in [:continue, :cancel] do
+    :router
+    |> safe_call(:keep_run_alive, [run_id, decision], :mutation)
+    |> expect_ok()
+  end
+
+  def keep_run_alive(run_id, _decision) when not is_binary(run_id) or run_id == "",
+    do: {:error, {:invalid_run_id, run_id}}
+
+  def keep_run_alive(_run_id, decision),
+    do: {:error, {:invalid_keep_alive_decision, decision}}
+
+  @doc """
+  Whether the session has an active run.
+  """
+  @spec session_busy?(binary()) ::
+          {:ok, boolean()} | unavailable() | query_failed() | {:error, term()}
+  def session_busy?(session_key) when is_binary(session_key) and session_key != "" do
+    case safe_call(:router, :session_busy?, [session_key], :query) do
+      busy? when is_boolean(busy?) -> {:ok, busy?}
+      {:error, _} = error -> error
+      other -> {:error, {:unexpected_answer, other}}
+    end
+  end
+
+  def session_busy?(session_key), do: {:error, {:invalid_session_key, session_key}}
+
+  @doc """
+  Return the active run ID for a session, or `:none`.
+  """
+  @spec active_run(binary()) ::
+          {:ok, binary()} | :none | unavailable() | query_failed() | {:error, term()}
+  def active_run(session_key) when is_binary(session_key) and session_key != "" do
+    case safe_call(:router, :active_run, [session_key], :query) do
+      {:ok, run_id} when is_binary(run_id) and run_id != "" -> {:ok, run_id}
+      :none -> :none
+      {:error, _} = error -> error
+      other -> {:error, {:unexpected_answer, other}}
+    end
+  end
+
+  def active_run(session_key), do: {:error, {:invalid_session_key, session_key}}
+
+  @doc """
+  List every session with an active run.
+  """
+  @spec list_active_sessions() ::
+          {:ok, [%{session_key: binary(), run_id: binary()}]}
+          | unavailable()
+          | query_failed()
+          | {:error, term()}
+  def list_active_sessions do
+    case safe_call(:router, :list_active_sessions, [], :query) do
+      sessions when is_list(sessions) -> validate_active_sessions(sessions)
+      {:error, _} = error -> error
+      other -> {:error, {:unexpected_answer, other}}
+    end
+  end
 
   # -- Run introspection ------------------------------------------------------
   #
@@ -358,4 +545,81 @@ defmodule LemonRouter do
   def list_agent_sessions(opts \\ []) do
     LemonRouter.AgentDirectory.list_sessions(opts)
   end
+
+  defp safe_call(role, function, args, operation_kind) do
+    module = role_module(role)
+
+    cond do
+      is_nil(module) ->
+        {:error, :unavailable}
+
+      is_atom(module) and Code.ensure_loaded?(module) and
+          function_exported?(module, function, length(args)) ->
+        apply(module, function, args)
+
+      true ->
+        failure(operation_kind, :query_failed)
+    end
+  rescue
+    _ ->
+      log_router_failure(module_for_log(role), function, args, :error, :exception)
+      failure(operation_kind, :query_failed)
+  catch
+    :exit, reason ->
+      log_router_failure(module_for_log(role), function, args, :warning, exit_class(reason))
+      failure(operation_kind, :unavailable)
+
+    :throw, _ ->
+      log_router_failure(module_for_log(role), function, args, :error, :throw)
+      failure(operation_kind, :unavailable)
+  end
+
+  defp role_module(:run_orchestrator),
+    do: Application.get_env(:lemon_router, :run_orchestrator, LemonRouter.RunOrchestrator)
+
+  defp role_module(:router),
+    do: Application.get_env(:lemon_router, :router, LemonRouter.Router)
+
+  defp module_for_log(role), do: role_module(role) || __MODULE__
+
+  defp log_router_failure(module, function, args, level, failure_class) do
+    Logger.log(
+      level,
+      "LemonRouter callback failed callback=#{Exception.format_mfa(module, function, length(args))} " <>
+        "failure_class=#{failure_class}"
+    )
+  end
+
+  defp exit_class(:noproc), do: :no_process
+  defp exit_class({:noproc, _}), do: :no_process
+  defp exit_class(:timeout), do: :timeout
+  defp exit_class({:timeout, _}), do: :timeout
+  defp exit_class(_), do: :exit
+
+  defp failure(:mutation, _reason), do: {:error, :outcome_unknown}
+  defp failure(:query, reason), do: {:error, reason}
+
+  defp expect_run_id({:ok, run_id}) when is_binary(run_id) and run_id != "",
+    do: {:ok, run_id}
+
+  defp expect_run_id({:error, _reason} = error), do: error
+  defp expect_run_id(_malformed_acknowledgement), do: {:error, :outcome_unknown}
+
+  defp expect_ok(:ok), do: :ok
+  defp expect_ok({:error, _reason} = error), do: error
+  defp expect_ok(_malformed_acknowledgement), do: {:error, :outcome_unknown}
+
+  defp validate_active_sessions(sessions) do
+    if Enum.all?(sessions, &valid_active_session?/1) do
+      {:ok, sessions}
+    else
+      {:error, {:unexpected_answer, :malformed_active_sessions}}
+    end
+  end
+
+  defp valid_active_session?(%{session_key: session_key, run_id: run_id})
+       when is_binary(session_key) and session_key != "" and is_binary(run_id) and run_id != "",
+       do: true
+
+  defp valid_active_session?(_session), do: false
 end

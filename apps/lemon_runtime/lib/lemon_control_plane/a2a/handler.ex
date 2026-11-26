@@ -4,7 +4,7 @@ defmodule LemonControlPlane.A2A.Handler do
   require Logger
 
   alias LemonControlPlane.A2A.{Config, Runner, TaskView}
-  alias LemonCore.{Id, RouterBridge}
+  alias LemonCore.Id
   alias LemonSkills.A2AStore
   alias LemonSkills.A2A.Protocol
 
@@ -91,7 +91,7 @@ defmodule LemonControlPlane.A2A.Handler do
       if Protocol.terminal_state?(task.state) do
         render(task)
       else
-        case RouterBridge.abort_run(task.run_id, :a2a_peer_canceled) do
+        case LemonRouter.abort_run(task.run_id, :a2a_peer_canceled) do
           :ok ->
             case Runner.mark_canceled(task.id) do
               {:ok, terminal} -> render(terminal)

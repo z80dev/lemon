@@ -1,6 +1,4 @@
 defmodule LemonGateway.WebhookFlagResolutionTestOrchestrator do
-  @behaviour LemonCore.RouterBridge.RunOrchestrator
-
   def submit(request) do
     send(Application.fetch_env!(:lemon_gateway, :webhook_flag_test_pid), {:flag_submit, request})
     {:ok, request.run_id}
@@ -30,12 +28,12 @@ defmodule LemonGateway.WebhookFlagResolutionTest do
     {:ok, _} = Application.ensure_all_started(:lemon_core)
     if Process.whereis(Idempotency) == nil, do: start_supervised!(Idempotency)
 
-    original_bridge = Application.get_env(:lemon_core, :router_bridge)
+    original_bridge = LemonRouter.TestHelper.snapshot()
     original_pid = Application.get_env(:lemon_gateway, :webhook_flag_test_pid)
     Application.put_env(:lemon_gateway, :webhook_flag_test_pid, self())
 
     :ok =
-      LemonCore.RouterBridge.configure(
+      LemonRouter.TestHelper.configure(
         run_orchestrator: LemonGateway.WebhookFlagResolutionTestOrchestrator,
         router: original_bridge && original_bridge[:router]
       )
@@ -45,9 +43,7 @@ defmodule LemonGateway.WebhookFlagResolutionTest do
     on_exit(fn ->
       Application.put_env(:lemon_core, @config_key, original_config)
 
-      if original_bridge,
-        do: Application.put_env(:lemon_core, :router_bridge, original_bridge),
-        else: Application.delete_env(:lemon_core, :router_bridge)
+      LemonRouter.TestHelper.restore(original_bridge)
 
       if original_pid,
         do: Application.put_env(:lemon_gateway, :webhook_flag_test_pid, original_pid),
