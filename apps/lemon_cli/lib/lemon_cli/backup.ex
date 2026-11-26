@@ -1459,8 +1459,11 @@ defmodule LemonCli.Backup do
       Enum.any?(parts, &String.starts_with?(&1, KeyLock.lock_name())) ->
         "runtime_lock"
 
-      # `LemonCore.RuntimeOwner` locks a store while its runtime lives.
-      Enum.any?(parts, &String.ends_with?(&1, ".runtime.lock")) ->
+      # `LemonCore.RuntimeOwner` locks a store while its runtime or client lives.
+      Enum.any?(
+        parts,
+        &(String.ends_with?(&1, ".runtime.lock") or String.ends_with?(&1, ".client.lock"))
+      ) ->
         "runtime_lock"
 
       String.starts_with?(base, "support-bundle-") ->

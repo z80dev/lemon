@@ -21,7 +21,13 @@ defmodule LemonCore.Store.SqliteBackend do
 
   ## Options
 
-    * `:path` - Required. Path to SQLite file, or a directory (then `store.sqlite3` is used)
+    * `:db` - Shared `LemonCore.Sqlite.Server` name or pid. When provided, takes
+      precedence over `:path` and persists rows in the shared database's
+      `lemon_kv` table through the server's single serialized writer connection.
+      `close/1` does not stop the shared server.
+    * `:kv_table` - Optional SQLite table name for `:db` mode (default: `"lemon_kv"`).
+    * `:path` - Required when `:db` is not set. Path to SQLite file, or a
+      directory (then `store.sqlite3` is used).
     * `:ephemeral_tables` - Optional list of table atoms to keep in ETS (default: `[:runs]`)
   """
 
@@ -31,11 +37,15 @@ defmodule LemonCore.Store.SqliteBackend do
 
   alias Exqlite.Sqlite3
   alias Exqlite.Error, as: ExqliteError
+  alias LemonCore.Sqlite
+  alias LemonCore.Sqlite.Server, as: SqliteServer
 
   @compile {:no_warn_undefined, [Exqlite.Sqlite3, Exqlite.Error]}
 
   @default_ephemeral_tables [:runs]
   @default_filename "store.sqlite3"
+  @default_shared_kv_table "lemon_kv"
+  @shared_durable_key :lemon_core_sqlite_backend_durable
   @min_timestamp -9_223_372_036_854_775_808
   @max_timestamp 9_223_372_036_854_775_807
   @sweep_columns [
@@ -139,6 +149,41 @@ defmodule LemonCore.Store.SqliteBackend do
   def init(opts) do
     ensure_exqlite!()
 
+    if Keyword.has_key?(opts, :db) do
+      init_shared_db(opts)
+    else
+      init_standalone(opts)
+    end
+  end
+
+  defp init_shared_db(opts) do
+    db = Keyword.fetch!(opts, :db)
+    kv_table = validate_kv_table!(Keyword.get(opts, :kv_table, @default_shared_kv_table))
+
+    ephemeral_tables =
+      opts
+      |> Keyword.get(:ephemeral_tables, @default_ephemeral_tables)
+      |> MapSet.new()
+
+    with {:ok, path} <- fetch_shared_location(db),
+         :ok <- ensure_shared_kv_table(db, kv_table) do
+      {:ok,
+       %{
+         mode: :shared_db,
+         db: db,
+         kv_table: kv_table,
+         path: path,
+         ephemeral_tables: ephemeral_tables,
+         ephemeral_ets: %{},
+         ephemeral_directory: :ets.new(:lemon_core_store_sqlite_directory, [:set])
+       }}
+    else
+      {:error, reason} ->
+        {:error, {:sqlite_init_failed, db, reason}}
+    end
+  end
+
+  defp init_standalone(opts) do
     raw_path = Keyword.fetch!(opts, :path)
     path = normalize_path(raw_path)
 
@@ -173,34 +218,46 @@ defmodule LemonCore.Store.SqliteBackend do
 
   @impl true
   def put(state, table, key, value) do
-    if ephemeral_table?(state, table) do
-      {table_ets, state} = ensure_ephemeral_table(state, table)
-      :ets.insert(table_ets, {key, value})
-      {:ok, state}
-    else
-      table_name = normalize_table_name(table)
-      encoded_key = encode(key)
-      encoded_value = encode(value)
-      now_ms = System.system_time(:millisecond)
-
-      with :ok <-
-             bind_statement(state.statements.put, [
-               table_name,
-               {:blob, encoded_key},
-               {:blob, encoded_value},
-               now_ms | retention_metadata(table, key, value)
-             ]),
-           :done <- Sqlite3.step(state.conn, state.statements.put) do
+    cond do
+      ephemeral_table?(state, table) ->
+        {table_ets, state} = ensure_ephemeral_table(state, table)
+        :ets.insert(table_ets, {key, value})
         {:ok, state}
-      else
-        :busy -> {:error, :sqlite_busy}
-        {:error, reason} -> {:error, reason}
-        other -> {:error, {:sqlite_put_failed, other}}
-      end
+
+      shared_db?(state) ->
+        shared_put(state, table, key, value)
+
+      true ->
+        table_name = normalize_table_name(table)
+        encoded_key = encode(key)
+        encoded_value = encode(value)
+        now_ms = System.system_time(:millisecond)
+
+        with :ok <-
+               bind_statement(state.statements.put, [
+                 table_name,
+                 {:blob, encoded_key},
+                 {:blob, encoded_value},
+                 now_ms | retention_metadata(table, key, value)
+               ]),
+             :done <- Sqlite3.step(state.conn, state.statements.put) do
+          {:ok, state}
+        else
+          :busy -> {:error, :sqlite_busy}
+          {:error, reason} -> {:error, reason}
+          other -> {:error, {:sqlite_put_failed, other}}
+        end
     end
   end
 
   @impl true
+  def ping(%{mode: :shared_db, db: db} = state) do
+    case SqliteServer.ping(db) do
+      :ok -> {:ok, state}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
   def ping(state) do
     case Sqlite3.execute(state.conn, "SELECT 1") do
       :ok -> {:ok, state}
@@ -210,129 +267,149 @@ defmodule LemonCore.Store.SqliteBackend do
 
   @impl true
   def put_new(state, table, key, value) do
-    if ephemeral_table?(state, table) do
-      {table_ets, state} = ensure_ephemeral_table(state, table)
+    cond do
+      ephemeral_table?(state, table) ->
+        {table_ets, state} = ensure_ephemeral_table(state, table)
 
-      if :ets.insert_new(table_ets, {key, value}) do
-        {:ok, state}
-      else
-        {:exists, state}
-      end
-    else
-      table_name = normalize_table_name(table)
-      encoded_key = encode(key)
-      encoded_value = encode(value)
-      now_ms = System.system_time(:millisecond)
-
-      with :ok <-
-             bind_statement(state.statements.put_new, [
-               table_name,
-               {:blob, encoded_key},
-               {:blob, encoded_value},
-               now_ms | retention_metadata(table, key, value)
-             ]),
-           :done <- Sqlite3.step(state.conn, state.statements.put_new),
-           {:ok, changes} <- Sqlite3.changes(state.conn) do
-        if changes == 1 do
+        if :ets.insert_new(table_ets, {key, value}) do
           {:ok, state}
         else
           {:exists, state}
         end
-      else
-        :busy -> {:error, :sqlite_busy}
-        {:error, reason} -> {:error, reason}
-        other -> {:error, {:sqlite_put_new_failed, other}}
-      end
+
+      shared_db?(state) ->
+        shared_put_new(state, table, key, value)
+
+      true ->
+        table_name = normalize_table_name(table)
+        encoded_key = encode(key)
+        encoded_value = encode(value)
+        now_ms = System.system_time(:millisecond)
+
+        with :ok <-
+               bind_statement(state.statements.put_new, [
+                 table_name,
+                 {:blob, encoded_key},
+                 {:blob, encoded_value},
+                 now_ms | retention_metadata(table, key, value)
+               ]),
+             :done <- Sqlite3.step(state.conn, state.statements.put_new),
+             {:ok, changes} <- Sqlite3.changes(state.conn) do
+          if changes == 1 do
+            {:ok, state}
+          else
+            {:exists, state}
+          end
+        else
+          :busy -> {:error, :sqlite_busy}
+          {:error, reason} -> {:error, reason}
+          other -> {:error, {:sqlite_put_new_failed, other}}
+        end
     end
   end
 
   @impl true
   def get(state, table, key) do
-    if ephemeral_table?(state, table) do
-      {table_ets, state} = ensure_ephemeral_table(state, table)
+    cond do
+      ephemeral_table?(state, table) ->
+        {table_ets, state} = ensure_ephemeral_table(state, table)
 
-      value =
-        case :ets.lookup(table_ets, key) do
-          [{^key, found}] -> found
-          _ -> nil
-        end
-
-      {:ok, value, state}
-    else
-      table_name = normalize_table_name(table)
-      encoded_key = encode(key)
-
-      with :ok <- bind_statement(state.statements.get, [table_name, {:blob, encoded_key}]) do
-        result =
-          case Sqlite3.step(state.conn, state.statements.get) do
-            {:row, [value_blob]} ->
-              case decode(value_blob, table: table, field: :value, key: key) do
-                {:ok, value} -> {:ok, value, state}
-                {:error, reason} -> {:error, reason}
-              end
-
-            :done ->
-              {:ok, nil, state}
-
-            :busy ->
-              {:error, :sqlite_busy}
-
-            {:error, reason} ->
-              {:error, reason}
-
-            other ->
-              {:error, {:sqlite_get_failed, other}}
+        value =
+          case :ets.lookup(table_ets, key) do
+            [{^key, found}] -> found
+            _ -> nil
           end
 
-        # A single-row SELECT left on SQLITE_ROW keeps its read snapshot open;
-        # a later write or checkpoint on this connection would then see a stale
-        # WAL snapshot and fail with SQLITE_BUSY. Finish it on every path.
-        _ = Sqlite3.reset(state.statements.get)
-        result
-      end
+        {:ok, value, state}
+
+      shared_db?(state) ->
+        shared_get(state, table, key)
+
+      true ->
+        table_name = normalize_table_name(table)
+        encoded_key = encode(key)
+
+        with :ok <- bind_statement(state.statements.get, [table_name, {:blob, encoded_key}]) do
+          result =
+            case Sqlite3.step(state.conn, state.statements.get) do
+              {:row, [value_blob]} ->
+                case decode(value_blob, table: table, field: :value, key: key) do
+                  {:ok, value} -> {:ok, value, state}
+                  {:error, reason} -> {:error, reason}
+                end
+
+              :done ->
+                {:ok, nil, state}
+
+              :busy ->
+                {:error, :sqlite_busy}
+
+              {:error, reason} ->
+                {:error, reason}
+
+              other ->
+                {:error, {:sqlite_get_failed, other}}
+            end
+
+          # A single-row SELECT left on SQLITE_ROW keeps its read snapshot open;
+          # a later write or checkpoint on this connection would then see a stale
+          # WAL snapshot and fail with SQLITE_BUSY. Finish it on every path.
+          _ = Sqlite3.reset(state.statements.get)
+          result
+        end
     end
   end
 
   @impl true
   def delete(state, table, key) do
-    if ephemeral_table?(state, table) do
-      {table_ets, state} = ensure_ephemeral_table(state, table)
-      :ets.delete(table_ets, key)
-      {:ok, state}
-    else
-      table_name = normalize_table_name(table)
-      encoded_key = encode(key)
-
-      with :ok <- bind_statement(state.statements.delete, [table_name, {:blob, encoded_key}]),
-           :done <- Sqlite3.step(state.conn, state.statements.delete) do
+    cond do
+      ephemeral_table?(state, table) ->
+        {table_ets, state} = ensure_ephemeral_table(state, table)
+        :ets.delete(table_ets, key)
         {:ok, state}
-      else
-        :busy -> {:error, :sqlite_busy}
-        {:error, reason} -> {:error, reason}
-        other -> {:error, {:sqlite_delete_failed, other}}
-      end
+
+      shared_db?(state) ->
+        shared_delete(state, table, key)
+
+      true ->
+        table_name = normalize_table_name(table)
+        encoded_key = encode(key)
+
+        with :ok <- bind_statement(state.statements.delete, [table_name, {:blob, encoded_key}]),
+             :done <- Sqlite3.step(state.conn, state.statements.delete) do
+          {:ok, state}
+        else
+          :busy -> {:error, :sqlite_busy}
+          {:error, reason} -> {:error, reason}
+          other -> {:error, {:sqlite_delete_failed, other}}
+        end
     end
   end
 
   @impl true
   def sweep(state, table, {field, cutoff})
       when is_integer(cutoff) and cutoff >= @min_timestamp and cutoff <= @max_timestamp do
-    if ephemeral_table?(state, table) do
-      {table_ets, state} = ensure_ephemeral_table(state, table)
-      match_spec = LemonCore.Store.EtsBackend.sweep_match_spec(field, cutoff)
-      {:ok, :ets.select_delete(table_ets, match_spec), state}
-    else
-      statement = Map.fetch!(state.statements, {:sweep, field})
+    cond do
+      ephemeral_table?(state, table) ->
+        {table_ets, state} = ensure_ephemeral_table(state, table)
+        match_spec = LemonCore.Store.EtsBackend.sweep_match_spec(field, cutoff)
+        {:ok, :ets.select_delete(table_ets, match_spec), state}
 
-      with :ok <- bind_statement(statement, [normalize_table_name(table), cutoff]),
-           :done <- Sqlite3.step(state.conn, statement),
-           {:ok, count} <- Sqlite3.changes(state.conn) do
-        {:ok, count, state}
-      else
-        :busy -> {:error, :sqlite_busy}
-        {:error, reason} -> {:error, reason}
-        other -> {:error, {:sqlite_sweep_failed, other}}
-      end
+      shared_db?(state) ->
+        shared_sweep(state, table, field, cutoff)
+
+      true ->
+        statement = Map.fetch!(state.statements, {:sweep, field})
+
+        with :ok <- bind_statement(statement, [normalize_table_name(table), cutoff]),
+             :done <- Sqlite3.step(state.conn, statement),
+             {:ok, count} <- Sqlite3.changes(state.conn) do
+          {:ok, count, state}
+        else
+          :busy -> {:error, :sqlite_busy}
+          {:error, reason} -> {:error, reason}
+          other -> {:error, {:sqlite_sweep_failed, other}}
+        end
     end
   end
 
@@ -340,27 +417,34 @@ defmodule LemonCore.Store.SqliteBackend do
   # process sharing the file cannot change the row between compare and write.
   @impl true
   def compare_and_swap(state, table, key, expected, replacement) do
-    if ephemeral_table?(state, table) do
-      {table_ets, state} = ensure_ephemeral_table(state, table)
+    cond do
+      ephemeral_table?(state, table) ->
+        {table_ets, state} = ensure_ephemeral_table(state, table)
 
-      current =
-        case :ets.lookup(table_ets, key) do
-          [{^key, found}] -> found
-          _ -> nil
+        current =
+          case :ets.lookup(table_ets, key) do
+            [{^key, found}] -> found
+            _ -> nil
+          end
+
+        if current === expected do
+          :ets.insert(table_ets, {key, replacement})
+          {:ok, state}
+        else
+          {:error, :mismatch, state}
         end
 
-      if current === expected do
-        :ets.insert(table_ets, {key, replacement})
-        {:ok, state}
-      else
-        {:error, :mismatch, state}
-      end
-    else
-      compare_and_swap_persistent(state, table, key, expected, replacement)
+      shared_db?(state) ->
+        shared_compare_and_swap(state, table, key, expected, replacement)
+
+      true ->
+        compare_and_swap_persistent(state, table, key, expected, replacement)
     end
   end
 
   @impl true
+  def confirm_durable(%{mode: :shared_db} = state), do: {:ok, state}
+
   def confirm_durable(state) do
     reset_statements(state)
     {:ok, state}
@@ -368,6 +452,19 @@ defmodule LemonCore.Store.SqliteBackend do
 
   @doc false
   @impl true
+  def with_durability(%{mode: :shared_db, db: db}, operation) do
+    previous = Process.put(@shared_durable_key, true)
+
+    try do
+      :telemetry.execute([:lemon, :store, :sqlite, :durable_write], %{count: 1}, %{db: db})
+      operation.()
+    after
+      if is_nil(previous),
+        do: Process.delete(@shared_durable_key),
+        else: Process.put(@shared_durable_key, previous)
+    end
+  end
+
   def with_durability(state, operation) do
     reset_statements(state)
     :ok = Sqlite3.execute(state.conn, "PRAGMA synchronous=FULL")
@@ -392,6 +489,8 @@ defmodule LemonCore.Store.SqliteBackend do
   end
 
   @doc false
+  def atomic(%{mode: :shared_db}, operation), do: operation.()
+
   def atomic(state, operation) do
     reset_statements(state)
 
@@ -433,6 +532,15 @@ defmodule LemonCore.Store.SqliteBackend do
   that would block the checkpoint.
   """
   @impl true
+  def sync(%{mode: :shared_db, db: db} = state) do
+    :telemetry.execute([:lemon, :store, :sqlite, :checkpoint], %{count: 1}, %{})
+
+    case SqliteServer.sync(db) do
+      :ok -> {:ok, state}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
   def sync(state) do
     :telemetry.execute([:lemon, :store, :sqlite, :checkpoint], %{count: 1}, %{})
     reset_statements(state)
@@ -502,21 +610,26 @@ defmodule LemonCore.Store.SqliteBackend do
 
   @impl true
   def list(state, table) do
-    if ephemeral_table?(state, table) do
-      {table_ets, state} = ensure_ephemeral_table(state, table)
-      items = :ets.tab2list(table_ets)
-      {:ok, items, state}
-    else
-      table_name = normalize_table_name(table)
+    cond do
+      ephemeral_table?(state, table) ->
+        {table_ets, state} = ensure_ephemeral_table(state, table)
+        items = :ets.tab2list(table_ets)
+        {:ok, items, state}
 
-      with :ok <- bind_statement(state.statements.list, [table_name]),
-           {:ok, rows} <- Sqlite3.fetch_all(state.conn, state.statements.list) do
-        with {:ok, items} <- decode_rows(rows, table) do
-          {:ok, items, state}
+      shared_db?(state) ->
+        shared_list(state, table)
+
+      true ->
+        table_name = normalize_table_name(table)
+
+        with :ok <- bind_statement(state.statements.list, [table_name]),
+             {:ok, rows} <- Sqlite3.fetch_all(state.conn, state.statements.list) do
+          with {:ok, items} <- decode_rows(rows, table) do
+            {:ok, items, state}
+          end
+        else
+          {:error, reason} -> {:error, reason}
         end
-      else
-        {:error, reason} -> {:error, reason}
-      end
     end
   end
 
@@ -533,27 +646,47 @@ defmodule LemonCore.Store.SqliteBackend do
   @spec list_recent(map(), atom(), pos_integer()) ::
           {:ok, [{term(), term()}], map()} | {:error, term()}
   def list_recent(state, table, limit) when is_integer(limit) and limit > 0 do
-    if ephemeral_table?(state, table) do
-      # Ephemeral tables are in ETS — no SQL available, fall back to full scan + sort + take
-      {table_ets, state} = ensure_ephemeral_table(state, table)
-      items = :ets.tab2list(table_ets)
-      # We cannot sort by updated_at_ms for ETS, just take the first `limit` entries
-      {:ok, Enum.take(items, limit), state}
-    else
-      table_name = normalize_table_name(table)
+    cond do
+      ephemeral_table?(state, table) ->
+        # Ephemeral tables are in ETS — no SQL available, fall back to full scan + sort + take
+        {table_ets, state} = ensure_ephemeral_table(state, table)
+        items = :ets.tab2list(table_ets)
+        # We cannot sort by updated_at_ms for ETS, just take the first `limit` entries
+        {:ok, Enum.take(items, limit), state}
 
-      with :ok <- bind_statement(state.statements.list_recent, [table_name, limit]),
-           {:ok, rows} <- Sqlite3.fetch_all(state.conn, state.statements.list_recent) do
-        with {:ok, items} <- decode_rows(rows, table) do
-          {:ok, items, state}
+      shared_db?(state) ->
+        shared_list_recent(state, table, limit)
+
+      true ->
+        table_name = normalize_table_name(table)
+
+        with :ok <- bind_statement(state.statements.list_recent, [table_name, limit]),
+             {:ok, rows} <- Sqlite3.fetch_all(state.conn, state.statements.list_recent) do
+          with {:ok, items} <- decode_rows(rows, table) do
+            {:ok, items, state}
+          end
+        else
+          {:error, reason} -> {:error, reason}
         end
-      else
-        {:error, reason} -> {:error, reason}
-      end
     end
   end
 
   @doc false
+  def list_page(%{mode: :shared_db} = state, table, cursor, limit) do
+    table_name = normalize_table_name(table)
+    key = if is_nil(cursor), do: <<>>, else: encode(cursor)
+
+    sql = """
+    SELECT key_blob, value_blob FROM #{state.kv_table}
+    WHERE table_name = ?1 AND key_blob > ?2 ORDER BY key_blob LIMIT ?3
+    """
+
+    with {:ok, rows} <- SqliteServer.query_all(state.db, sql, [table_name, {:blob, key}, limit]),
+         {:ok, items} <- decode_rows(rows, table) do
+      {:ok, items, state}
+    end
+  end
+
   def list_page(state, table, cursor, limit) do
     table_name = normalize_table_name(table)
 
@@ -581,6 +714,16 @@ defmodule LemonCore.Store.SqliteBackend do
   process may call while the Store keeps writing (see "Concurrent reads").
   """
   @impl true
+  def reader(%{mode: :shared_db} = state) do
+    %{
+      mode: :shared_db,
+      db: state.db,
+      kv_table: state.kv_table,
+      ephemeral_tables: state.ephemeral_tables,
+      ephemeral_directory: state.ephemeral_directory
+    }
+  end
+
   def reader(state) do
     %{
       path: state.path,
@@ -591,51 +734,87 @@ defmodule LemonCore.Store.SqliteBackend do
 
   @impl true
   def read_list(reader, table) do
-    if ephemeral_table?(reader, table) do
-      {:ok, ephemeral_rows(reader, table)}
-    else
-      read_rows(reader, table, @list_sql, [normalize_table_name(table)])
+    cond do
+      ephemeral_table?(reader, table) ->
+        {:ok, ephemeral_rows(reader, table)}
+
+      shared_db?(reader) ->
+        sql = "SELECT key_blob, value_blob FROM #{reader.kv_table} WHERE table_name = ?1"
+        shared_read_rows(reader, table, sql, [normalize_table_name(table)])
+
+      true ->
+        read_rows(reader, table, @list_sql, [normalize_table_name(table)])
     end
   end
 
   @impl true
   def read_keys(reader, table) do
-    if ephemeral_table?(reader, table) do
-      LemonCore.Store.EtsBackend.read_keys(reader.ephemeral_directory, table)
-    else
-      sql = "SELECT key_blob FROM lemon_store_kv WHERE table_name = ?1"
-      read_rows(reader, table, sql, [normalize_table_name(table)], &decode_keys/2)
+    cond do
+      ephemeral_table?(reader, table) ->
+        LemonCore.Store.EtsBackend.read_keys(reader.ephemeral_directory, table)
+
+      shared_db?(reader) ->
+        sql = "SELECT key_blob FROM #{reader.kv_table} WHERE table_name = ?1"
+        shared_read_rows(reader, table, sql, [normalize_table_name(table)], &decode_keys/2)
+
+      true ->
+        sql = "SELECT key_blob FROM lemon_store_kv WHERE table_name = ?1"
+        read_rows(reader, table, sql, [normalize_table_name(table)], &decode_keys/2)
     end
   end
 
   @impl true
   def read_range(reader, table, from_ms, to_ms, include_untimed)
       when is_integer(from_ms) and is_integer(to_ms) do
-    if ephemeral_table?(reader, table) do
-      LemonCore.Store.EtsBackend.read_range(
-        reader.ephemeral_directory,
-        table,
-        from_ms,
-        to_ms,
-        include_untimed
-      )
-    else
-      sql = if include_untimed, do: @range_with_untimed_sql, else: @range_sql
+    cond do
+      ephemeral_table?(reader, table) ->
+        LemonCore.Store.EtsBackend.read_range(
+          reader.ephemeral_directory,
+          table,
+          from_ms,
+          to_ms,
+          include_untimed
+        )
 
-      read_rows(reader, table, sql, [
-        normalize_table_name(table),
-        sql_timestamp(from_ms),
-        sql_timestamp(to_ms)
-      ])
+      shared_db?(reader) ->
+        sql = shared_range_sql(reader.kv_table, include_untimed)
+
+        shared_read_rows(reader, table, sql, [
+          normalize_table_name(table),
+          sql_timestamp(from_ms),
+          sql_timestamp(to_ms)
+        ])
+
+      true ->
+        sql = if include_untimed, do: @range_with_untimed_sql, else: @range_sql
+
+        read_rows(reader, table, sql, [
+          normalize_table_name(table),
+          sql_timestamp(from_ms),
+          sql_timestamp(to_ms)
+        ])
     end
   end
 
   @impl true
   def read_recent(reader, table, limit) when is_integer(limit) and limit > 0 do
-    if ephemeral_table?(reader, table) do
-      {:ok, reader |> ephemeral_rows(table) |> Enum.take(limit)}
-    else
-      read_rows(reader, table, @list_recent_sql, [normalize_table_name(table), limit])
+    cond do
+      ephemeral_table?(reader, table) ->
+        {:ok, reader |> ephemeral_rows(table) |> Enum.take(limit)}
+
+      shared_db?(reader) ->
+        sql = """
+        SELECT key_blob, value_blob
+        FROM #{reader.kv_table}
+        WHERE table_name = ?1
+        ORDER BY updated_at_ms DESC
+        LIMIT ?2
+        """
+
+        shared_read_rows(reader, table, sql, [normalize_table_name(table), limit])
+
+      true ->
+        read_rows(reader, table, @list_recent_sql, [normalize_table_name(table), limit])
     end
   end
 
@@ -685,6 +864,21 @@ defmodule LemonCore.Store.SqliteBackend do
   Returns all table names currently present.
   """
   @spec list_tables(map()) :: [atom()]
+  def list_tables(%{mode: :shared_db} = state) do
+    persistent_tables =
+      case SqliteServer.query_all(state.db, "SELECT DISTINCT table_name FROM #{state.kv_table}") do
+        {:ok, rows} ->
+          rows
+          |> Enum.map(fn [table_name] -> String.to_atom(table_name) end)
+
+        _ ->
+          []
+      end
+
+    (persistent_tables ++ Map.keys(state.ephemeral_ets))
+    |> Enum.uniq()
+  end
+
   def list_tables(state) do
     persistent_tables =
       with :ok <- bind_statement(state.statements.list_tables, []),
@@ -702,9 +896,14 @@ defmodule LemonCore.Store.SqliteBackend do
 
   @doc """
   Closes prepared statements and SQLite connection.
+
+  In shared `:db` mode, the underlying `LemonCore.Sqlite.Server` is supervised
+  independently and is left running.
   """
   @spec close(map()) :: :ok
   @impl true
+  def close(%{mode: :shared_db}), do: :ok
+
   def close(%{conn: conn, statements: statements}) do
     Enum.each(Map.values(statements), fn stmt ->
       case Sqlite3.release(conn, stmt) do
@@ -1082,6 +1281,10 @@ defmodule LemonCore.Store.SqliteBackend do
       {:error, {:sqlite_transaction_failed, kind, reason}, state}
   end
 
+  defp compare_and_delete_persistent(%{mode: :shared_db} = state, entries) do
+    shared_compare_and_delete(state, entries)
+  end
+
   defp compare_and_delete_persistent(state, entries) do
     reset_statements(state)
 
@@ -1195,5 +1398,400 @@ defmodule LemonCore.Store.SqliteBackend do
       {:sqlite_corrupt_data, context, message} ->
         {:error, {:sqlite_corrupt_data, Map.put(context, :corrupt_rows, corrupt), message}}
     end
+  end
+
+  # Shared LemonCore.Sqlite.Server backend helpers (`[db: server]` mode)
+
+  defp shared_db?(%{mode: :shared_db}), do: true
+  defp shared_db?(_), do: false
+
+  defp validate_kv_table!(table) when is_binary(table) do
+    if Regex.match?(~r/\A[a-zA-Z_][a-zA-Z0-9_]*\z/, table) do
+      table
+    else
+      raise ArgumentError, "invalid SQLite kv_table name: #{inspect(table)}"
+    end
+  end
+
+  defp validate_kv_table!(table),
+    do: raise(ArgumentError, "invalid SQLite kv_table name: #{inspect(table)}")
+
+  defp fetch_shared_location(db) do
+    {:ok, SqliteServer.location(db)}
+  catch
+    :exit, reason -> {:error, {:db_unavailable, reason}}
+  end
+
+  defp ensure_shared_kv_table(db, kv_table) do
+    case SqliteServer.write_access(db) do
+      :ok ->
+        ddl = """
+        CREATE TABLE IF NOT EXISTS #{kv_table} (
+          table_name TEXT NOT NULL,
+          key_blob BLOB NOT NULL,
+          value_blob BLOB NOT NULL,
+          updated_at_ms INTEGER NOT NULL,
+          expires_at_ms INTEGER,
+          at_ms INTEGER,
+          PRIMARY KEY (table_name, key_blob)
+        );
+        CREATE INDEX IF NOT EXISTS idx_#{kv_table}_expires ON #{kv_table} (table_name, expires_at_ms) WHERE expires_at_ms IS NOT NULL;
+        CREATE INDEX IF NOT EXISTS idx_#{kv_table}_at_ms ON #{kv_table} (table_name, at_ms);
+        """
+
+        SqliteServer.exec(db, ddl)
+
+      {:error, refusal} when refusal in [:read_only, :runtime_owned] ->
+        :ok
+
+      {:error, reason} ->
+        {:error, reason}
+    end
+  catch
+    :exit, reason -> {:error, {:db_unavailable, reason}}
+  end
+
+  defp shared_write(state, fun) do
+    if Process.get(@shared_durable_key, false) do
+      SqliteServer.write_durable(state.db, fun)
+    else
+      SqliteServer.write(state.db, fun)
+    end
+  end
+
+  defp shared_tx(state, fun) do
+    if Process.get(@shared_durable_key, false) do
+      SqliteServer.write_durable(state.db, fun)
+    else
+      SqliteServer.transaction(state.db, fun)
+    end
+  end
+
+  defp shared_put_sql(kv_table) do
+    """
+    INSERT INTO #{kv_table} (
+      table_name, key_blob, value_blob, updated_at_ms, expires_at_ms, at_ms
+    )
+    VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+    ON CONFLICT(table_name, key_blob) DO UPDATE SET
+      value_blob = excluded.value_blob,
+      updated_at_ms = excluded.updated_at_ms,
+      expires_at_ms = excluded.expires_at_ms,
+      at_ms = excluded.at_ms
+    """
+  end
+
+  defp shared_put_new_sql(kv_table) do
+    """
+    INSERT INTO #{kv_table} (
+      table_name, key_blob, value_blob, updated_at_ms, expires_at_ms, at_ms
+    )
+    VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+    ON CONFLICT(table_name, key_blob) DO NOTHING
+    """
+  end
+
+  defp shared_range_sql(kv_table, false) do
+    """
+    SELECT key_blob, value_blob
+    FROM #{kv_table}
+    WHERE table_name = ?1 AND at_ms >= ?2 AND at_ms < ?3
+    """
+  end
+
+  defp shared_range_sql(kv_table, true) do
+    """
+    SELECT key_blob, value_blob
+    FROM #{kv_table}
+    WHERE table_name = ?1 AND at_ms >= ?2 AND at_ms < ?3
+    UNION ALL
+    SELECT key_blob, value_blob
+    FROM #{kv_table}
+    WHERE table_name = ?1 AND at_ms IS NULL
+    """
+  end
+
+  defp shared_retention_pair(table, key, value) do
+    [expires_at, _introspection_ts, _inserted_at, _started_at, at_ms] =
+      retention_metadata(table, key, value)
+
+    {expires_at, at_ms}
+  end
+
+  defp shared_put(state, table, key, value) do
+    table_name = normalize_table_name(table)
+    encoded_key = encode(key)
+    encoded_value = encode(value)
+    now_ms = System.system_time(:millisecond)
+    {expires_at, at_ms} = shared_retention_pair(table, key, value)
+    sql = shared_put_sql(state.kv_table)
+
+    params = [
+      table_name,
+      {:blob, encoded_key},
+      {:blob, encoded_value},
+      now_ms,
+      expires_at,
+      at_ms
+    ]
+
+    case shared_write(state, fn conn -> Sqlite.exec(conn, sql, params) end) do
+      :ok -> {:ok, state}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  defp shared_put_new(state, table, key, value) do
+    table_name = normalize_table_name(table)
+    encoded_key = encode(key)
+    encoded_value = encode(value)
+    now_ms = System.system_time(:millisecond)
+    {expires_at, at_ms} = shared_retention_pair(table, key, value)
+    sql = shared_put_new_sql(state.kv_table)
+
+    params = [
+      table_name,
+      {:blob, encoded_key},
+      {:blob, encoded_value},
+      now_ms,
+      expires_at,
+      at_ms
+    ]
+
+    case shared_write(state, fn conn -> Sqlite.exec_changes(conn, sql, params) end) do
+      {:ok, 1} -> {:ok, state}
+      {:ok, _} -> {:exists, state}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  defp shared_get(state, table, key) do
+    table_name = normalize_table_name(table)
+    encoded_key = encode(key)
+
+    sql =
+      "SELECT value_blob FROM #{state.kv_table} WHERE table_name = ?1 AND key_blob = ?2 LIMIT 1"
+
+    case SqliteServer.query_one(state.db, sql, [table_name, {:blob, encoded_key}]) do
+      {:ok, [value_blob]} ->
+        case decode(value_blob, table: table, field: :value, key: key) do
+          {:ok, value} -> {:ok, value, state}
+          {:error, reason} -> {:error, reason}
+        end
+
+      {:ok, nil} ->
+        {:ok, nil, state}
+
+      {:error, reason} ->
+        {:error, reason}
+    end
+  end
+
+  defp shared_delete(state, table, key) do
+    table_name = normalize_table_name(table)
+    encoded_key = encode(key)
+    sql = "DELETE FROM #{state.kv_table} WHERE table_name = ?1 AND key_blob = ?2"
+
+    case shared_write(state, fn conn ->
+           Sqlite.exec(conn, sql, [table_name, {:blob, encoded_key}])
+         end) do
+      :ok -> {:ok, state}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  defp shared_sweep(state, table, :expires_at, cutoff) do
+    table_name = normalize_table_name(table)
+    sql = "DELETE FROM #{state.kv_table} WHERE table_name = ?1 AND expires_at_ms < ?2"
+
+    case shared_write(state, fn conn -> Sqlite.exec_changes(conn, sql, [table_name, cutoff]) end) do
+      {:ok, count} -> {:ok, count, state}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  defp shared_sweep(state, table, field, cutoff) do
+    table_name = normalize_table_name(table)
+    select_sql = "SELECT key_blob, value_blob FROM #{state.kv_table} WHERE table_name = ?1"
+    delete_sql = "DELETE FROM #{state.kv_table} WHERE table_name = ?1 AND key_blob = ?2"
+
+    result =
+      shared_tx(state, fn conn ->
+        with {:ok, rows} <- Sqlite.query_all(conn, select_sql, [table_name]) do
+          Enum.reduce_while(rows, {:ok, 0}, fn [key_blob, value_blob], {:ok, deleted} ->
+            if shared_row_expired?(table, key_blob, value_blob, field, cutoff) do
+              case Sqlite.exec_changes(conn, delete_sql, [table_name, {:blob, key_blob}]) do
+                {:ok, count} -> {:cont, {:ok, deleted + count}}
+                {:error, reason} -> {:halt, {:error, reason}}
+              end
+            else
+              {:cont, {:ok, deleted}}
+            end
+          end)
+        end
+      end)
+
+    case result do
+      {:ok, count} -> {:ok, count, state}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  defp shared_row_expired?(table, key_blob, value_blob, field, cutoff) do
+    with {:ok, key} <- decode(key_blob, table: table, field: :key),
+         {:ok, value} <- decode(value_blob, table: table, field: :value, key: key) do
+      timestamp =
+        case field do
+          :expires_at ->
+            case value do
+              %{expires_at: ts} -> ts
+              _ -> nil
+            end
+
+          :introspection_timestamp ->
+            case key do
+              {ts, _event_id} when is_integer(ts) -> ts
+              _ -> LemonCore.MapHelpers.get_key(value, :ts_ms)
+            end
+
+          :inserted_at_ms ->
+            case value do
+              %{"inserted_at_ms" => ts} -> ts
+              _ -> nil
+            end
+
+          :started_at_ms ->
+            case value do
+              %{started_at_ms: ts} when is_integer(ts) -> ts
+              %{"started_at_ms" => ts} -> ts
+              _ -> nil
+            end
+        end
+
+      is_integer(timestamp) and timestamp < cutoff
+    else
+      _ -> false
+    end
+  end
+
+  defp shared_compare_and_swap(state, table, key, expected, replacement) do
+    table_name = normalize_table_name(table)
+    encoded_key = encode(key)
+    encoded_value = encode(replacement)
+    now_ms = System.system_time(:millisecond)
+    {expires_at, at_ms} = shared_retention_pair(table, key, replacement)
+
+    get_sql =
+      "SELECT value_blob FROM #{state.kv_table} WHERE table_name = ?1 AND key_blob = ?2 LIMIT 1"
+
+    put_sql = shared_put_sql(state.kv_table)
+
+    result =
+      shared_tx(state, fn conn ->
+        with {:ok, current} <- shared_conn_get(conn, get_sql, table, table_name, key, encoded_key) do
+          if current === expected do
+            Sqlite.exec(conn, put_sql, [
+              table_name,
+              {:blob, encoded_key},
+              {:blob, encoded_value},
+              now_ms,
+              expires_at,
+              at_ms
+            ])
+          else
+            {:error, :mismatch}
+          end
+        end
+      end)
+
+    case result do
+      :ok -> {:ok, state}
+      {:error, reason} -> {:error, reason, state}
+    end
+  end
+
+  defp shared_compare_and_delete(state, entries) do
+    get_sql =
+      "SELECT value_blob FROM #{state.kv_table} WHERE table_name = ?1 AND key_blob = ?2 LIMIT 1"
+
+    delete_sql = "DELETE FROM #{state.kv_table} WHERE table_name = ?1 AND key_blob = ?2"
+
+    result =
+      shared_tx(state, fn conn ->
+        with :ok <- shared_validate_entries(conn, get_sql, entries) do
+          Enum.reduce_while(entries, :ok, fn {table, key, _expected}, :ok ->
+            table_name = normalize_table_name(table)
+            encoded_key = encode(key)
+
+            case Sqlite.exec(conn, delete_sql, [table_name, {:blob, encoded_key}]) do
+              :ok -> {:cont, :ok}
+              {:error, reason} -> {:halt, {:error, reason}}
+            end
+          end)
+        end
+      end)
+
+    case result do
+      :ok -> {:ok, state}
+      {:error, reason} -> {:error, reason, state}
+    end
+  end
+
+  defp shared_validate_entries(conn, get_sql, entries) do
+    Enum.reduce_while(entries, :ok, fn {table, key, expected}, :ok ->
+      table_name = normalize_table_name(table)
+      encoded_key = encode(key)
+
+      case shared_conn_get(conn, get_sql, table, table_name, key, encoded_key) do
+        {:ok, current} when current === expected -> {:cont, :ok}
+        {:ok, _other} -> {:halt, {:error, :mismatch}}
+        {:error, reason} -> {:halt, {:error, reason}}
+      end
+    end)
+  end
+
+  defp shared_conn_get(conn, get_sql, table, table_name, key, encoded_key) do
+    case Sqlite.query_one(conn, get_sql, [table_name, {:blob, encoded_key}]) do
+      {:ok, [value_blob]} -> decode(value_blob, table: table, field: :value, key: key)
+      {:ok, nil} -> {:ok, nil}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  defp shared_list(state, table) do
+    table_name = normalize_table_name(table)
+    sql = "SELECT key_blob, value_blob FROM #{state.kv_table} WHERE table_name = ?1"
+
+    with {:ok, rows} <- SqliteServer.query_all(state.db, sql, [table_name]),
+         {:ok, items} <- decode_rows(rows, table) do
+      {:ok, items, state}
+    end
+  end
+
+  defp shared_list_recent(state, table, limit) do
+    table_name = normalize_table_name(table)
+
+    sql = """
+    SELECT key_blob, value_blob
+    FROM #{state.kv_table}
+    WHERE table_name = ?1
+    ORDER BY updated_at_ms DESC
+    LIMIT ?2
+    """
+
+    with {:ok, rows} <- SqliteServer.query_all(state.db, sql, [table_name, limit]),
+         {:ok, items} <- decode_rows(rows, table) do
+      {:ok, items, state}
+    end
+  end
+
+  defp shared_read_rows(reader, table, sql, params, decoder \\ &decode_rows/2) do
+    reader.db
+    |> SqliteServer.read(fn conn ->
+      with {:ok, rows} <- Sqlite.query_all(conn, sql, params) do
+        decoder.(rows, table)
+      end
+    end)
+    |> normalize_read_result()
   end
 end
