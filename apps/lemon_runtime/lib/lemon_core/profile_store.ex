@@ -34,7 +34,6 @@ defmodule LemonCore.ProfileStore do
   alias LemonCore.SessionKey
 
   @version 1
-  @id_regex ~r/^[a-z0-9][a-z0-9_-]{0,63}$/
   @node_regex ~r/^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/
   @managed_keys ~w(name description avatar model system_prompt node working_directory mcp_servers_json tool_policy_json status profile_version created_at updated_at)
   @max_name_bytes 512
@@ -65,24 +64,7 @@ defmodule LemonCore.ProfileStore do
 
   @doc "Return derived, validated filesystem boundaries for a profile id."
   @spec paths(String.t(), keyword()) :: {:ok, map()} | {:error, :invalid_id}
-  def paths(id, opts \\ []) do
-    with :ok <- validate_id(id) do
-      home = Paths.home_path(["profiles", id], path_opts(opts))
-      workspace = Path.join(home, "workspace")
-
-      {:ok,
-       %{
-         "home" => home,
-         "config" => Path.join(home, "config.toml"),
-         "manifest" => Path.join(home, "profile.json"),
-         "workspace" => workspace,
-         "memory" => Path.join(workspace, "memory"),
-         "skills" => Path.join([workspace, ".lemon", "skill"]),
-         "sessions" => Path.join(home, "sessions"),
-         "files" => Path.join(home, "files")
-       }}
-    end
-  end
+  def paths(id, opts \\ []), do: Paths.profile_paths(id, opts)
 
   @doc "List user-visible profiles from the canonical global profile table."
   @spec list(keyword()) :: [profile()]
@@ -1240,11 +1222,7 @@ defmodule LemonCore.ProfileStore do
 
   @doc "Checks a profile ID against the canonical profile ID format."
   @spec validate_id(term()) :: :ok | {:error, :invalid_id}
-  def validate_id(id) when is_binary(id) do
-    if Regex.match?(@id_regex, id), do: :ok, else: {:error, :invalid_id}
-  end
-
-  def validate_id(_), do: {:error, :invalid_id}
+  def validate_id(id), do: Paths.validate_profile_id(id)
 
   defp reject_reserved_id("default"), do: {:error, :reserved_profile}
   defp reject_reserved_id(_), do: :ok

@@ -3,7 +3,7 @@ defmodule LemonCore.RuntimeCacheTest do
 
   import ExUnit.CaptureLog
 
-  alias LemonCore.{Bus, ExecApprovalExpiry, RuntimeCache}
+  alias LemonCore.{Bus, RuntimeCache}
   alias LemonCore.Store.Hooks
 
   setup do
@@ -87,23 +87,6 @@ defmodule LemonCore.RuntimeCacheTest do
         {:ok, value} -> Application.put_env(:lemon_core, :bus_backend, value)
         :error -> Application.delete_env(:lemon_core, :bus_backend)
       end
-    end
-  end
-
-  test "approval runtime identity is initialized only by explicit boot publication" do
-    key = {ExecApprovalExpiry, :runtime_id}
-    original = ExecApprovalExpiry.runtime_id()
-    :persistent_term.erase(key)
-
-    try do
-      assert_raise ArgumentError, fn -> ExecApprovalExpiry.runtime_id() end
-      assert :persistent_term.get(key, :missing) == :missing
-      initialized = ExecApprovalExpiry.init_runtime_id()
-      assert is_binary(initialized)
-      assert ExecApprovalExpiry.runtime_id() == initialized
-      assert ExecApprovalExpiry.init_runtime_id() == initialized
-    after
-      :persistent_term.put(key, original)
     end
   end
 end

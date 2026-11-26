@@ -345,8 +345,8 @@ defmodule LemonControlPlane.Methods.ProviderManagementTest do
              })
 
     old_registry = Process.whereis(NodeRegistry)
-    assert :ok = Supervisor.terminate_child(LemonCore.Supervisor, NodeRegistry)
-    assert {:ok, registry} = Supervisor.restart_child(LemonCore.Supervisor, NodeRegistry)
+    assert :ok = Supervisor.terminate_child(LemonRuntime.Supervisor, NodeRegistry)
+    assert {:ok, registry} = Supervisor.restart_child(LemonRuntime.Supervisor, NodeRegistry)
     refute registry == old_registry
     assert :ok = NodeRegistry.register_session(node, node, self(), generation)
     {:ok, module} = Registry.lookup("node.providers.management.device.complete")

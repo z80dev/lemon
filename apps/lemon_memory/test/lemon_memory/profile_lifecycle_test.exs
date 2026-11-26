@@ -145,7 +145,7 @@ defmodule LemonMemory.ProfileLifecycleTest do
         meta: %{profile_id: "lb-alice"}
       })
 
-    assert {:ok, paths} = LemonCore.ProfileStore.paths("lb-alice")
+    assert {:ok, paths} = LemonCore.Paths.profile_paths("lb-alice")
     assert doc.meta["home_digest"] == digest(Path.expand(paths["workspace"]))
     refute Project.profile_document?(doc, ctx.context)
 

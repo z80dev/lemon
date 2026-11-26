@@ -108,8 +108,8 @@ defmodule CodingAgent.SessionSupervisorTest do
             )
         end
 
-      :ok = Supervisor.terminate_child(LemonCore.Supervisor, ExecApprovalExpiry)
-      {:ok, _worker} = Supervisor.restart_child(LemonCore.Supervisor, ExecApprovalExpiry)
+      :ok = Supervisor.terminate_child(LemonRuntime.Supervisor, ExecApprovalExpiry)
+      {:ok, _worker} = Supervisor.restart_child(LemonRuntime.Supervisor, ExecApprovalExpiry)
       %{session_id: session_id} = CodingAgent.Session.get_stats(pid)
       session_key = "agent:session_death:#{session_id}"
       agent_id = "session_death_#{session_id}"

@@ -45,6 +45,7 @@ defmodule LemonRuntime.MixProject do
       {:bandit, "~> 1.5"},
       {:earmark_parser, "~> 1.4"},
       {:exqlite, "~> 0.43.0"},
+      {:file_system, "~> 1.0"},
       {:floki, "~> 0.38"},
       {:gen_smtp, "~> 1.2"},
       {:httpoison, "~> 3.0", override: true},

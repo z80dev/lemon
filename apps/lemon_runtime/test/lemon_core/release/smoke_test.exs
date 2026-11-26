@@ -30,10 +30,10 @@ defmodule LemonCore.Release.SmokeTest do
     test "lemon_runtime_min exists and has required apps" do
       profile = Profile.get(:runtime_min)
       assert profile.name == :runtime_min
-      assert :lemon_gateway in profile.apps
-      assert :lemon_router in profile.apps
-      assert :lemon_channels in profile.apps
-      assert :lemon_control_plane in profile.apps
+      assert :lemon_runtime in profile.apps
+      assert :lemon_cli in profile.apps
+      assert :lemon_computer_use in profile.apps
+      assert :lemon_honcho in profile.apps
     end
 
     test "lemon_runtime_full is a superset of lemon_runtime_min" do

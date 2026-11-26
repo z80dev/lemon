@@ -57,7 +57,7 @@ defmodule Lemon.MixProject do
   # Runtime release configuration
   #
   # Each release `lemon_<profile>` ships exactly the applications of one
-  # runtime profile in apps/lemon_core/priv/runtime_profiles.exs, the single
+  # runtime profile in apps/lemon_runtime/priv/runtime_profiles.exs, the single
   # source LemonCore.Runtime.Profile also compiles: the source launcher, the
   # releases, /healthz and `lemon doctor` all start or expect the same list.
   # That file documents why each application is named.
@@ -81,7 +81,7 @@ defmodule Lemon.MixProject do
 
   defp runtime_profiles do
     {profiles, _binding} =
-      Code.eval_file("apps/lemon_core/priv/runtime_profiles.exs", __DIR__)
+      Code.eval_file("apps/lemon_runtime/priv/runtime_profiles.exs", __DIR__)
 
     profiles
   end

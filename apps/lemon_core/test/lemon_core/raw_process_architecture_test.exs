@@ -9,28 +9,28 @@ defmodule LemonCore.RawProcessArchitectureTest do
   # Existing linked/monitored ownership primitives are not operational task
   # fallbacks. Do not evade this contract by changing the spawning primitive.
   @allowlist %{
-    "apps/coding_agent/lib/coding_agent/eval/bridge.ex" =>
+    "apps/lemon_runtime/lib/coding_agent/eval/bridge.ex" =>
       {1, "Lock-lifetime guardian kills a tool when its eval lock owner dies, including :kill."},
-    "apps/coding_agent/lib/coding_agent/execution_node/worker.ex" =>
+    "apps/lemon_runtime/lib/coding_agent/execution_node/worker.ex" =>
       {1, "Cancellation reaper must finish the abort grace and force-kill after worker teardown."},
-    "apps/coding_agent/lib/coding_agent/executor/remote_session_runner.ex" =>
+    "apps/lemon_runtime/lib/coding_agent/executor/remote_session_runner.ex" =>
       {1, "Approval guardian outlives both owners to cancel a row only after waiter death."},
-    "apps/coding_agent/lib/coding_agent/tools/bash/capture.ex" =>
+    "apps/lemon_runtime/lib/coding_agent/tools/bash/capture.ex" =>
       {1, "Secret-file guardian removes capture files even when the tool skips its after block."},
-    "apps/coding_agent/lib/coding_agent/tools/bash/managed.ex" =>
+    "apps/lemon_runtime/lib/coding_agent/tools/bash/managed.ex" =>
       {1, "Foreground guardian kills its managed workload after brutal tool-owner death."},
-    "apps/coding_agent/lib/coding_agent/tools/checker_runner.ex" =>
+    "apps/lemon_runtime/lib/coding_agent/tools/checker_runner.ex" =>
       {1, "Launch guardian kills the checker process group after brutal tool-caller death."},
-    "apps/coding_agent/lib/coding_agent/tools/webfetch.ex" =>
+    "apps/lemon_runtime/lib/coding_agent/tools/webfetch.ex" =>
       {1, "Staged-PDF reaper must remove private files after forced extractor cancellation."},
     "apps/lemon_ai/lib/lemon_ai/event_stream.ex" =>
       {1, "Stream cancellation reaper enforces kill after grace even after stream-owner exit."},
-    "apps/lemon_channels/lib/lemon_channels/adapters/email/attachments.ex" =>
+    "apps/lemon_runtime/lib/lemon_channels/adapters/email/attachments.ex" =>
       {1, "Channel attachment write ownership is excluded from #585 and tracked by #580/#581."},
     "apps/lemon_core/lib/lemon_core/bus/delivery.ex" =>
       {1,
        "One bounded admission process per delivery handle monitors creator and consumer and exits on close/fence; this is the retained Bus.Delivery lifetime primitive."},
-    "apps/lemon_core/lib/lemon_core/drain.ex" =>
+    "apps/lemon_runtime/lib/lemon_core/drain.ex" =>
       {2,
        "VM drain coordinator and deadline failsafe must survive application supervisor shutdown to stop the VM."},
     "apps/lemon_platform_test/lib/lemon_platform_test/testing/async_helpers.ex" =>
@@ -38,16 +38,16 @@ defmodule LemonCore.RawProcessArchitectureTest do
     "apps/lemon_platform_test/lib/lemon_platform_test/testing/file_server_tap.ex" =>
       {1,
        "Test-only :file_server_2 proxy for async: false race tests; with_tap/2 restores the real server and kills the proxy."},
-    "apps/lemon_gateway/lib/lemon_gateway/transports/webhook/response.ex" =>
+    "apps/lemon_runtime/lib/lemon_gateway/transports/webhook/response.ex" =>
       {1, "Channel callback-delivery ownership is excluded from #585 and tracked by #580/#581."},
-    "apps/lemon_gateway/lib/lemon_gateway/voice/twilio_websocket.ex" =>
+    "apps/lemon_runtime/lib/lemon_gateway/voice/twilio_websocket.ex" =>
       {1, "Voice WebSocket operation ownership belongs to #588."},
-    "apps/lemon_gateway/lib/lemon_gateway/voice/webhook_router.ex" =>
+    "apps/lemon_runtime/lib/lemon_gateway/voice/webhook_router.ex" =>
       {1, "Voice webhook operation ownership belongs to #588."},
-    "apps/lemon_omp/lib/lemon_omp/approval.ex" =>
+    "apps/lemon_runtime/lib/lemon_omp/approval.ex" =>
       {1,
        "Approval guardian must survive forced Session/waiter death to cancel pending authority."},
-    "apps/lemon_skills/lib/lemon_mcp/client/sse.ex" =>
+    "apps/lemon_runtime/lib/lemon_mcp/client/sse.ex" =>
       {1,
        "SSE reader owns the pinned Mint socket, monitors its client and closes the stream when the client exits."}
   }

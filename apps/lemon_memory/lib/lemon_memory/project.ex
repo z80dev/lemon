@@ -48,7 +48,7 @@ defmodule LemonMemory.Project do
             agent_dir = System.get_env("LEMON_AGENT_DIR") || LemonCore.Paths.home_path("agent")
             Path.join(agent_dir, "workspace")
           else
-            case LemonCore.ProfileStore.paths(profile_id) do
+            case LemonCore.Paths.profile_paths(profile_id) do
               {:ok, %{"workspace" => workspace}} -> workspace
               _ -> nil
             end

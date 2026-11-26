@@ -11,6 +11,8 @@ defmodule LemonCli.ClientBootTest do
   @moduletag :subprocess
 
   setup %{tmp_dir: tmp_dir} do
+    started_runtime? = not List.keymember?(Application.started_applications(), :lemon_runtime, 0)
+    {:ok, _} = Application.ensure_all_started(:lemon_runtime)
     original = Application.fetch_env!(:lemon_core, Store)
     database = Path.join(tmp_dir, "store.sqlite3")
 
@@ -31,7 +33,13 @@ defmodule LemonCli.ClientBootTest do
     on_exit(fn ->
       for child <- [ExecApprovalExpiry, LemonCore.RuntimeOwner, Store], do: stop_child(child)
       Application.put_env(:lemon_core, Store, original)
-      for child <- [Store, LemonCore.RuntimeOwner, ExecApprovalExpiry], do: restart_child(child)
+
+      if started_runtime? do
+        restart_child(Store)
+        :ok = Application.stop(:lemon_runtime)
+      else
+        for child <- [Store, LemonCore.RuntimeOwner, ExecApprovalExpiry], do: restart_child(child)
+      end
     end)
 
     %{database: database, home: Path.join(tmp_dir, "home")}
@@ -54,7 +62,7 @@ defmodule LemonCli.ClientBootTest do
     assert {_code, _out} = run_cli(peer, ["doctor"])
 
     # Client mode: no ownership, recovery, sweeps, reloader, run history or trap.
-    assert :peer.call(peer, LemonCore.Application, :boot_mode, []) == :read_only_client
+    assert :peer.call(peer, LemonRuntime.Application, :boot_mode, []) == :read_only_client
 
     ids =
       Enum.map(
@@ -100,7 +108,7 @@ defmodule LemonCli.ClientBootTest do
 
     assert {1, ""} = run_cli(peer, ["secrets", "set", "PEER_SECRET", "peer-value"])
 
-    assert :peer.call(peer, LemonCore.Application, :boot_mode, []) == :client
+    assert :peer.call(peer, LemonRuntime.Application, :boot_mode, []) == :client
     assert %{write_refusal: :runtime_owned} = :peer.call(peer, :sys, :get_state, [Store])
 
     assert {:error, :runtime_owned} =
@@ -123,7 +131,7 @@ defmodule LemonCli.ClientBootTest do
     # The daemon's ownership process (started before its store writers) waits
     # its lock deadline, then refuses rather than become a second writer.
     assert {:error, :store_held_by_client} =
-             Supervisor.restart_child(LemonCore.Supervisor, LemonCore.RuntimeOwner)
+             Supervisor.restart_child(LemonRuntime.Supervisor, LemonCore.RuntimeOwner)
 
     refute LemonCore.RuntimeOwner.owner?()
     assert :ok = :peer.call(peer, Store, :put, [:client_boot_probe, :still, :value])
@@ -234,8 +242,11 @@ defmodule LemonCli.ClientBootTest do
     result
   end
 
-  defp stop_child(child), do: :ok = Supervisor.terminate_child(LemonCore.Supervisor, child)
+  defp supervisor_for(Store), do: LemonCore.Supervisor
+  defp supervisor_for(_child), do: LemonRuntime.Supervisor
+
+  defp stop_child(child), do: :ok = Supervisor.terminate_child(supervisor_for(child), child)
 
   defp restart_child(child),
-    do: {:ok, _pid} = Supervisor.restart_child(LemonCore.Supervisor, child)
+    do: {:ok, _pid} = Supervisor.restart_child(supervisor_for(child), child)
 end

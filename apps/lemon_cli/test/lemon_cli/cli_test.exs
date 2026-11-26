@@ -101,7 +101,7 @@ defmodule LemonCli.CLITest do
     {:error, :store_unavailable} = LemonCore.Secrets.status()
     false = LemonCli.CLI.setup_required?()
     true = is_pid(Process.whereis(LemonCore.Store))
-    :client = LemonCore.Application.boot_mode()
+    :client = LemonRuntime.Application.boot_mode()
     %{configured: true, source: :env} = LemonCore.Secrets.status()
     false = LemonCore.RuntimeOwner.owner?()
     nil = Process.whereis(LemonCore.ConfigReloader)

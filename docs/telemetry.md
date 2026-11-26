@@ -618,8 +618,8 @@ callers must pass `StreamOptions.session_id`; the library does not invent one.
 
 | Event | Measurements | Metadata | Emitter |
 |---|---|---|---|
-| `[:lemon, :approvals, :requested]` | `count: 1` | `approval_id`, `tool`, `run_id`, `session_id`, `session_key`, `agent_id` | [`LemonCore.Telemetry.approval_requested/3`](../apps/lemon_core/lib/lemon_core/telemetry.ex), called from [`LemonCore.ExecApprovals`](../apps/lemon_core/lib/lemon_core/exec_approvals.ex) when a request is created |
-| `[:lemon, :approvals, :resolved]` | `count: 1` | `approval_id`, `decision`, `tool`, `run_id` | [`LemonCore.Telemetry.approval_resolved/3`](../apps/lemon_core/lib/lemon_core/telemetry.ex), called from [`LemonCore.ExecApprovals`](../apps/lemon_core/lib/lemon_core/exec_approvals.ex) for a user decision, `decision: :cancelled`, `decision: :timeout`, and `decision: :expired` (run or session ended) |
+| `[:lemon, :approvals, :requested]` | `count: 1` | `approval_id`, `tool`, `run_id`, `session_id`, `session_key`, `agent_id` | [`LemonCore.Telemetry.approval_requested/3`](../apps/lemon_core/lib/lemon_core/telemetry.ex), called from [`LemonCore.ExecApprovals`](../apps/lemon_runtime/lib/lemon_core/exec_approvals.ex) when a request is created |
+| `[:lemon, :approvals, :resolved]` | `count: 1` | `approval_id`, `decision`, `tool`, `run_id` | [`LemonCore.Telemetry.approval_resolved/3`](../apps/lemon_core/lib/lemon_core/telemetry.ex), called from [`LemonCore.ExecApprovals`](../apps/lemon_runtime/lib/lemon_core/exec_approvals.ex) for a user decision, `decision: :cancelled`, `decision: :timeout`, and `decision: :expired` (run or session ended) |
 
 ### Control plane fan-out — `[:lemon, :control_plane, ...]`
 
@@ -631,12 +631,12 @@ callers must pass `StreamOptions.session_id`; the library does not invent one.
 
 | Event | Measurements | Metadata | Emitter |
 |---|---|---|---|
-| `[:lemon, :config, :reload, :start]` | `system_time` | reload context | [`do_reload/2`](../apps/lemon_core/lib/lemon_core/config_reloader.ex) in `LemonCore.ConfigReloader` |
-| `[:lemon, :config, :reload, :stop]` | `duration`, `duration_ms` | context plus `changed_count`, `actions_count` | [`do_reload/2`](../apps/lemon_core/lib/lemon_core/config_reloader.ex), including the no-change path (`changed_count: 0`) |
-| `[:lemon, :config, :reload, :exception]` | `duration`, `duration_ms` | context plus `kind`, `reason`, `stacktrace` | [`do_reload/2`](../apps/lemon_core/lib/lemon_core/config_reloader.ex) |
-| `[:lemon, :reload, :start]` | `system_time` | reload context | [`telemetry_span/3`](../apps/lemon_core/lib/lemon_core/reload.ex) in `LemonCore.Reload` |
-| `[:lemon, :reload, :stop]` | `duration_ms` | context plus `status` | [`telemetry_span/3`](../apps/lemon_core/lib/lemon_core/reload.ex) |
-| `[:lemon, :reload, :exception]` | `duration_ms` | context plus `error`, `stacktrace` | [`telemetry_span/3`](../apps/lemon_core/lib/lemon_core/reload.ex), for both raised exceptions and caught throws/exits |
+| `[:lemon, :config, :reload, :start]` | `system_time` | reload context | [`do_reload/2`](../apps/lemon_runtime/lib/lemon_core/config_reloader.ex) in `LemonCore.ConfigReloader` |
+| `[:lemon, :config, :reload, :stop]` | `duration`, `duration_ms` | context plus `changed_count`, `actions_count` | [`do_reload/2`](../apps/lemon_runtime/lib/lemon_core/config_reloader.ex), including the no-change path (`changed_count: 0`) |
+| `[:lemon, :config, :reload, :exception]` | `duration`, `duration_ms` | context plus `kind`, `reason`, `stacktrace` | [`do_reload/2`](../apps/lemon_runtime/lib/lemon_core/config_reloader.ex) |
+| `[:lemon, :reload, :start]` | `system_time` | reload context | [`telemetry_span/3`](../apps/lemon_runtime/lib/lemon_core/reload.ex) in `LemonCore.Reload` |
+| `[:lemon, :reload, :stop]` | `duration_ms` | context plus `status` | [`telemetry_span/3`](../apps/lemon_runtime/lib/lemon_core/reload.ex) |
+| `[:lemon, :reload, :exception]` | `duration_ms` | context plus `error`, `stacktrace` | [`telemetry_span/3`](../apps/lemon_runtime/lib/lemon_core/reload.ex), for both raised exceptions and caught throws/exits |
 
 ### Extension tools — `[:coding_agent, ...]`
 
@@ -906,7 +906,7 @@ LemonCore.Introspection.list(since_ms: now_ms - 60 * 60 * 1000, limit: 200)
 ```
 
 Results are newest-first. The same filters are available from the shell through
-[`mix lemon.introspection`](../apps/lemon_core/lib/mix/tasks/lemon.introspection.ex), which
+[`mix lemon.introspection`](../apps/lemon_runtime/lib/mix/tasks/lemon.introspection.ex), which
 prints a table of timestamp, event type, run ID, session key, agent ID, engine, and
 provenance:
 

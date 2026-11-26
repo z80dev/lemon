@@ -52,6 +52,14 @@ defmodule LemonAgent.Application do
       )
     end
 
+    unless Application.get_env(:lemon_core, :provider_names_module) do
+      Application.put_env(
+        :lemon_core,
+        :provider_names_module,
+        LemonAgent.ModelRuntime.CustomProviders
+      )
+    end
+
     children = [
       # Signal levels live in atomics; Registry owns only live subscriptions.
       {Registry, keys: :duplicate, name: LemonAgent.AbortSignal.Registry},

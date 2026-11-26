@@ -150,7 +150,7 @@ defmodule LemonCore.ExecApprovalExpiryTest do
     stop_child(ExecApprovalExpiry)
     stop_child(Store)
 
-    assert {:ok, worker} = Supervisor.restart_child(LemonCore.Supervisor, ExecApprovalExpiry)
+    assert {:ok, worker} = Supervisor.restart_child(LemonRuntime.Supervisor, ExecApprovalExpiry)
     # Up, but refusing resolution until recovery has run.
     assert {:error, :store_unavailable} = ExecApprovalExpiry.ensure_ready()
     assert {:error, :store_unavailable} = ExecApprovals.resolve(id, :approve_once)
@@ -297,14 +297,34 @@ defmodule LemonCore.ExecApprovalExpiryTest do
     end
   end
 
-  defp stop_child(child), do: :ok = Supervisor.terminate_child(LemonCore.Supervisor, child)
+  test "approval runtime identity is initialized only by explicit boot publication" do
+    key = {ExecApprovalExpiry, :runtime_id}
+    original = ExecApprovalExpiry.runtime_id()
+    :persistent_term.erase(key)
+
+    try do
+      assert_raise ArgumentError, fn -> ExecApprovalExpiry.runtime_id() end
+      assert :persistent_term.get(key, :missing) == :missing
+      initialized = ExecApprovalExpiry.init_runtime_id()
+      assert is_binary(initialized)
+      assert ExecApprovalExpiry.runtime_id() == initialized
+      assert ExecApprovalExpiry.init_runtime_id() == initialized
+    after
+      :persistent_term.put(key, original)
+    end
+  end
+
+  defp supervisor_for(Store), do: LemonCore.Supervisor
+  defp supervisor_for(_child), do: LemonRuntime.Supervisor
+
+  defp stop_child(child), do: :ok = Supervisor.terminate_child(supervisor_for(child), child)
 
   defp restart_child(ExecApprovalExpiry = child) do
-    {:ok, _pid} = Supervisor.restart_child(LemonCore.Supervisor, child)
+    {:ok, _pid} = Supervisor.restart_child(supervisor_for(child), child)
     # Recovery runs in handle_continue, before the worker serves this call.
     :ok = ExecApprovalExpiry.ensure_ready()
   end
 
   defp restart_child(child),
-    do: {:ok, _pid} = Supervisor.restart_child(LemonCore.Supervisor, child)
+    do: {:ok, _pid} = Supervisor.restart_child(supervisor_for(child), child)
 end

@@ -109,6 +109,12 @@ exclude_tags =
       [:browser_driver | exclude_tags]
   end
 
+exclude_tags =
+  [:memory_perf, :smoke, :external] ++
+    if("--cover" in System.argv(), do: [:reload], else: []) ++
+    if(match?({:unix, :linux}, :os.type()), do: [], else: [:linux_only]) ++
+    exclude_tags
+
 ExUnit.configure(exclude: Enum.uniq(exclude_tags))
 ExUnit.start(capture_log: true)
 
@@ -130,6 +136,7 @@ _ = CodingAgent.Tools.OperatorState.protected_roots()
 
 # Shared test support from sibling apps.
 Code.require_file("../../lemon_platform_test/test_support.exs", __DIR__)
+Code.require_file("../../lemon_core/test/support/session_cleanup.ex", __DIR__)
 Code.require_file(Path.join([__DIR__, "..", "..", "lemon_agent", "test", "support", "mocks.ex"]))
 
 Code.require_file(

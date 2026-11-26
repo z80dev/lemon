@@ -37,6 +37,14 @@ defmodule LemonCore.SessionActivityTest do
     def list(state, table), do: EtsBackend.list(state, table)
   end
 
+  setup do
+    if is_nil(Process.whereis(SessionActivity)) do
+      start_supervised!(SessionActivity)
+    end
+
+    :ok
+  end
+
   test "a live-to-unresolved transition is never missed between a snapshot's reads" do
     key = "agent:default:activity-#{System.unique_integer([:positive])}"
     id = "invoke-#{System.unique_integer([:positive])}"
