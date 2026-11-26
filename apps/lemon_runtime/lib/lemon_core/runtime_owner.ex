@@ -59,12 +59,12 @@ defmodule LemonCore.RuntimeOwner do
     Process.flag(:trap_exit, true)
     client? = Keyword.get(opts, :client, false)
 
-    case Keyword.get_lazy(opts, :database, &store_database/0) do
-      nil when client? -> claim(opts, %{owner?: false, holder: nil})
-      nil -> {:ok, %{owner?: true, holder: nil}}
+    case resolve_databases(opts) do
+      [] when client? -> claim(opts, %{owner?: false, holder: nil})
+      [] -> {:ok, %{owner?: true, holder: nil}}
       {:error, _} -> {:ok, %{owner?: false, holder: nil}}
-      database when client? -> client_init(database, opts)
-      database -> runtime_init(database)
+      databases when client? -> client_init(databases, opts)
+      databases -> runtime_init(databases)
     end
   end
 
@@ -97,13 +97,13 @@ defmodule LemonCore.RuntimeOwner do
 
   def terminate(_reason, _state), do: :ok
 
-  defp runtime_init(database) do
-    case hold([lock_path(database)], @contention_timeout_ms) do
+  defp runtime_init(databases) when is_list(databases) do
+    case hold(Enum.map(databases, &lock_path/1), @contention_timeout_ms) do
       {:ok, holder} ->
         {:ok, %{owner?: true, holder: holder}}
 
       {:error, :lock_timeout} ->
-        if held?(client_lock_path(database)),
+        if Enum.any?(databases, &held?(client_lock_path(&1))),
           do: {:stop, :store_held_by_client},
           else: {:ok, %{owner?: false, holder: nil}}
 
@@ -113,30 +113,99 @@ defmodule LemonCore.RuntimeOwner do
     end
   end
 
-  # Client lock first, so a runtime that times out on the runtime lock always
+  # Client locks first, so a runtime that times out on a runtime lock always
   # sees which kind of VM holds it.
-  defp client_init(database, opts) do
-    case hold([client_lock_path(database), lock_path(database)], 0) do
+  defp client_init(databases, opts) when is_list(databases) do
+    paths = Enum.map(databases, &client_lock_path/1) ++ Enum.map(databases, &lock_path/1)
+
+    case hold(paths, 0) do
       {:ok, holder} -> claim(opts, %{owner?: false, holder: holder, client?: true})
       {:error, _held} -> {:ok, %{owner?: false, holder: nil}}
     end
   end
 
   defp claim(opts, state) do
-    :ok = LemonCore.Store.claim_writes(Keyword.get(opts, :store, LemonCore.Store))
+    store = Keyword.get(opts, :store, LemonCore.Store)
+    db = Keyword.get(opts, :db, LemonRuntime.DB)
+
+    if alive_server?(store) do
+      :ok = LemonCore.Store.claim_writes(store)
+    end
+
+    if alive_server?(db) do
+      :ok = LemonRuntime.DB.claim_writes(db)
+    end
+
     {:ok, state}
   end
 
   defp held?(path), do: Lock.with_lock_path(path, [], fn -> :free end) != :free
 
-  defp store_database do
-    case LemonCore.Store.location() do
-      {_backend, path} when is_binary(path) -> path
-      {_backend, nil} -> nil
+  defp resolve_databases(opts) do
+    case Keyword.fetch(opts, :database) do
+      {:ok, nil} ->
+        []
+
+      {:ok, path} when is_binary(path) ->
+        [path]
+
+      {:ok, paths} when is_list(paths) ->
+        paths |> Enum.filter(&is_binary/1) |> Enum.uniq() |> Enum.sort()
+
+      {:ok, {:error, _} = error} ->
+        error
+
+      :error ->
+        discover_databases(opts)
+    end
+  end
+
+  defp discover_databases(opts) do
+    store = Keyword.get(opts, :store, LemonCore.Store)
+    db = Keyword.get(opts, :db, LemonRuntime.DB)
+
+    store_result = fetch_store_database(store)
+    db_result = fetch_runtime_db(db)
+
+    case {store_result, db_result} do
+      {{:error, _}, {:error, _}} ->
+        {:error, :store_unavailable}
+
+      _ ->
+        [extract_path(db_result), extract_path(store_result)]
+        |> Enum.filter(&is_binary/1)
+        |> Enum.uniq()
+        |> Enum.sort()
+    end
+  end
+
+  defp fetch_store_database(store) do
+    case LemonCore.Store.location(store) do
+      {_backend, path} when is_binary(path) -> {:ok, path}
+      {_backend, nil} -> {:ok, nil}
     end
   catch
     :exit, _ -> {:error, :store_unavailable}
   end
+
+  defp fetch_runtime_db(db) do
+    case LemonRuntime.DB.location(db) do
+      path when is_binary(path) -> {:ok, path}
+      nil -> {:ok, nil}
+    end
+  catch
+    :exit, _ -> {:error, :db_unavailable}
+  end
+
+  defp extract_path({:ok, path}) when is_binary(path), do: path
+  defp extract_path(_), do: nil
+
+  defp alive_server?(pid) when is_pid(pid), do: Process.alive?(pid)
+
+  defp alive_server?(name) when is_atom(name) and not is_nil(name),
+    do: not is_nil(Process.whereis(name))
+
+  defp alive_server?(_), do: false
 
   # The locks are held by a linked task for as long as this process lives; a
   # killed holder leaves records the next local acquisition can reclaim.

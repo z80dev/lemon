@@ -159,7 +159,8 @@ defmodule LemonRuntime.Application do
   defp grouped_children(mode, groups) do
     runtime? = mode == :runtime
 
-    if(runtime?, do: [runtime_control: LemonCore.Drain], else: []) ++
+    [core: db_child(mode)] ++
+      if(runtime?, do: [runtime_control: LemonCore.Drain], else: []) ++
       [runtime_control: LemonCore.ACPClientBridge] ++
       owner_children(mode) ++
       runtime_control_children(groups) ++
@@ -178,6 +179,10 @@ defmodule LemonRuntime.Application do
         else: []
       )
   end
+
+  defp db_child(:runtime), do: LemonRuntime.DB
+  defp db_child(:client), do: {LemonRuntime.DB, sweep: false, defer_to_runtime: true}
+  defp db_child(:read_only_client), do: {LemonRuntime.DB, sweep: false, read_only: true}
 
   defp runtime_control_children(groups) do
     if :runtime_control in groups do

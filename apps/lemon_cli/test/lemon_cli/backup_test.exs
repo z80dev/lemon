@@ -799,6 +799,47 @@ defmodule LemonCli.BackupTest do
       assert File.read!(Path.join(differing, "store/state.sqlite3-wal")) == wal_bytes
       assert db_row_count(Path.join(differing, "store/state.sqlite3")) == rows
     end
+
+    test "snapshots live LemonRuntime.DB lemon.sqlite3 online and excludes runtime/client locks",
+         %{tmp_dir: tmp_dir} do
+      fixture = fixture(tmp_dir)
+      File.rm!(Path.join(fixture.source, "store/state.sqlite3"))
+      lemon_db = Path.join(fixture.source, "store/lemon.sqlite3")
+      db_name = :"backup_lemon_db_#{System.unique_integer([:positive])}"
+
+      start_supervised!({LemonRuntime.DB, name: db_name, path: lemon_db, sweep: false},
+        id: :backup_lemon_db
+      )
+
+      File.write!(lemon_db <> ".runtime.lock", "runtime-lock")
+      File.write!(lemon_db <> ".client.lock", "client-lock")
+
+      assert :ok =
+               LemonRuntime.DB.exec(
+                 db_name,
+                 "INSERT INTO web_session_cwds (session_key, cwd, updated_at_ms) VALUES (?1, ?2, ?3)",
+                 ["sess:backup", "/workspace/project", 1234]
+               )
+
+      summary = create!(fixture)
+      assert summary.verified
+      assert {:ok, _} = Backup.verify(fixture.bundle)
+
+      data_store = Path.join(fixture.bundle, "data/store")
+      assert File.ls!(data_store) == ["lemon.sqlite3"]
+
+      target = Path.join(tmp_dir, "restore-lemon/.lemon")
+      assert {:ok, _restored} = restore(fixture.bundle, target: target)
+
+      restored_db = Path.join(target, "store/lemon.sqlite3")
+      {:ok, check} = Sqlite3.open(restored_db)
+      assert [["ok"]] = query!(check, "PRAGMA integrity_check")
+
+      assert [["sess:backup", "/workspace/project"]] =
+               query!(check, "SELECT session_key, cwd FROM web_session_cwds")
+
+      Sqlite3.close(check)
+    end
   end
 
   defp write_pid!(path) do
