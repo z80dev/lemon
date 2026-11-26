@@ -26,7 +26,7 @@ defmodule LemonScripts.LiveProviderFallbackSmoke do
   # covered by a scripted-stream test instead of a live scenario here.
   @negative_client_error %{
     covered_by:
-      "apps/coding_agent/test/coding_agent/session/provider_fallback_acceptance_test.exs",
+      "apps/lemon_runtime/test/coding_agent/coding_agent/session/provider_fallback_acceptance_test.exs",
     mode: "deterministic_test",
     note:
       "client-shaped (HTTP 400) errors relay terminally: single attempt, no provider/credential failover, no credential cooldown recorded"

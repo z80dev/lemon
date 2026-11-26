@@ -16,21 +16,23 @@ on:
     paths:
       - "mix.exs"
       - "mix.lock"
-      - "apps/lemon_core/lib/lemon_core/runtime/**"
-      - "apps/lemon_core/lib/mix/tasks/lemon.doctor.ex"
-      - "apps/lemon_core/priv/runtime_profiles.exs"
-      - "apps/lemon_skills/lib/lemon_mcp.ex"
-      - "apps/lemon_skills/lib/lemon_mcp/**"
-      - "apps/lemon_skills/lib/lemon_skills/mcp_source.ex"
+      - "apps/lemon_runtime/lib/lemon_core/runtime/**"
+      - "apps/lemon_runtime/lib/mix/tasks/lemon.doctor.ex"
+      - "apps/lemon_runtime/priv/runtime_profiles.exs"
+      - "apps/lemon_runtime/lib/lemon_mcp.ex"
+      - "apps/lemon_runtime/lib/lemon_mcp/**"
+      - "apps/lemon_runtime/lib/lemon_skills/mcp_source.ex"
       - "config/prod.exs"
       - "config/runtime.exs"
       - ".dockerignore"
       - ".github/workflows/release-smoke.yml"
       - ".github/workflows/release.yml"
+      - "rel/distribution.exs"
+      - "rel/python_bundle.exs"
       - "rel/overlays/bin/lemon"
       - "clients/tui/**"
       - "clients/lemon-browser-node/**"
-      - "apps/lemon_browser/priv/**"
+      - "apps/lemon_runtime/priv/**"
       - "scripts/verify_release_artifacts"
       - "scripts/verify_release_runtime_boot"
       - "install.sh"
@@ -206,7 +208,7 @@ jobs:
       - name: Run release smoke tests
         run: |
           MIX_ENV=test mix test --no-start \
-            apps/lemon_core/test/lemon_core/release/ \
+            apps/lemon_runtime/test/lemon_core/release/ \
             --include smoke \
             --formatter ExUnit.CLIFormatter
         env:

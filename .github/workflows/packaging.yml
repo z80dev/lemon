@@ -15,7 +15,7 @@ name: Packaging
 #                to that floor and required.
 #   - generator: scripts/verify_generator — both `mix lemon.new` shapes
 #                (including --channel, which needs the unpublished
-#                lemon_channels) against this checkout.
+#                lemon_runtime) against this checkout.
 #
 # Runs on pull requests that touch the packages, the generator or these
 # scripts, and nightly to catch drift from new upstream Hex releases.
@@ -32,7 +32,7 @@ on:
       - "apps/lemon_agent/**"
       - "apps/lemon_memory/**"
       - "apps/lemon_platform_test/**"
-      - "apps/lemon_channels/**"
+      - "apps/lemon_runtime/**"
       - "installer/**"
       - "scripts/verify_packages"
       - "scripts/verify_generator"

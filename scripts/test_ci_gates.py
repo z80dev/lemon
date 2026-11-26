@@ -109,7 +109,7 @@ class DialyzerGateTest(unittest.TestCase):
             with self.subTest(source=source):
                 result = self.gate(report)
                 self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-                self.assertIn(f"lemon_skills/lib/lemon_mcp: {source}:1:1", result.stderr)
+                self.assertIn(f"lemon_runtime/lib/lemon_mcp: {source}:1:1", result.stderr)
 
     def test_a_clean_report_passes_and_an_unusable_one_is_refused(self):
         clean = self.gate("Total errors: 0, Skipped: 0, Unnecessary Skips: 0\ndone\n")

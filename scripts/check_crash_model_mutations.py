@@ -17,11 +17,11 @@ import sys
 
 
 ROOT = Path(__file__).resolve().parent.parent
-CODING_TEST = "apps/coding_agent/test/coding_agent/session/crash_model_test.exs"
-ROUTER_TEST = "apps/lemon_router/test/lemon_router/crash_model_test.exs"
-OUTBOX_TEST = "apps/lemon_channels/test/lemon_channels/outbox_crash_model_test.exs"
-SESSION_MANAGER = "apps/coding_agent/lib/coding_agent/session_manager.ex"
-PERSISTENCE = "apps/coding_agent/lib/coding_agent/session/persistence.ex"
+CODING_TEST = "apps/lemon_runtime/test/coding_agent/coding_agent/session/crash_model_test.exs"
+ROUTER_TEST = "apps/lemon_runtime/test/lemon_router/lemon_router/crash_model_test.exs"
+OUTBOX_TEST = "apps/lemon_runtime/test/lemon_channels/lemon_channels/outbox_crash_model_test.exs"
+SESSION_MANAGER = "apps/lemon_runtime/lib/coding_agent/session_manager.ex"
+PERSISTENCE = "apps/lemon_runtime/lib/coding_agent/session/persistence.ex"
 MUTATIONS = [
     (
         "JournalPrefix",
@@ -46,21 +46,21 @@ MUTATIONS = [
     ),
     (
         "FinishOnce",
-        "apps/lemon_router/lib/lemon_router/session_transitions.ex",
+        "apps/lemon_runtime/lib/lemon_router/session_transitions.ex",
         "|> Map.put(:active, nil)",
         "|> Map.put(:active, state.active)",
         ROUTER_TEST,
     ),
     (
         "ReplayOnce",
-        "apps/lemon_router/lib/lemon_router/restart_carryover.ex",
+        "apps/lemon_runtime/lib/lemon_router/restart_carryover.ex",
         "    submit.(request)\n  catch",
         "    submit.(Map.put(request, :run_id, LemonCore.Id.run_id()))\n  catch",
         ROUTER_TEST,
     ),
     (
         "OutboxKeys",
-        "apps/lemon_channels/lib/lemon_channels/outbox/queue_store.ex",
+        "apps/lemon_runtime/lib/lemon_channels/outbox/queue_store.ex",
         'entry.payload.idempotency_key || "outbox:#{entry.durable_id}"',
         'entry.payload.idempotency_key || "mutated:#{entry.durable_id}"',
         OUTBOX_TEST,

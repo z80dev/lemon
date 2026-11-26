@@ -22,8 +22,8 @@ on:
       - "clients/*/package.json"
       - "clients/*/package-lock.json"
       - "clients/tui/bun.lock"
-      - "apps/lemon_channels/priv/package.json"
-      - "apps/lemon_channels/priv/package-lock.json"
+      - "apps/lemon_runtime/priv/package.json"
+      - "apps/lemon_runtime/priv/package-lock.json"
       - "apps/lemon_web/assets/package.json"
       - "apps/lemon_web/assets/package-lock.json"
       - "docs/package.json"
@@ -46,8 +46,8 @@ on:
       - "clients/*/package.json"
       - "clients/*/package-lock.json"
       - "clients/tui/bun.lock"
-      - "apps/lemon_channels/priv/package.json"
-      - "apps/lemon_channels/priv/package-lock.json"
+      - "apps/lemon_runtime/priv/package.json"
+      - "apps/lemon_runtime/priv/package-lock.json"
       - "apps/lemon_web/assets/package.json"
       - "apps/lemon_web/assets/package-lock.json"
       - "docs/package.json"
@@ -85,7 +85,7 @@ jobs:
         --lockfile=mix.lock
         --lockfile=clients/tui/bun.lock
         --lockfile=clients/lemon-browser-node/package-lock.json
-        --lockfile=apps/lemon_channels/priv/package-lock.json
+        --lockfile=apps/lemon_runtime/priv/package-lock.json
         --lockfile=apps/lemon_web/assets/package-lock.json
         --lockfile=docs/package-lock.json
         --lockfile=products/lemon_bot/backend/bun.lock

@@ -354,7 +354,7 @@ run_quality() {
   python3 scripts/test_verify_release_artifacts.py
   mix lemon.skill.lint
   mix lemon.quality
-  mix test apps/lemon_core/test/lemon_core/quality apps/lemon_evals/test/lemon_evals/harness_test.exs
+  mix test apps/lemon_runtime/test/lemon_core/quality apps/lemon_evals/test/lemon_evals/harness_test.exs
 }
 
 run_npm_ci_if_needed() {

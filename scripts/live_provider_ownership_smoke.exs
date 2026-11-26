@@ -1,7 +1,7 @@
 # Manual smoke: public Agent/Session model switches -> LemonAi -> loopback HTTP.
 # Fixture credentials and loopback endpoints only: no provider login, approval or
 # network call. The ExUnit equivalent is
-# apps/coding_agent/test/coding_agent/session/live_provider_ownership_test.exs.
+# apps/lemon_runtime/test/coding_agent/coding_agent/session/live_provider_ownership_test.exs.
 # MIX_ENV=test mix run --no-compile --no-start scripts/live_provider_ownership_smoke.exs
 Code.require_file(
   "../apps/lemon_runtime/test/support/coding_agent/probes/live_provider_ownership_probe.exs",
