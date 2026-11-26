@@ -150,10 +150,10 @@ defmodule LemonCore.Runtime.EnvTest do
     end
 
     test "applies the port of any endpoint declared in :runtime_endpoints" do
-      original = Application.get_env(:lemon_core, :runtime_endpoints, [])
+      original = Application.get_env(:lemon_runtime, :runtime_endpoints, [])
 
       try do
-        Application.put_env(:lemon_core, :runtime_endpoints, [
+        Application.put_env(:lemon_runtime, :runtime_endpoints, [
           {:web_port, :some_product_app, SomeProduct.Endpoint}
         ])
 
@@ -166,22 +166,22 @@ defmodule LemonCore.Runtime.EnvTest do
         assert result[:http][:ip] == {127, 0, 0, 1}
       after
         Application.delete_env(:some_product_app, SomeProduct.Endpoint)
-        Application.put_env(:lemon_core, :runtime_endpoints, original)
+        Application.put_env(:lemon_runtime, :runtime_endpoints, original)
       end
     end
 
     test "ignores an endpoint declared against an unknown port field" do
-      original = Application.get_env(:lemon_core, :runtime_endpoints, [])
+      original = Application.get_env(:lemon_runtime, :runtime_endpoints, [])
 
       try do
-        Application.put_env(:lemon_core, :runtime_endpoints, [
+        Application.put_env(:lemon_runtime, :runtime_endpoints, [
           {:no_such_port, :some_product_app, SomeProduct.Endpoint}
         ])
 
         assert :ok = Env.apply_ports(%Env{control_port: 4040, web_port: 4080})
         assert Application.get_env(:some_product_app, SomeProduct.Endpoint) == nil
       after
-        Application.put_env(:lemon_core, :runtime_endpoints, original)
+        Application.put_env(:lemon_runtime, :runtime_endpoints, original)
       end
     end
   end

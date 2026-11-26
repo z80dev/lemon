@@ -4,12 +4,11 @@ defmodule LemonCore.Doctor do
 
   ## Registering checks
 
-  The built-in checks cover what lemon_core itself owns (config, secrets,
-  runtime, providers, usage, and node tools). Apps that own their own domain
-  — memory, skills, channels, automation — register additional check modules,
-  which run after the built-ins:
+  The built-in checks cover the core runtime, agent, memory, skills, channels,
+  browser, automation and control-plane subsystems. External apps such as
+  `lemon_cli` register additional check modules, which run after the built-ins:
 
-      config :lemon_core, :doctor_checks, [MyApp.Doctor.Checks.Widgets]
+      config :lemon_runtime, :doctor_checks, [MyApp.Doctor.Checks.Widgets]
 
   A check module may export `run/1` returning a list of
   `LemonCore.Doctor.Check` structs, `live_checks/1`, or both. Modules that cannot
@@ -43,18 +42,27 @@ defmodule LemonCore.Doctor do
     Secrets,
     Runtime,
     Providers,
-    NodeTools
+    NodeTools,
+    LemonAgent.Doctor.Checks.Usage,
+    LemonBrowser.Doctor.Checks.Browser,
+    LemonControlPlane.Doctor.Checks.Listeners,
+    LemonMemory.Doctor.Checks.Memory,
+    LemonSkills.Doctor.Checks.Skills,
+    LemonSkills.Doctor.Checks.McpProjectTrust,
+    LemonAutomation.Doctor.Checks.Synthesis,
+    LemonAutomation.Doctor.Checks.Cron,
+    LemonChannels.Doctor.Checks.Channels
   ]
 
   @spec builtin_checks() :: [module()]
   def builtin_checks, do: @builtin_checks
 
   @doc """
-  Check modules registered by other apps under `:lemon_core, :doctor_checks`.
+  Check modules registered by other apps under `:lemon_runtime, :doctor_checks`.
   """
   @spec registered_checks() :: [module()]
   def registered_checks do
-    :lemon_core
+    :lemon_runtime
     |> Application.get_env(:doctor_checks, [])
     |> List.wrap()
     |> Enum.filter(

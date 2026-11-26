@@ -94,21 +94,6 @@ defmodule LemonCore.Doctor.SupportBundleRedactionTest do
     File.mkdir_p!(Path.join(tmp_dir, ".lemon"))
     on_exit(fn -> File.rm_rf!(tmp_dir) end)
 
-    previous_runtime = Application.get_env(:lemon_core, :doctor_runtime, [])
-
-    Application.put_env(
-      :lemon_core,
-      :doctor_runtime,
-      Keyword.merge(previous_runtime,
-        browser_artifacts: PathyBrowserArtifacts,
-        media_jobs: PathyMediaJobs,
-        channel_diagnostics: LeakyChannelDiagnostics
-      )
-    )
-
-    previous_workspace = Application.get_env(:lemon_core, :workspace_diagnostics)
-    Application.put_env(:lemon_core, :workspace_diagnostics, kanban: LeakyKanban)
-
     previous_paths = Application.get_env(:lemon_core, :paths)
     global_config = Path.join(tmp_dir, "global.toml")
     Application.put_env(:lemon_core, :paths, global_config: global_config)
@@ -168,12 +153,6 @@ defmodule LemonCore.Doctor.SupportBundleRedactionTest do
     System.put_env("PHX_HOST", "private.internal.example")
 
     on_exit(fn ->
-      Application.put_env(:lemon_core, :doctor_runtime, previous_runtime)
-
-      if previous_workspace,
-        do: Application.put_env(:lemon_core, :workspace_diagnostics, previous_workspace),
-        else: Application.delete_env(:lemon_core, :workspace_diagnostics)
-
       if previous_paths,
         do: Application.put_env(:lemon_core, :paths, previous_paths),
         else: Application.delete_env(:lemon_core, :paths)
@@ -205,7 +184,13 @@ defmodule LemonCore.Doctor.SupportBundleRedactionTest do
              SupportBundle.write(report,
                bundle_path: bundle_path,
                project_dir: tmp_dir,
-               checkpoint_dir: Path.join(@alice_store, "checkpoints")
+               checkpoint_dir: Path.join(@alice_store, "checkpoints"),
+               modules: %{
+                 browser_artifacts: PathyBrowserArtifacts,
+                 media_jobs: PathyMediaJobs,
+                 channel_diagnostics: LeakyChannelDiagnostics,
+                 kanban: LeakyKanban
+               }
              )
 
     assert {:ok, entries} = :zip.extract(String.to_charlist(bundle_path), [:memory])
@@ -317,13 +302,13 @@ defmodule LemonCore.Doctor.SupportBundleRedactionTest do
   end
 
   test "a raising check yields a fixed message and its class, never the exception text" do
-    previous = Application.get_env(:lemon_core, :doctor_checks)
-    Application.put_env(:lemon_core, :doctor_checks, [RaisingCheck])
+    previous = Application.get_env(:lemon_runtime, :doctor_checks)
+    Application.put_env(:lemon_runtime, :doctor_checks, [RaisingCheck])
 
     on_exit(fn ->
       if previous,
-        do: Application.put_env(:lemon_core, :doctor_checks, previous),
-        else: Application.delete_env(:lemon_core, :doctor_checks)
+        do: Application.put_env(:lemon_runtime, :doctor_checks, previous),
+        else: Application.delete_env(:lemon_runtime, :doctor_checks)
     end)
 
     failed = Doctor.checks(runtime: :absent) |> Enum.filter(&(&1.name == "doctor.check_failed"))

@@ -671,15 +671,15 @@ defmodule LemonCli.DoctorLiveProviderCLITest do
   @moduletag :tmp_dir
 
   setup %{tmp_dir: tmp_dir} do
-    previous = Application.fetch_env(:lemon_core, :doctor_checks)
-    Application.put_env(:lemon_core, :doctor_checks, [SelectionProbe])
+    previous = Application.fetch_env(:lemon_runtime, :doctor_checks)
+    Application.put_env(:lemon_runtime, :doctor_checks, [SelectionProbe])
     original_home = System.get_env("HOME")
     System.put_env("HOME", tmp_dir)
 
     on_exit(fn ->
       case previous do
-        {:ok, checks} -> Application.put_env(:lemon_core, :doctor_checks, checks)
-        :error -> Application.delete_env(:lemon_core, :doctor_checks)
+        {:ok, checks} -> Application.put_env(:lemon_runtime, :doctor_checks, checks)
+        :error -> Application.delete_env(:lemon_runtime, :doctor_checks)
       end
 
       if original_home, do: System.put_env("HOME", original_home), else: System.delete_env("HOME")

@@ -107,12 +107,12 @@ defmodule LemonCore.Doctor.SupportBundle do
       "extension_diagnostics.json" => extension_diagnostics(opts),
       "goal_diagnostics.json" => goal_diagnostics(opts),
       "kanban_diagnostics.json" => kanban_diagnostics(opts),
-      "lsp_diagnostics.json" => lsp_diagnostics(),
+      "lsp_diagnostics.json" => lsp_diagnostics(opts),
       "media_diagnostics.json" => media_diagnostics(opts),
-      "memory_diagnostics.json" => memory_diagnostics(),
+      "memory_diagnostics.json" => memory_diagnostics(opts),
       "provider_diagnostics.json" => provider_diagnostics(opts),
-      "terminal_diagnostics.json" => terminal_diagnostics(),
-      "usage_diagnostics.json" => usage_diagnostics(),
+      "terminal_diagnostics.json" => terminal_diagnostics(opts),
+      "usage_diagnostics.json" => usage_diagnostics(opts),
       "config/global_config.json" => config_section(Modular.global_path()),
       "config/project_config.json" => config_section(Modular.project_path(project_dir))
     }
@@ -179,24 +179,26 @@ defmodule LemonCore.Doctor.SupportBundle do
 
   defp browser_diagnostics(opts) do
     project_dir = Keyword.get(opts, :project_dir, File.cwd!())
+    browser_server = module_for(opts, :browser_server, LemonBrowser.LocalServer)
+    browser_artifacts = module_for(opts, :browser_artifacts, LemonBrowser.Artifacts)
 
     %{
       local_server:
-        probe(runtime_module(:browser_server), :status, [], %{
+        probe(browser_server, :status, [], %{
           available: false,
           running: false,
           error: "browser runtime not available",
           pending_requests: 0
         }),
-      artifacts_dir: probe(runtime_module(:browser_artifacts), :default_dir, [project_dir], nil),
+      artifacts_dir: probe(browser_artifacts, :default_dir, [project_dir], nil),
       artifact_summary:
-        probe(runtime_module(:browser_artifacts), :summary, [[project_dir: project_dir]], %{
+        probe(browser_artifacts, :summary, [[project_dir: project_dir]], %{
           available: false,
           error: "browser runtime not available"
         }),
       recent_artifacts:
         probe(
-          runtime_module(:browser_artifacts),
+          browser_artifacts,
           :recent,
           [[project_dir: project_dir, limit: 20]],
           []
@@ -206,7 +208,7 @@ defmodule LemonCore.Doctor.SupportBundle do
 
   defp channel_diagnostics(opts) do
     probe(
-      runtime_module(:channel_diagnostics),
+      module_for(opts, :channel_diagnostics, LemonChannels.Doctor.Diagnostics),
       :status,
       [[project_dir: Keyword.get(opts, :project_dir, File.cwd!())]],
       %{
@@ -232,10 +234,15 @@ defmodule LemonCore.Doctor.SupportBundle do
       limit: Keyword.get(opts, :checkpoint_limit, 20)
     ]
 
-    probe(runtime_module(:checkpoint_diagnostics), :summary, [:operator, options], %{
-      available: false,
-      error: "checkpoint runtime not available"
-    })
+    probe(
+      module_for(opts, :checkpoint_diagnostics, LemonAgent.Doctor.CheckpointDiagnostics),
+      :summary,
+      [:operator, options],
+      %{
+        available: false,
+        error: "checkpoint runtime not available"
+      }
+    )
   end
 
   defp cron_diagnostics(opts) do
@@ -249,12 +256,20 @@ defmodule LemonCore.Doctor.SupportBundle do
   end
 
   defp goal_diagnostics(opts) do
-    workspace_diagnostics(:goal, limit: Keyword.get(opts, :goal_limit, 20))
+    module_for(opts, :goal, LemonAutomation.GoalStore)
+    |> probe(:diagnostics, [[limit: Keyword.get(opts, :goal_limit, 20)]], %{
+      available: false,
+      error: "agent workspace runtime not available"
+    })
     |> Map.put_new(:cleanup, %{includes_objectives: false, includes_raw_session_ids: false})
   end
 
   defp kanban_diagnostics(opts) do
-    workspace_diagnostics(:kanban, limit: Keyword.get(opts, :kanban_limit, 20))
+    module_for(opts, :kanban, LemonAutomation.KanbanStore)
+    |> probe(:diagnostics, [[limit: Keyword.get(opts, :kanban_limit, 20)]], %{
+      available: false,
+      error: "agent workspace runtime not available"
+    })
     |> Map.put_new(:cleanup, %{
       includes_titles: false,
       includes_descriptions: false,
@@ -263,53 +278,44 @@ defmodule LemonCore.Doctor.SupportBundle do
     })
   end
 
-  # The workspace stores live in the agent runtime, which core must not depend
-  # on; the reference runtime injects them via config.
-  defp workspace_diagnostics(kind, args) do
-    mod = Application.get_env(:lemon_core, :workspace_diagnostics, [])[kind]
-
-    probe(mod, :diagnostics, [args], %{
-      available: false,
-      error: "agent workspace runtime not available"
-    })
-  end
-
-  defp lsp_diagnostics do
-    LemonCore.Doctor.LspDiagnostics.status()
+  defp lsp_diagnostics(opts) do
+    LemonCore.Doctor.LspDiagnostics.status(
+      server_manager: module_for(opts, :lsp_server_manager, LemonLsp.ServerManager)
+    )
   end
 
   defp media_diagnostics(opts) do
     project_dir = Keyword.get(opts, :project_dir, File.cwd!())
+    media_jobs = module_for(opts, :media_jobs, LemonMedia.MediaJobs)
+    media_supervisor = module_for(opts, :media_supervisor, LemonMedia.MediaJobSupervisor)
 
     %{
-      jobs_dir: probe(runtime_module(:media_jobs), :default_dir, [project_dir], nil),
-      artifacts_dir:
-        probe(runtime_module(:media_jobs), :default_artifacts_dir, [project_dir], nil),
+      jobs_dir: probe(media_jobs, :default_dir, [project_dir], nil),
+      artifacts_dir: probe(media_jobs, :default_artifacts_dir, [project_dir], nil),
       worker_status:
-        probe(runtime_module(:media_supervisor), :status, [], %{
+        probe(media_supervisor, :status, [], %{
           running: false,
           active_jobs: 0,
           error: "media runtime not available"
         }),
       summary:
-        probe(runtime_module(:media_jobs), :summary, [[project_dir: project_dir]], %{
+        probe(media_jobs, :summary, [[project_dir: project_dir]], %{
           available: false,
           error: "media runtime not available"
         }),
-      recent_jobs:
-        probe(runtime_module(:media_jobs), :recent, [[project_dir: project_dir, limit: 20]], [])
+      recent_jobs: probe(media_jobs, :recent, [[project_dir: project_dir, limit: 20]], [])
     }
   end
 
-  defp memory_diagnostics do
-    probe(runtime_module(:memory_providers), :status, [], %{
+  defp memory_diagnostics(opts) do
+    probe(module_for(opts, :memory_providers, LemonMemory.Providers), :status, [], %{
       available: false,
       error: "memory runtime not available"
     })
   end
 
-  defp terminal_diagnostics do
-    probe(runtime_module(:terminal_backends), :diagnostics, [], %{
+  defp terminal_diagnostics(opts) do
+    probe(module_for(opts, :terminal_backends, CodingAgent.TerminalBackends), :diagnostics, [], %{
       available: false,
       error: "terminal runtime not available"
     })
@@ -498,8 +504,8 @@ defmodule LemonCore.Doctor.SupportBundle do
 
   defp present_string?(value), do: is_binary(value) and String.trim(value) != ""
 
-  defp usage_diagnostics do
-    runtime_module(:usage_diagnostics)
+  defp usage_diagnostics(opts) do
+    module_for(opts, :usage_diagnostics, LemonAgent.UsageDiagnostics)
     |> probe(:status, [], %{available: false, error: "usage runtime not available"})
     |> Map.update(:providers, [], fn providers ->
       Enum.map(providers, &Map.update!(&1, :provider, fn p -> public_provider(p) end))
@@ -659,9 +665,11 @@ defmodule LemonCore.Doctor.SupportBundle do
     """
   end
 
-  # Media, browser and LSP diagnostics are owned by other apps; core looks their
-  # modules up through config rather than naming them.
-  defp runtime_module(key), do: LemonCore.Doctor.RuntimeModules.fetch(key)
+  defp module_for(opts, key, default) do
+    opts
+    |> Keyword.get(:modules, %{})
+    |> Map.get(key, default)
+  end
 
   defp probe(nil, _fun, _args, fallback), do: fallback
 

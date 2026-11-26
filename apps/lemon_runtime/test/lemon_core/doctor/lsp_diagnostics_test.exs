@@ -20,21 +20,8 @@ defmodule LemonCore.Doctor.LspDiagnosticsTest do
     end
   end
 
-  defp put_runtime(value) do
-    original = Application.get_env(:lemon_core, :doctor_runtime, [])
-
-    Application.put_env(
-      :lemon_core,
-      :doctor_runtime,
-      Keyword.put(original, :lsp_server_manager, value)
-    )
-
-    on_exit(fn -> Application.put_env(:lemon_core, :doctor_runtime, original) end)
-  end
-
   test "returns redacted diagnostics capability status" do
-    put_runtime(StubServerManager)
-    status = LspDiagnostics.status()
+    status = LspDiagnostics.status(server_manager: StubServerManager)
 
     assert status.status == :preview
     assert status.default_timeout_ms == 20_000
@@ -52,9 +39,8 @@ defmodule LemonCore.Doctor.LspDiagnosticsTest do
     assert status.cleanup.includes_raw_session_ids == false
   end
 
-  test "passes the registered server manager's status through" do
-    put_runtime(StubServerManager)
-    status = LspDiagnostics.status()
+  test "passes the server manager's status through" do
+    status = LspDiagnostics.status(server_manager: StubServerManager)
 
     assert status.server_manager.supervised == true
     assert status.server_manager.running == true
@@ -65,9 +51,8 @@ defmodule LemonCore.Doctor.LspDiagnosticsTest do
     assert status.server_manager.registry.cleanup.includes_executable_paths == false
   end
 
-  test "falls back when no lsp runtime is registered" do
-    put_runtime(nil)
-    status = LspDiagnostics.status()
+  test "falls back when no lsp runtime is available" do
+    status = LspDiagnostics.status(server_manager: nil)
 
     assert status.status == :preview
     assert status.server_manager.supervised == false

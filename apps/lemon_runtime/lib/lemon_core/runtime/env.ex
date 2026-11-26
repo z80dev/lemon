@@ -148,21 +148,14 @@ defmodule LemonCore.Runtime.Env do
   Applies resolved port values to the OTP application environment so running
   apps pick up the right port without restarts.
 
-  Phoenix endpoints are not named here. Each one is declared in config as a
-  `{port_field, otp_app, endpoint_module}` triple:
+  The control-plane port is written directly to `:lemon_control_plane, :port`.
+  Phoenix endpoints owned by external apps (such as `LemonWeb.Endpoint`) are
+  declared in config as `{port_field, otp_app, endpoint_module}` triples:
 
-      config :lemon_core, :runtime_endpoints, [
+      config :lemon_runtime, :runtime_endpoints, [
         {:web_port, :lemon_web, LemonWeb.Endpoint}
       ]
 
-  Plain listener ports are declared the same way as `{port_field, otp_app, key}`:
-
-      config :lemon_core, :runtime_port_settings, [
-        {:control_port, :lemon_control_plane, :port}
-      ]
-
-  so a build that does not ship a given app simply has no entry for it, and
-  this module keeps its place at the bottom of the dependency graph.
   Unknown port fields are ignored.
 
   Safe to call multiple times (idempotent).
@@ -171,13 +164,9 @@ defmodule LemonCore.Runtime.Env do
   def apply_ports(%__MODULE__{} = env) do
     ports = Map.from_struct(env)
 
-    Enum.each(Application.get_env(:lemon_core, :runtime_port_settings, []), fn
-      {port_field, otp_app, key} ->
-        case Map.get(ports, port_field) do
-          port when is_integer(port) -> Application.put_env(otp_app, key, port)
-          _ -> :ok
-        end
-    end)
+    if is_integer(env.control_port) do
+      Application.put_env(:lemon_control_plane, :port, env.control_port)
+    end
 
     Enum.each(runtime_endpoints(), fn {port_field, otp_app, endpoint} ->
       case Map.get(ports, port_field) do
@@ -194,7 +183,7 @@ defmodule LemonCore.Runtime.Env do
   """
   @spec runtime_endpoints() :: [{atom(), atom(), module()}]
   def runtime_endpoints do
-    Application.get_env(:lemon_core, :runtime_endpoints, [])
+    Application.get_env(:lemon_runtime, :runtime_endpoints, [])
   end
 
   # ──────────────────────────────────────────────────────────────────────────

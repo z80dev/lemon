@@ -57,7 +57,7 @@ config :lemon_gateway,
   webhook: %{port: 0}
 
 # A test VM must stop on SIGTERM without draining.
-config :lemon_core, LemonCore.Drain, signal_trap: false
+config :lemon_runtime, LemonCore.Drain, signal_trap: false
 
 # Tests opt into channel adapters explicitly.
 config :lemon_channels, adapters: []
@@ -118,7 +118,7 @@ lemon_store_test_dir =
     "lemon_store_test_#{System.system_time(:millisecond)}_#{:erlang.unique_integer([:positive])}"
   )
 
-config :lemon_core, LemonCore.RunHistoryStore, path: lemon_store_test_dir
+config :lemon_runtime, LemonCore.RunHistoryStore, path: lemon_store_test_dir
 config :lemon_memory, LemonMemory.Store, path: lemon_store_test_dir
 
 # Avoid copying repo-bundled skills into user config during unrelated test suites.

@@ -146,32 +146,16 @@ defmodule LemonCore.Doctor.SupportBundleTest do
     end
   end
 
-  defp register_runtime_stubs do
-    original = Application.get_env(:lemon_core, :doctor_runtime, [])
-
-    # The channel keys are dropped and replaced with stubs so the assertions
-    # hold whether or not lemon_channels is registered in this runtime.
-    base =
-      Keyword.drop(original, [
-        :channel_diagnostics,
-        :channel_registry
-      ])
-
-    Application.put_env(
-      :lemon_core,
-      :doctor_runtime,
-      Keyword.merge(base,
-        media_jobs: StubMediaJobs,
-        media_supervisor: StubMediaSupervisor,
-        browser_server: StubBrowserServer,
-        browser_artifacts: StubBrowserArtifacts,
-        lsp_server_manager: StubLspServerManager,
-        memory_providers: StubMemoryProviders,
-        channel_diagnostics: StubChannelDiagnostics
-      )
-    )
-
-    on_exit(fn -> Application.put_env(:lemon_core, :doctor_runtime, original) end)
+  defp stub_modules do
+    %{
+      media_jobs: StubMediaJobs,
+      media_supervisor: StubMediaSupervisor,
+      browser_server: StubBrowserServer,
+      browser_artifacts: StubBrowserArtifacts,
+      lsp_server_manager: StubLspServerManager,
+      memory_providers: StubMemoryProviders,
+      channel_diagnostics: StubChannelDiagnostics
+    }
   end
 
   # The bundle reports resolved configuration, so ambient LEMON_* variables from
@@ -207,7 +191,6 @@ defmodule LemonCore.Doctor.SupportBundleTest do
   end
 
   test "writes a zip containing diagnostics and metadata" do
-    register_runtime_stubs()
     isolate_lemon_env()
     tmp_dir = tmp_dir()
     on_exit(fn -> File.rm_rf!(tmp_dir) end)
@@ -393,7 +376,11 @@ defmodule LemonCore.Doctor.SupportBundleTest do
     })
 
     assert {:ok, ^bundle_path} =
-             SupportBundle.write(report, bundle_path: bundle_path, project_dir: tmp_dir)
+             SupportBundle.write(report,
+               bundle_path: bundle_path,
+               project_dir: tmp_dir,
+               modules: stub_modules()
+             )
 
     assert File.exists?(bundle_path)
 
@@ -768,17 +755,7 @@ defmodule LemonCore.Doctor.SupportBundleTest do
     refute usage_text =~ "usage-secret-key"
   end
 
-  test "channel diagnostics degrade when no channel runtime is registered" do
-    original = Application.get_env(:lemon_core, :doctor_runtime, [])
-
-    Application.put_env(
-      :lemon_core,
-      :doctor_runtime,
-      Keyword.drop(original, [:channel_diagnostics])
-    )
-
-    on_exit(fn -> Application.put_env(:lemon_core, :doctor_runtime, original) end)
-
+  test "channel diagnostics degrade when no channel runtime is available" do
     tmp_dir = tmp_dir()
     File.mkdir_p!(Path.join(tmp_dir, ".lemon"))
     on_exit(fn -> File.rm_rf!(tmp_dir) end)
@@ -787,7 +764,11 @@ defmodule LemonCore.Doctor.SupportBundleTest do
     bundle_path = Path.join(tmp_dir, "support.zip")
 
     assert {:ok, ^bundle_path} =
-             SupportBundle.write(report, bundle_path: bundle_path, project_dir: tmp_dir)
+             SupportBundle.write(report,
+               bundle_path: bundle_path,
+               project_dir: tmp_dir,
+               modules: %{channel_diagnostics: nil}
+             )
 
     assert {:ok, entries} = :zip.extract(String.to_charlist(bundle_path), [:memory])
 

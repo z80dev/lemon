@@ -71,31 +71,18 @@ defmodule LemonCore.CodeReloadTest do
              CodeReload.retry_in_use([module])
   end
 
-  test "refresh failures and malformed counts are unknown, unlike an unwired refresher" do
-    previous = Application.fetch_env(:lemon_core, CodeReload)
-
-    on_exit(fn ->
-      case previous do
-        {:ok, config} -> Application.put_env(:lemon_core, CodeReload, config)
-        :error -> Application.delete_env(:lemon_core, CodeReload)
-      end
-    end)
-
-    Application.delete_env(:lemon_core, CodeReload)
-    assert %{refreshed: 0, busy: 0, failed: 0} = CodeReload.refresh_sessions()
-
-    Application.put_env(:lemon_core, CodeReload, session_refresher: FailingRefresher)
+  test "refresh failures and malformed counts are unknown" do
+    assert %{refreshed: _, busy: _, failed: _} = CodeReload.refresh_sessions()
 
     log =
       capture_log(fn ->
-        assert {:error, :outcome_unknown} = CodeReload.refresh_sessions()
+        assert {:error, :outcome_unknown} = CodeReload.refresh_sessions(FailingRefresher)
       end)
 
     assert log =~ "CodeReload session refresh callback failed"
     refute log =~ "private session data"
 
-    Application.put_env(:lemon_core, CodeReload, session_refresher: MalformedRefresher)
-    assert {:error, :outcome_unknown} = CodeReload.refresh_sessions()
+    assert {:error, :outcome_unknown} = CodeReload.refresh_sessions(MalformedRefresher)
   end
 
   defp write_beam(module, dir, version) do

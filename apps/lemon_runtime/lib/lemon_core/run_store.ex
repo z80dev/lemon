@@ -179,6 +179,8 @@ defmodule LemonCore.RunStore do
     do: Base.url_encode64(:crypto.strong_rand_bytes(16), padding: false)
 
   @private_execution_keys [
+    :tern_pane,
+    "tern_pane",
     :mcp_servers,
     "mcp_servers",
     :mcpServers,
@@ -202,13 +204,7 @@ defmodule LemonCore.RunStore do
   @doc "Remove invocation-only configuration before persistence or management projection."
   @spec execution_projection(term()) :: term()
   def execution_projection(value) do
-    keys =
-      case Application.get_env(:lemon_core, :private_execution_keys, []) do
-        [] -> @private_execution_keys
-        registered -> registered ++ @private_execution_keys
-      end
-
-    project_execution(value, keys)
+    project_execution(value, @private_execution_keys)
   end
 
   defp project_execution(%_{} = value, keys),

@@ -5,10 +5,6 @@ defmodule LemonCore.ExecApprovalExpiryTest do
 
   @moduletag :tmp_dir
 
-  defmodule OwnerProvider do
-    def native_session_owner(id), do: Process.whereis(String.to_existing_atom(id))
-  end
-
   setup %{tmp_dir: tmp_dir} do
     original_config = Application.fetch_env!(:lemon_core, Store)
     original_runtime = ExecApprovalExpiry.runtime_id()
@@ -95,23 +91,21 @@ defmodule LemonCore.ExecApprovalExpiryTest do
     assert_expired(id)
   end
 
-  test "runtime provider supplies an owner without a core dependency on its registry" do
-    previous = Application.get_env(:lemon_core, :native_session_owner_provider)
-    owner = spawn(fn -> receive do: (:stop -> :ok) end)
-    Process.register(owner, :approval_runtime_owner)
-    assert :ok = Application.put_env(:lemon_core, :native_session_owner_provider, OwnerProvider)
+  test "resolves an owner directly from CodingAgent.SessionRegistry" do
+    parent = self()
+    session_id = "approval_runtime_owner_#{System.unique_integer([:positive])}"
 
-    on_exit(fn ->
-      Process.exit(owner, :kill)
+    owner =
+      spawn(fn ->
+        {:ok, _} = Registry.register(CodingAgent.SessionRegistry, session_id, :ok)
+        send(parent, :registered)
+        receive do: (:stop -> :ok)
+      end)
 
-      if previous do
-        Application.put_env(:lemon_core, :native_session_owner_provider, previous)
-      else
-        Application.delete_env(:lemon_core, :native_session_owner_provider)
-      end
-    end)
+    on_exit(fn -> Process.exit(owner, :kill) end)
+    assert_receive :registered, 2_000
 
-    {task, id} = request("runtime-provider", session_id: "approval_runtime_owner")
+    {task, id} = request("runtime-provider", session_id: session_id)
     assert ExecApprovalStore.get_pending(id).owner_session_pid == owner
     stop_child(ExecApprovalExpiry)
     restart_child(ExecApprovalExpiry)

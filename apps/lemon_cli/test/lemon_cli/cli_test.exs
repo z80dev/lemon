@@ -434,9 +434,9 @@ defmodule LemonCli.CLITest do
   end
 
   test "doctor --live includes injected live failures in JSON and exits one", %{tmp_dir: tmp_dir} do
-    previous = Application.get_env(:lemon_core, :doctor_checks)
-    Application.put_env(:lemon_core, :doctor_checks, [LiveDoctorProbe])
-    on_exit(fn -> Application.put_env(:lemon_core, :doctor_checks, previous) end)
+    previous = Application.get_env(:lemon_runtime, :doctor_checks)
+    Application.put_env(:lemon_runtime, :doctor_checks, [LiveDoctorProbe])
+    on_exit(fn -> Application.put_env(:lemon_runtime, :doctor_checks, previous) end)
 
     output =
       capture_io(fn ->
