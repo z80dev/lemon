@@ -202,7 +202,7 @@ defmodule LemonEvals.PairedCleanupTest do
       {:ok, stat} = File.stat(file)
       0o600 = Bitwise.band(stat.mode, 0o777)
     end
-    {:ok, _} = Application.ensure_all_started(:coding_agent)
+    {:ok, _} = Application.ensure_all_started(:lemon_runtime)
     :ok = LemonEvals.PairedCleanup.verify!()
     System.put_env("LEMON_EVAL_PROCESS_STORE", path <> ".wrong")
     try do

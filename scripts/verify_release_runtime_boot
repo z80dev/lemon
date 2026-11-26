@@ -290,10 +290,10 @@ assert_bundled_browser_driver() {
   local extract_dir="$2"
   local priv
 
-  priv="$(compgen -G "$extract_dir/lib/lemon_browser-*/priv" | head -n 1)"
+  priv="$(compgen -G "$extract_dir/lib/lemon_runtime-*/priv" | head -n 1)"
   if [ -z "$priv" ] || [ ! -f "$priv/driver/local-driver.js" ] ||
     [ ! -f "$priv/driver/node_modules/playwright-core/package.json" ]; then
-    echo "$profile: missing bundled browser driver under lemon_browser priv/driver" >&2
+    echo "$profile: missing bundled browser driver under lemon_runtime priv/driver" >&2
     exit 1
   fi
 
@@ -779,10 +779,10 @@ boot_one_profile() {
     '
 
     # Nostrum (Discord) is an included application, so its own dependencies
-    # are only loaded; lemon_channels must list :gun so the boot script
+    # are only loaded; lemon_runtime must list :gun so the boot script
     # starts it before the Discord adapter (#670).
     run_release eval '
-      apps = Application.spec(:lemon_channels, :applications) || []
+      apps = Application.spec(:lemon_runtime, :applications) || []
       loaded = Enum.map(Application.loaded_applications(), &elem(&1, 0))
 
       unless :gun in apps and :gun in loaded do

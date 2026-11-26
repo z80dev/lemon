@@ -33,13 +33,13 @@ uses [#545](https://github.com/z80dev/lemon/issues/545)'s edit benchmark; paid
 model comparisons are opt-in and cannot be replaced by unit tests.
 
 Subsystem acceptance anchors: plan gating uses
-`apps/coding_agent/test/coding_agent/session/planning_test.exs`; DAP defaults
-use `apps/coding_agent/test/coding_agent/debug/adapters_test.exs`; persona roots
-use `apps/coding_agent/test/coding_agent/subagents_test.exs`; approval tiers use
-`apps/coding_agent/test/coding_agent/tool_approval_tiers_test.exs`; model roles use
+`apps/lemon_runtime/test/coding_agent/coding_agent/session/planning_test.exs`; DAP defaults
+use `apps/lemon_runtime/test/coding_agent/coding_agent/debug/adapters_test.exs`; persona roots
+use `apps/lemon_runtime/test/coding_agent/coding_agent/subagents_test.exs`; approval tiers use
+`apps/lemon_runtime/test/coding_agent/coding_agent/tool_approval_tiers_test.exs`; model roles use
 `apps/lemon_agent/test/lemon_agent/model_runtime/model_roles_test.exs`; edit
-semantics use `apps/coding_agent/test/coding_agent/tools/anchored_edit_test.exs`
-and `apps/coding_agent/test/coding_agent/tools/edit_friction_test.exs` before
+semantics use `apps/lemon_runtime/test/coding_agent/coding_agent/tools/anchored_edit_test.exs`
+and `apps/lemon_runtime/test/coding_agent/coding_agent/tools/edit_friction_test.exs` before
 the #545 model benchmark. These are the focused contracts behind the broader
 app-suite references below.
 
@@ -48,22 +48,22 @@ app-suite references below.
 | Lemon module source | Upstream origin / version | Disposition | Acceptance test |
 | --- | --- | --- | --- |
 | `apps/lemon_core/lib/lemon_core/tool_policy.ex` | omp approval-mode vocabulary; source revision unknown | native port | `apps/lemon_core/test/lemon_core/tool_policy_test.exs` |
-| `apps/coding_agent/lib/coding_agent/commands.ex` | omp / pi-mono; source revision unknown | native port | `apps/coding_agent/test/coding_agent/commands_test.exs` |
-| `apps/coding_agent/lib/coding_agent/compaction.ex` | omp compaction pruning policy and #2275 recovery band; source revision unknown | native port | `apps/coding_agent/test/coding_agent/compaction_pruning_test.exs`, `apps/coding_agent/test/coding_agent/compaction_pruning_wire_test.exs`, `apps/coding_agent/test/coding_agent/compaction_test.exs` |
-| `apps/coding_agent/lib/coding_agent/debug/adapters.ex` | omp / pi-mono; source revision unknown | native port | `apps/coding_agent/test/coding_agent/debug/adapters_test.exs` |
-| `apps/coding_agent/lib/coding_agent/resource_loader.ex` | omp / pi-mono; source revision unknown | native port | `apps/coding_agent/test/coding_agent/resource_loader_test.exs` |
-| `apps/coding_agent/lib/coding_agent/security/secret_obfuscator/loader.ex` | omp / pi-mono; source revision unknown | native port | `apps/coding_agent/test` |
-| `apps/coding_agent/lib/coding_agent/search/providers/kimi.ex` | omp Kimi web search contract; source revision unknown | native port | `apps/coding_agent/test/coding_agent/search/providers_test.exs` |
-| `apps/coding_agent/lib/coding_agent/session/planning.ex` | omp / pi-mono; source revision unknown | native port | `apps/coding_agent/test/coding_agent/session/planning_test.exs` |
-| `apps/coding_agent/lib/coding_agent/subagents.ex` | omp / pi-mono; source revision unknown | native port | `apps/coding_agent/test/coding_agent/subagents_test.exs` |
-| `apps/coding_agent/lib/coding_agent/tool_policy.ex` | omp / pi-mono; source revision unknown | native port | `apps/coding_agent/test/coding_agent/tool_policy_test.exs` |
-| `apps/coding_agent/lib/coding_agent/tools/anchored_edit.ex` | omp / pi-mono; source revision unknown | native port | `apps/coding_agent/test/coding_agent/tools/anchored_edit_test.exs` |
-| `apps/coding_agent/lib/coding_agent/tools/edit.ex` | omp / pi-mono; source revision unknown | native port | `apps/coding_agent/test/coding_agent/tools/edit_test.exs` |
-| `apps/coding_agent/lib/coding_agent/tools/task/params.ex` | omp / pi-mono; source revision unknown | native port | `apps/coding_agent/test` |
+| `apps/lemon_runtime/lib/coding_agent/commands.ex` | omp / pi-mono; source revision unknown | native port | `apps/lemon_runtime/test/coding_agent/coding_agent/commands_test.exs` |
+| `apps/lemon_runtime/lib/coding_agent/compaction.ex` | omp compaction pruning policy and #2275 recovery band; source revision unknown | native port | `apps/lemon_runtime/test/coding_agent/coding_agent/compaction_pruning_test.exs`, `apps/lemon_runtime/test/coding_agent/coding_agent/compaction_pruning_wire_test.exs`, `apps/lemon_runtime/test/coding_agent/coding_agent/compaction_test.exs` |
+| `apps/lemon_runtime/lib/coding_agent/debug/adapters.ex` | omp / pi-mono; source revision unknown | native port | `apps/lemon_runtime/test/coding_agent/coding_agent/debug/adapters_test.exs` |
+| `apps/lemon_runtime/lib/coding_agent/resource_loader.ex` | omp / pi-mono; source revision unknown | native port | `apps/lemon_runtime/test/coding_agent/coding_agent/resource_loader_test.exs` |
+| `apps/lemon_runtime/lib/coding_agent/security/secret_obfuscator/loader.ex` | omp / pi-mono; source revision unknown | native port | `apps/coding_agent/test` |
+| `apps/lemon_runtime/lib/coding_agent/search/providers/kimi.ex` | omp Kimi web search contract; source revision unknown | native port | `apps/lemon_runtime/test/coding_agent/coding_agent/search/providers_test.exs` |
+| `apps/lemon_runtime/lib/coding_agent/session/planning.ex` | omp / pi-mono; source revision unknown | native port | `apps/lemon_runtime/test/coding_agent/coding_agent/session/planning_test.exs` |
+| `apps/lemon_runtime/lib/coding_agent/subagents.ex` | omp / pi-mono; source revision unknown | native port | `apps/lemon_runtime/test/coding_agent/coding_agent/subagents_test.exs` |
+| `apps/lemon_runtime/lib/coding_agent/tool_policy.ex` | omp / pi-mono; source revision unknown | native port | `apps/lemon_runtime/test/coding_agent/coding_agent/tool_policy_test.exs` |
+| `apps/lemon_runtime/lib/coding_agent/tools/anchored_edit.ex` | omp / pi-mono; source revision unknown | native port | `apps/lemon_runtime/test/coding_agent/coding_agent/tools/anchored_edit_test.exs` |
+| `apps/lemon_runtime/lib/coding_agent/tools/edit.ex` | omp / pi-mono; source revision unknown | native port | `apps/lemon_runtime/test/coding_agent/coding_agent/tools/edit_test.exs` |
+| `apps/lemon_runtime/lib/coding_agent/tools/task/params.ex` | omp / pi-mono; source revision unknown | native port | `apps/coding_agent/test` |
 | `apps/lemon_agent/lib/lemon_agent/agent.ex` | omp / pi-mono; source revision unknown | native port | `apps/lemon_agent/test/lemon_agent/agent_test.exs` |
 | `apps/lemon_agent/lib/lemon_agent/env.ex` | omp / pi-mono; source revision unknown | native port | `apps/lemon_agent/test` |
 | `apps/lemon_agent/lib/lemon_agent/model_runtime/credentials.ex` | omp / pi-mono; source revision unknown | native port | `apps/lemon_agent/test/lemon_agent/model_runtime/credentials_test.exs` |
-| `apps/lemon_agent/lib/lemon_agent/model_runtime/model_resolver.ex` | omp / pi-mono; source revision unknown | native port | `apps/coding_agent/test/coding_agent/session/model_resolver_test.exs` |
+| `apps/lemon_agent/lib/lemon_agent/model_runtime/model_resolver.ex` | omp / pi-mono; source revision unknown | native port | `apps/lemon_runtime/test/coding_agent/coding_agent/session/model_resolver_test.exs` |
 | `apps/lemon_agent/lib/lemon_agent/model_runtime/model_roles.ex` | omp / pi-mono; source revision unknown | native port | `apps/lemon_agent/test/lemon_agent/model_runtime/model_roles_test.exs` |
 | `apps/lemon_agent/lib/lemon_agent/model_runtime/omp_auth_broker.ex` | omp / pi-mono; source revision unknown | native port | `apps/lemon_agent/test/lemon_agent/model_runtime/omp_auth_broker_test.exs` |
 | `apps/lemon_agent/lib/lemon_agent/model_runtime/omp_auth_config.ex` | omp / pi-mono; source revision unknown | native port | `apps/lemon_core/test/lemon_core/config/validator_test.exs`, `apps/lemon_cli/test/lemon_cli/omp_readiness_test.exs` |
@@ -88,18 +88,18 @@ app-suite references below.
 | `apps/lemon_cli/lib/lemon_cli/service/role.ex` | omp auth-broker serve command and config-root selectors; source revision unknown | native port | `apps/lemon_cli/test/lemon_cli/service_test.exs` |
 | `apps/lemon_cli/lib/lemon_cli/setup/omp.ex` | omp auth-broker client contract; source revision unknown | native port | `apps/lemon_cli/test/lemon_cli/setup/omp_setup_test.exs` |
 | `apps/lemon_cli/lib/lemon_cli/setup/provider_auth.ex` | omp / pi-mono; source revision unknown | native port | `apps/lemon_cli/test/lemon_cli/setup/provider_auth_test.exs` |
-| `apps/lemon_control_plane/lib/lemon_control_plane/methods/omp.ex` | omp / pi-mono; source revision unknown | native port | `apps/lemon_control_plane/test` |
-| `apps/lemon_omp/lib/lemon_omp.ex` | omp / pi-mono; source revision unknown | delegate via lemon_omp (native adapter) | `apps/lemon_omp/test` |
-| `apps/lemon_omp/lib/lemon_omp/config.ex` | omp / pi-mono; source revision unknown | delegate via lemon_omp (native adapter) | `apps/lemon_omp/test/lemon_omp/config_test.exs` |
-| `apps/lemon_omp/lib/lemon_omp/env.ex` | omp / pi-mono; source revision unknown | delegate via lemon_omp (native adapter) | `apps/lemon_omp/test` |
-| `apps/lemon_omp/lib/lemon_omp/manager.ex` | omp / pi-mono; source revision unknown | delegate via lemon_omp (native adapter) | `apps/lemon_omp/test` |
-| `apps/lemon_omp/lib/lemon_omp/projection.ex` | omp / pi-mono; source revision unknown | delegate via lemon_omp (native adapter) | `apps/lemon_omp/test/lemon_omp/projection_test.exs` |
-| `apps/lemon_omp/lib/lemon_omp/rpc.ex` | omp / pi-mono; source revision unknown | delegate via lemon_omp (native adapter) | `apps/lemon_omp/test/lemon_omp/rpc_test.exs` |
-| `apps/lemon_omp/lib/lemon_omp/session.ex` | omp / pi-mono; source revision unknown | delegate via lemon_omp (native adapter) | `apps/lemon_omp/test` |
-| `apps/lemon_omp/lib/lemon_omp/session_files.ex` | omp / pi-mono; source revision unknown | delegate via lemon_omp (native adapter) | `apps/lemon_omp/test/lemon_omp/session_files_test.exs` |
-| `apps/lemon_omp/lib/lemon_omp/tools/omp.ex` | omp / pi-mono; source revision unknown | delegate via lemon_omp (native adapter) | `apps/lemon_omp/test/lemon_omp/tools/omp_test.exs` |
-| `apps/lemon_skills/lib/lemon_skills/config.ex` | omp / pi-mono; source revision unknown | native port | `apps/lemon_skills/test/lemon_skills/config_test.exs` |
-| `apps/lemon_skills/lib/lemon_skills/mcp_discovery.ex` | omp / pi-mono; source revision unknown | native port | `apps/lemon_skills/test/lemon_skills/mcp_discovery_test.exs` |
+| `apps/lemon_runtime/lib/lemon_control_plane/methods/omp.ex` | omp / pi-mono; source revision unknown | native port | `apps/lemon_control_plane/test` |
+| `apps/lemon_runtime/lib/lemon_omp.ex` | omp / pi-mono; source revision unknown | delegate via lemon_omp (native adapter) | `apps/lemon_omp/test` |
+| `apps/lemon_runtime/lib/lemon_omp/config.ex` | omp / pi-mono; source revision unknown | delegate via lemon_omp (native adapter) | `apps/lemon_runtime/test/lemon_omp/lemon_omp/config_test.exs` |
+| `apps/lemon_runtime/lib/lemon_omp/env.ex` | omp / pi-mono; source revision unknown | delegate via lemon_omp (native adapter) | `apps/lemon_omp/test` |
+| `apps/lemon_runtime/lib/lemon_omp/manager.ex` | omp / pi-mono; source revision unknown | delegate via lemon_omp (native adapter) | `apps/lemon_omp/test` |
+| `apps/lemon_runtime/lib/lemon_omp/projection.ex` | omp / pi-mono; source revision unknown | delegate via lemon_omp (native adapter) | `apps/lemon_runtime/test/lemon_omp/lemon_omp/projection_test.exs` |
+| `apps/lemon_runtime/lib/lemon_omp/rpc.ex` | omp / pi-mono; source revision unknown | delegate via lemon_omp (native adapter) | `apps/lemon_runtime/test/lemon_omp/lemon_omp/rpc_test.exs` |
+| `apps/lemon_runtime/lib/lemon_omp/session.ex` | omp / pi-mono; source revision unknown | delegate via lemon_omp (native adapter) | `apps/lemon_omp/test` |
+| `apps/lemon_runtime/lib/lemon_omp/session_files.ex` | omp / pi-mono; source revision unknown | delegate via lemon_omp (native adapter) | `apps/lemon_runtime/test/lemon_omp/lemon_omp/session_files_test.exs` |
+| `apps/lemon_runtime/lib/lemon_omp/tools/omp.ex` | omp / pi-mono; source revision unknown | delegate via lemon_omp (native adapter) | `apps/lemon_runtime/test/lemon_omp/lemon_omp/tools/omp_test.exs` |
+| `apps/lemon_runtime/lib/lemon_skills/config.ex` | omp / pi-mono; source revision unknown | native port | `apps/lemon_runtime/test/lemon_skills/lemon_skills/config_test.exs` |
+| `apps/lemon_runtime/lib/lemon_skills/mcp_discovery.ex` | omp / pi-mono; source revision unknown | native port | `apps/lemon_runtime/test/lemon_skills/lemon_skills/mcp_discovery_test.exs` |
 | `apps/lemon_web/lib/lemon_web/live/omp_components.ex` | omp / pi-mono; source revision unknown | native port | `apps/lemon_web/test` |
 | `apps/lemon_web/lib/lemon_web/live/omp_live.ex` | omp / pi-mono; source revision unknown | native port | `apps/lemon_web/test` |
 | `apps/lemon_web/lib/lemon_web/nav.ex` | omp / pi-mono; source revision unknown | native port | `apps/lemon_web/test` |

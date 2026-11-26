@@ -366,7 +366,7 @@ closed. The shared native factory validates/stamps the actual profile-built
 request before launch. This projection is never accepted from job prompts or
 public client metadata.
 
-See the [controller admission API](../../apps/lemon_control_plane/README.md#private-cron-admission)
+See the [controller admission API](../../apps/lemon_runtime/docs/lemon_control_plane/README.md#private-cron-admission)
 for the exact integration schema.
 
 ## Coding goals and scheduled coding jobs

@@ -2486,7 +2486,7 @@ the session is persisted. The smoke script is not part of the CI test lane.
 
 `MIX_ENV=test mix run --no-compile --no-start scripts/live_provider_ownership_smoke.exs`
 (or its ExUnit equivalent,
-`scripts/test path apps/coding_agent/test/coding_agent/session/live_provider_ownership_test.exs`)
+`scripts/test path apps/lemon_runtime/test/coding_agent/coding_agent/session/live_provider_ownership_test.exs`)
 exercises public native Session and Agent model switches, missing-selected-login
 refusal (including plan-role selection), successful keyless transitions,
 switch-then-fallback header isolation and same-provider rebinding with no caller
@@ -3424,7 +3424,7 @@ setting, move that opt-in to `[gateway.ingress]`.
 | Twilio voice | `[gateway.voice] enabled = true`. Configure an HTTPS `public_url` and a Twilio auth token to authenticate requests. | Loopback, `4047` |
 
 Keep the listeners on loopback and forward only the required routes through a
-TLS reverse proxy or tunnel. See the [gateway README](https://github.com/z80dev/lemon/blob/main/apps/lemon_gateway/README.md#transports)
+TLS reverse proxy or tunnel. See the [gateway README](https://github.com/z80dev/lemon/blob/main/apps/lemon_runtime/docs/lemon_gateway/README.md#transports)
 for webhook policy and SMS behavior, and [Voice](#voice) for signed callbacks.
 
 ## A2A peers

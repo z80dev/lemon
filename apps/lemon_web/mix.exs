@@ -32,11 +32,9 @@ defmodule LemonWeb.MixProject do
   defp deps do
     [
       {:lemon_agent, in_umbrella: true},
-      {:lemon_automation, in_umbrella: true},
-      {:lemon_control_plane, in_umbrella: true},
       {:lemon_core, in_umbrella: true},
       {:lemon_memory, in_umbrella: true},
-      {:lemon_router, in_umbrella: true},
+      {:lemon_runtime, in_umbrella: true},
       {:phoenix, "~> 1.8"},
       {:phoenix_html, "~> 4.1"},
       {:phoenix_live_view, "~> 1.0"},

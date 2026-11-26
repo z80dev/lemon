@@ -194,7 +194,7 @@ defmodule LemonCli.McpCommand do
     id = "mcp-test-" <> Base.url_encode64(:crypto.strong_rand_bytes(18), padding: false)
     cwd = Keyword.get(opts, :cwd, File.cwd!())
 
-    case LemonCore.CLI.start(:lemon_skills) do
+    case LemonCore.CLI.start(:lemon_runtime) do
       :ok ->
         try do
           case McpSession.open(id, cwd, [entry], self(), project_trust: provenance) do

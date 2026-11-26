@@ -127,7 +127,7 @@ preboot_workload =
     {id, record, logs}
   end
 
-{:ok, _} = Application.ensure_all_started(:coding_agent)
+{:ok, _} = Application.ensure_all_started(:lemon_runtime)
 LemonEvals.PairedCleanup.verify!()
 
 {id, record, _logs} =
@@ -212,7 +212,7 @@ LemonEvals.PairedCleanup.verify!()
       {id, record, logs}
 
     "browser" ->
-      {:ok, _} = Application.ensure_all_started(:lemon_browser)
+      {:ok, _} = Application.ensure_all_started(:lemon_runtime)
       driver = Path.join(root, "held-browser-driver.cjs")
 
       File.write!(driver, """

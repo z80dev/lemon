@@ -64,16 +64,16 @@ The current codebase already provides most of the primitives needed for this fea
 
 ### Relevant files
 
-- `apps/coding_agent/lib/coding_agent/tools/task/execution.ex`
-- `apps/coding_agent/lib/coding_agent/task_runtime/async.ex`
-- `apps/coding_agent/lib/coding_agent/task_runtime/followup.ex`
-- `apps/coding_agent/lib/coding_agent/tools/task/params.ex`
-- `apps/coding_agent/lib/coding_agent/session.ex`
-- `apps/coding_agent/lib/coding_agent/session/state.ex`
-- `apps/coding_agent/lib/coding_agent/task_store.ex`
-- `apps/coding_agent/lib/coding_agent/run_graph.ex`
-- `apps/coding_agent/lib/coding_agent/tools.ex`
-- `apps/coding_agent/lib/coding_agent/tool_registry.ex`
+- `apps/lemon_runtime/lib/coding_agent/tools/task/execution.ex`
+- `apps/lemon_runtime/lib/coding_agent/task_runtime/async.ex`
+- `apps/lemon_runtime/lib/coding_agent/task_runtime/followup.ex`
+- `apps/lemon_runtime/lib/coding_agent/tools/task/params.ex`
+- `apps/lemon_runtime/lib/coding_agent/session.ex`
+- `apps/lemon_runtime/lib/coding_agent/session/state.ex`
+- `apps/lemon_runtime/lib/coding_agent/task_store.ex`
+- `apps/lemon_runtime/lib/coding_agent/run_graph.ex`
+- `apps/lemon_runtime/lib/coding_agent/tools.ex`
+- `apps/lemon_runtime/lib/coding_agent/tool_registry.ex`
 
 ---
 
@@ -555,10 +555,10 @@ Add tests for at least the following:
 
 Likely test areas:
 
-- `apps/coding_agent/test/coding_agent/tools/`
-- `apps/coding_agent/test/coding_agent/subagent_integration_test.exs`
-- `apps/coding_agent/test/coding_agent/tools/task_async_test.exs`
-- `apps/coding_agent/test/coding_agent/introspection_test.exs`
+- `apps/lemon_runtime/test/coding_agent/coding_agent/tools/`
+- `apps/lemon_runtime/test/coding_agent/coding_agent/subagent_integration_test.exs`
+- `apps/lemon_runtime/test/coding_agent/coding_agent/tools/task_async_test.exs`
+- `apps/lemon_runtime/test/coding_agent/coding_agent/introspection_test.exs`
 
 ---
 

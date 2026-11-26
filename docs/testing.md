@@ -315,9 +315,9 @@ the ExUnit invocation seed does not change the generated sweep.
 Focused commands, from the umbrella root:
 
 ```bash
-mix test apps/coding_agent/test/coding_agent/session/crash_model_test.exs \
-  apps/lemon_router/test/lemon_router/crash_model_test.exs \
-  apps/lemon_channels/test/lemon_channels/outbox_crash_model_test.exs --seed 1
+mix test apps/lemon_runtime/test/coding_agent/coding_agent/session/crash_model_test.exs \
+  apps/lemon_runtime/test/lemon_router/lemon_router/crash_model_test.exs \
+  apps/lemon_runtime/test/lemon_channels/lemon_channels/outbox_crash_model_test.exs --seed 1
 python3 scripts/check_crash_model_mutations.py
 ```
 
@@ -507,7 +507,7 @@ is missing fails in setup. Select only configured providers, for example
 `LEMON_TEST_ALLOW_LIVE_CREDENTIALS=1 scripts/test path apps/lemon_ai/test/integration_test.exs --only provider:anthropic`
 (also `openai`, `google`, `kimi`, and `all` for two or more providers);
 `apps/lemon_ai/test/provider_integration_test.exs` and
-`apps/coding_agent/test/coding_agent/agent_loop_integration_test.exs` need the
+`apps/lemon_runtime/test/coding_agent/coding_agent/agent_loop_integration_test.exs` need the
 `INTEGRATION_*` variables of `LemonAi.Test.IntegrationConfig`. The
 `provider:error_handling` cases use a loopback provider fixture (no external
 network or credentials) and run nightly.
@@ -516,11 +516,11 @@ The provider-backed automation proofs (`:automation_live`, `lemon_automation`)
 and the omp smoke (`:omp_live`) have no CI runner; they need operator
 credentials and run only on demand. Each fails, rather than passes, when its
 configuration is missing:
-`LEMON_TEST_ALLOW_LIVE_CREDENTIALS=1 LEMON_GOAL_JUDGE_MODEL=<provider/model> scripts/test path apps/lemon_automation/test/lemon_automation/goal_judge_router_live_test.exs --include integration`
+`LEMON_TEST_ALLOW_LIVE_CREDENTIALS=1 LEMON_GOAL_JUDGE_MODEL=<provider/model> scripts/test path apps/lemon_runtime/test/lemon_automation/lemon_automation/goal_judge_router_live_test.exs --include integration`
 (the kanban proof reads its variables from `kanban_dispatcher_live_test.exs`).
 
 The omp real-binary smoke (lifecycle, approvals bridge, parallel workers) is opt-in:
-`LEMON_OMP_LIVE=1 scripts/test path apps/lemon_omp/test/lemon_omp/live_smoke_test.exs`.
+`LEMON_OMP_LIVE=1 scripts/test path apps/lemon_runtime/test/lemon_omp/lemon_omp/live_smoke_test.exs`.
 It uses omp's own credentials and a zero-cost model, not Lemon provider keys.
 Every throwaway workspace pins auxiliary model roles to that same `:free` model
 and disables model fallback. Required-tool steps allow at most two attempts,
@@ -532,7 +532,7 @@ failures include attempt snapshots and an 8 KiB read-only tail of that smoke
 session's transcript. Treat these diagnostics as local test output, not an
 artifact to commit. Run the complete live file twice consecutively when changing
 this smoke, followed by `scripts/test path apps/lemon_omp/test`.
-See [omp verification](../apps/lemon_omp/AGENTS.md#verification) for overrides.
+See [omp verification](../apps/lemon_runtime/docs/lemon_omp/AGENTS.md#verification) for overrides.
 
 The remaining manual smoke scripts are not run by CI:
 `scripts/live_telegram_matrix.py` (with `scripts/telegram_driver.py`),
@@ -541,10 +541,10 @@ The remaining manual smoke scripts are not run by CI:
 `scripts/live_cron_runtime_restart_smoke.exs`. Despite its name,
 `live_provider_ownership_smoke.exs` uses fixture credentials and loopback HTTP
 only: it needs no provider login, approval or network call, and
-`apps/coding_agent/test/coding_agent/session/live_provider_ownership_test.exs`
+`apps/lemon_runtime/test/coding_agent/coding_agent/session/live_provider_ownership_test.exs`
 runs the same probe in the fast lane. MCP has no live smoke script: its
 client, transports and fixture server are covered by the deterministic
-`apps/lemon_skills/test/lemon_mcp` suite (`scripts/test path apps/lemon_skills/test/lemon_mcp`).
+`apps/lemon_runtime/test/lemon_skills/lemon_mcp` suite (`scripts/test path apps/lemon_runtime/test/lemon_skills/lemon_mcp`).
 
 ## Umbrella gotchas
 

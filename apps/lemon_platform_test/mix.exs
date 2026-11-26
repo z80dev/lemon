@@ -104,10 +104,10 @@ defmodule LemonPlatformTest.MixProject do
   end
 
   defp deps do
-    # lemon_channels is not published to hex, so PluginCase and its target
+    # lemon_runtime is not published to hex, so PluginCase and its target
     # exist only inside the umbrella (and in path dependencies on a checkout);
     # the Hex package excludes PluginCase.
-    channels = if @umbrella, do: [{:lemon_channels, in_umbrella: true}], else: []
+    channels = if @umbrella, do: [{:lemon_runtime, in_umbrella: true}], else: []
 
     lemon_deps([
       # One dep per behaviour/tool the kit provides, and every one is

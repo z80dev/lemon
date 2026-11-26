@@ -1,0 +1,67 @@
+defmodule LemonGateway.Sms.AvailabilityTest do
+  @moduledoc """
+  The SMS inbox, its listener and therefore the agent SMS tools exist only in
+  deployments with usable SMS ingress: webhook enabled and an auth token.
+  """
+  use ExUnit.Case, async: false
+
+  alias LemonGateway.Sms.Inbox
+
+  @env_vars ~w(TWILIO_AUTH_TOKEN LEMON_SMS_WEBHOOK_ENABLED LEMON_SMS_WEBHOOK_PORT)
+
+  setup do
+    LemonGateway.Test.AppIsolation.isolate_gateway([], system_env: @env_vars)
+    Enum.each(@env_vars, &System.delete_env/1)
+
+    :ok
+  end
+
+  defp boot_with_ingress do
+    Application.put_env(:lemon_core, :gateway_test_config, %{
+      max_concurrent_runs: 2,
+      ingress: %{enabled: true}
+    })
+
+    {:ok, _} = Application.ensure_all_started(:lemon_runtime)
+    assert is_pid(Process.whereis(LemonGateway.IngressSupervisor))
+  end
+
+  test "webhook/voice-only ingress (SMS not enabled) starts no inbox and offers no SMS tools" do
+    System.put_env("TWILIO_AUTH_TOKEN", "sms-test-token")
+    boot_with_ingress()
+
+    assert Process.whereis(Inbox) == nil
+    assert Process.whereis(LemonGateway.Sms.WebhookServer) == nil
+    refute Inbox.available?()
+  end
+
+  test "SMS enabled without an auth token starts neither inbox nor listener" do
+    System.put_env("LEMON_SMS_WEBHOOK_ENABLED", "true")
+    System.put_env("LEMON_SMS_WEBHOOK_PORT", "0")
+    boot_with_ingress()
+
+    assert Process.whereis(Inbox) == nil
+    assert Process.whereis(LemonGateway.Sms.WebhookServer) == nil
+    refute Inbox.available?()
+  end
+
+  test "SMS enabled with an auth token starts inbox and listener and is available" do
+    System.put_env("LEMON_SMS_WEBHOOK_ENABLED", "true")
+    System.put_env("LEMON_SMS_WEBHOOK_PORT", "0")
+    System.put_env("TWILIO_AUTH_TOKEN", "sms-test-token")
+    boot_with_ingress()
+
+    assert is_pid(Process.whereis(Inbox))
+    assert is_pid(Process.whereis(LemonGateway.Sms.WebhookServer))
+    assert Inbox.available?()
+  end
+
+  test "an inbox process alone (no listener) is not available" do
+    System.put_env("LEMON_SMS_WEBHOOK_ENABLED", "true")
+    System.put_env("TWILIO_AUTH_TOKEN", "sms-test-token")
+    {:ok, _} = Application.ensure_all_started(:lemon_runtime)
+    start_supervised!(Inbox)
+
+    refute Inbox.available?()
+  end
+end

@@ -311,7 +311,7 @@ executable path. Public status redacts absolute paths to command basenames.
 ## Supervised Session API
 
 The in-process session API is defined by
-[`LemonLsp.ServerManager`](../../apps/lemon_lsp/lib/lemon_lsp/server_manager.ex):
+[`LemonLsp.ServerManager`](../../apps/lemon_runtime/lib/lemon_lsp/server_manager.ex):
 start/initialize a session, open/change/close documents, send requests or
 notifications, and stop the session. It is not exposed as control-plane RPCs.
 
@@ -365,10 +365,10 @@ per document stay in-process for `document_diagnostics/2`.
 From the umbrella root:
 
 ```bash
-mix test apps/coding_agent/test/coding_agent/tools/lsp_diagnostics_test.exs \
-  apps/coding_agent/test/coding_agent/tools/lsp_test.exs \
-  apps/coding_agent/test/coding_agent/tools/lsp_clangd_test.exs \
-  apps/coding_agent/test/coding_agent/tools/lsp \
+mix test apps/lemon_runtime/test/coding_agent/coding_agent/tools/lsp_diagnostics_test.exs \
+  apps/lemon_runtime/test/coding_agent/coding_agent/tools/lsp_test.exs \
+  apps/lemon_runtime/test/coding_agent/coding_agent/tools/lsp_clangd_test.exs \
+  apps/lemon_runtime/test/coding_agent/coding_agent/tools/lsp \
   apps/lemon_lsp/test --seed 1
 ```
 

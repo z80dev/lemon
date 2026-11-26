@@ -107,12 +107,12 @@ defmodule Lemon.MixProject do
   # Runtime releases ship the local browser driver so a packaged install needs
   # only Node.js and Chrome, never a source checkout. The driver is rebuilt from
   # the lockfile on every release (a stale dist/ must not ship), and only its
-  # production dependencies are staged under lemon_browser's priv/driver, where
+  # production dependencies are staged under lemon_runtime's priv/driver, where
   # LemonBrowser.LocalServer resolves it.
   defp bundle_browser_driver(release) do
     client = Path.expand("clients/lemon-browser-node", __DIR__)
-    vsn = release.applications |> Map.fetch!(:lemon_browser) |> Keyword.fetch!(:vsn)
-    target = Path.join([release.path, "lib", "lemon_browser-#{vsn}", "priv", "driver"])
+    vsn = release.applications |> Map.fetch!(:lemon_runtime) |> Keyword.fetch!(:vsn)
+    target = Path.join([release.path, "lib", "lemon_runtime-#{vsn}", "priv", "driver"])
 
     npm!(client, ["ci", "--no-audit", "--no-fund"])
     npm!(client, ["run", "build"])

@@ -2,7 +2,7 @@
 
 `browser_*` tools let the agent drive a supervised browser session. The
 model-facing tools live in `CodingAgent.Tools.Browser`
-(`apps/coding_agent/lib/coding_agent/tools/browser.ex`); they call the
+(`apps/lemon_runtime/lib/coding_agent/tools/browser.ex`); they call the
 backend-neutral `LemonBrowser` facade in `apps/lemon_browser`. Page content,
 evaluated output, and downloads are external content and are returned as
 untrusted output. For the search/fetch tools and the shared web overview, see
@@ -96,7 +96,7 @@ npm --prefix clients/lemon-browser-node run build
 `lemon doctor` reports which prerequisite is missing under `browser.provider`.
 
 Environment variables read by `lemon_browser` (from
-`apps/lemon_browser/lib/lemon_browser/env.ex`):
+`apps/lemon_runtime/lib/lemon_browser/env.ex`):
 
 | Variable | Default | Purpose |
 | --- | --- | --- |

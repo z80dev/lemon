@@ -573,7 +573,7 @@ Management rows include `mcpConfigFingerprint`, a credential-free SHA-256
 binding of ordered complete private server definitions. This permits
 lost-update reconciliation without returning headers; optional-field omission
 differs from an explicit empty list. The exact compact-JSON algorithm is in
-the [control-plane method documentation](../../apps/lemon_control_plane/README.md).
+the [control-plane method documentation](../../apps/lemon_runtime/docs/lemon_control_plane/README.md).
 
 ### Discover on the bot's machine
 

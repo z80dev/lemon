@@ -1,7 +1,7 @@
 # Control-plane system methods
 
 Connect to the authenticated `/ws` endpoint and discover supported methods in
-`hello-ok.features.methods`. See the [control-plane guide](../../apps/lemon_control_plane/README.md)
+`hello-ok.features.methods`. See the [control-plane guide](../../apps/lemon_runtime/docs/lemon_control_plane/README.md)
 for framing, authentication and the domain-specific method reference.
 
 ## HTTP and protocol errors

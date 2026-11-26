@@ -71,12 +71,12 @@ Tool-specific resource limits are not additional top-level conversation queues.
 
 Source anchors for review (paths relative to the repository root):
 
-- `apps/lemon_router/lib/lemon_router/{run_orchestrator,session_coordinator,session_transitions,session_coordinator_supervisor,run_starter,run_process,application}.ex`
-- `apps/lemon_router/lib/lemon_router/{coalescer_ingress,stream_coalescer,tool_status_coalescer}.ex`
-- `apps/lemon_router/lib/lemon_router/{slots,engine_session_claim,run_completion}.ex`
+- `apps/lemon_runtime/lib/lemon_router/{run_orchestrator,session_coordinator,session_transitions,session_coordinator_supervisor,run_starter,run_process,application}.ex`
+- `apps/lemon_runtime/lib/lemon_router/{coalescer_ingress,stream_coalescer,tool_status_coalescer}.ex`
+- `apps/lemon_runtime/lib/lemon_router/{slots,engine_session_claim,run_completion}.ex`
 - `apps/lemon_core/lib/lemon_core/config/gateway.ex`
-- `apps/coding_agent/lib/coding_agent/{application,lane_queue,parallel,budget_tracker,budget_enforcer,process_manager}.ex`
-- `apps/coding_agent/lib/coding_agent/execution_node/worker.ex`
+- `apps/lemon_runtime/lib/coding_agent/{application,lane_queue,parallel,budget_tracker,budget_enforcer,process_manager}.ex`
+- `apps/lemon_runtime/lib/coding_agent/execution_node/worker.ex`
 - `apps/lemon_ai/lib/lemon_ai/call_dispatcher.ex` and `call_dispatcher/slots.ex`
 
 ## Acceptance, cancellation and named nodes

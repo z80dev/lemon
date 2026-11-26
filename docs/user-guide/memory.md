@@ -245,7 +245,7 @@ Managed queries accept at most 512 Unicode codepoints / 2,048 UTF-8 bytes.
 Scoped querying uses the owning index and full accepted preference facts, not
 only the newest summaries or clipped previews. A legitimate match may not contain
 the query in its redacted preview; clients must preserve that native match.
-See the [control-plane method contract](../../apps/lemon_control_plane/README.md#profile-memory)
+See the [control-plane method contract](../../apps/lemon_runtime/docs/lemon_control_plane/README.md#profile-memory)
 for exact parameters, result shapes, limits, and node invocation behavior.
 
 ### Moving memory to another attached machine
@@ -287,7 +287,7 @@ A definite failure — the destination changed after the preview
 lock was busy — leaves the destination untouched, removes its staging files and
 reports that reason. The same mutation ID can then be previewed and applied
 again; only an unknown outcome stays pending.
-See [the transfer contract](../../apps/lemon_control_plane/README.md#copying-scoped-memory-before-moving-a-profile)
+See [the transfer contract](../../apps/lemon_runtime/docs/lemon_control_plane/README.md#copying-scoped-memory-before-moving-a-profile)
 for exact preview/confirmation fields and bounds.
 
 ### Retention and pruning

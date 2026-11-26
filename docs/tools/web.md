@@ -247,7 +247,7 @@ surfaces can render these updates as browser child actions while the supervised
 request is running.
 
 The deterministic browser proof lives in
-`apps/coding_agent/test/coding_agent/tools/browser_test.exs`. It drives a
+`apps/lemon_runtime/test/coding_agent/coding_agent/tools/browser_test.exs`. It drives a
 local `data:` page through `browser_navigate`, `browser_snapshot`,
 `browser_wait_for_selector`, `browser_evaluate`, `browser_hover`,
 `browser_select_option`, `browser_upload_file`, `browser_download`,

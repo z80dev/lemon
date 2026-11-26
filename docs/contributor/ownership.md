@@ -39,7 +39,7 @@ table in the root [AGENTS.md](../../AGENTS.md#ownership-and-app-guides).
 /apps/lemon_core/lib/lemon_core/run_outcome.ex          memory
 /apps/lemon_core/lib/lemon_core/events/routing_feedback.ex  memory
 /apps/lemon_memory/**                                   memory
-/apps/lemon_router/lib/lemon_router/routing_feedback*   memory
+/apps/lemon_runtime/lib/lemon_router/routing_feedback*   memory
 /apps/lemon_skills/**                                   skills
 /apps/coding_agent/**                                   agent
 /apps/lemon_agent/**                                    agent
@@ -66,7 +66,7 @@ affects another:
 | `/mix.exs` | runtime, release |
 | `/README.md` | docs, runtime |
 | `/.github/CODEOWNERS` | release, runtime |
-| `/apps/lemon_router/lib/lemon_router/model_selection.ex` | agent, memory |
+| `/apps/lemon_runtime/lib/lemon_router/model_selection.ex` | agent, memory |
 | `/.github/workflows/**` | release, runtime |
 
 ## Escalation rules

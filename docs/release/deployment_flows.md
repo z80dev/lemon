@@ -287,8 +287,8 @@ this table drift apart. Both profiles also start `exqlite`, `sentry` and `finch`
 
 | Profile | Apps | Use case |
 |---|---|---|
-| `lemon_runtime_min` | `lemon_browser`, `lemon_media`, `lemon_lsp`, `lemon_omp`, `lemon_computer_use`, `lemon_skills`, `coding_agent`, `lemon_gateway`, `lemon_cli`, `lemon_router`, `lemon_honcho`, `lemon_channels`, `lemon_automation`, `lemon_control_plane` | Headless / API-only server: the full runtime without the web UI |
-| `lemon_runtime_full` | the minimal runtime plus the web UI: `lemon_browser`, `lemon_media`, `lemon_lsp`, `lemon_omp`, `lemon_computer_use`, `lemon_skills`, `coding_agent`, `lemon_gateway`, `lemon_cli`, `lemon_router`, `lemon_honcho`, `lemon_channels`, `lemon_automation`, `lemon_control_plane`, `lemon_web` | Full local runtime with UI |
+| `lemon_runtime_min` | `lemon_cli`, `lemon_runtime`, `lemon_computer_use`, `lemon_honcho` | Headless / API-only server: the full runtime without the web UI |
+| `lemon_runtime_full` | the minimal runtime plus the web UI: `lemon_cli`, `lemon_runtime`, `lemon_computer_use`, `lemon_honcho`, `lemon_web` | Full local runtime with UI |
 | `lemon_tui` | `tui/bin/lemon-tui` | Bun-compiled client pseudo-profile, not a BEAM release |
 | `lemon_bot` | `bot/bin/lemon-bot`, packaged web build | Standalone Bun-compiled backend; not a BEAM release (see `docs/release/versioning_and_channels.md`) |
 

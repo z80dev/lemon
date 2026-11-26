@@ -97,7 +97,7 @@ steps.
       `scripts/live_discord_matrix.py`, `scripts/live_provider_fallback_smoke.exs`,
       `scripts/live_provider_ownership_smoke.exs` (loopback fixtures only), or
       `scripts/live_cron_runtime_restart_smoke.exs`. MCP has no live smoke
-      script; its client and transports are covered by `apps/lemon_skills/test/lemon_mcp`.
+      script; its client and transports are covered by `apps/lemon_runtime/test/lemon_skills/lemon_mcp`.
 - [ ] Run `scripts/verify_docs_site`. It installs docs dependencies in a temp
       copy, builds the VitePress site, and
       checks markdown links without leaving generated artifacts in the repo.

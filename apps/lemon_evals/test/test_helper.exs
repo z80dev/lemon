@@ -14,5 +14,5 @@ if build_path = System.get_env("MIX_BUILD_PATH") do
 end
 
 CodingAgent.Config.ensure_dirs!()
-Application.ensure_all_started(:lemon_skills)
-{:ok, _} = Application.ensure_all_started(:coding_agent)
+Application.ensure_all_started(:lemon_runtime)
+{:ok, _} = Application.ensure_all_started(:lemon_runtime)

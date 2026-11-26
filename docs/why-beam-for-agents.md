@@ -42,7 +42,7 @@ agent runtimes have quietly become that system.
 
 ### A conversation is a process, not a dict entry
 
-[`LemonRouter.RunProcess`](../apps/lemon_router/lib/lemon_router/run_process.ex) is a
+[`LemonRouter.RunProcess`](../apps/lemon_runtime/lib/lemon_router/run_process.ex) is a
 GenServer that owns exactly one run, addressed
 by `{:via, Registry, {LemonRouter.RunRegistry, run_id}}`. Abort state, the watchdog timer,
 the metadata snapshot, the Bus subscription — all of it is ordinary process state. There is
@@ -57,7 +57,7 @@ Three properties follow, and they are the actual reason this matters:
 - *A heap per process.* A conversation carrying a 200k-token history garbage-collects on
   its own heap. Nothing stops the world.
 - *Admission control instead of degradation.* The run `DynamicSupervisor` caps concurrent runs
-  ([`LemonRouter.Application.start/2`](../apps/lemon_router/lib/lemon_router/application.ex),
+  ([`LemonRouter.Application.start/2`](../apps/lemon_runtime/lib/lemon_router/application.ex),
   default 500) and returns `{:error, :max_children}` at the limit rather than accepting
   work it will serve badly.
 
@@ -67,12 +67,12 @@ The interesting question is never "restart on crash." It is *what* to restart, a
 BEAM makes you answer it in one visible line.
 
 Run processes are started `restart: :temporary`
-([`LemonRouter.RunProcess.child_spec/1`](../apps/lemon_router/lib/lemon_router/run_process.ex)). A
+([`LemonRouter.RunProcess.child_spec/1`](../apps/lemon_runtime/lib/lemon_router/run_process.ex)). A
 crashed run is deliberately *not* restarted, because replaying an LLM turn replays its
 tool calls, and those wrote files and sent messages. The supervisor still receives the
 exit, the Registry entry still disappears, monitors still fire — I get the cleanup without
 the duplication. Compare channel adapters, which run `:one_for_one` under a
-DynamicSupervisor (`LemonChannels.AdapterSupervisor` in [`LemonChannels.Application`](../apps/lemon_channels/lib/lemon_channels/application.ex)):
+DynamicSupervisor (`LemonChannels.AdapterSupervisor` in [`LemonChannels.Application`](../apps/lemon_runtime/lib/lemon_channels/application.ex)):
 a dropped Telegram connection *should* come back, because reconnecting is idempotent. The
 idempotency argument lives in the supervision strategy, where a reviewer can find it.
 
@@ -88,21 +88,21 @@ framework.
 ### Backpressure and at-most-once are process-shaped
 
 The outbound path is a bounded queue with an explicit rejection: 5,000 messages
-by default ([`LemonChannels.Outbox`](../apps/lemon_channels/lib/lemon_channels/outbox.ex)),
+by default ([`LemonChannels.Outbox`](../apps/lemon_runtime/lib/lemon_channels/outbox.ex)),
 and past that, `{:error, :queue_full}` plus a telemetry event carrying the depth
 (`[:lemon, :channels, :outbox, :rejected]`; see [telemetry](telemetry.md)). Rate limiting and
 deduplication are separate processes, so a wedged delivery cannot take the accounting with
 it. Delivery is keyed by an idempotency key, and repeat sends return `{:error, :duplicate}`
 rather than a second message to the user.
 
-The contract on [`LemonChannels.Outbox.enqueue/2`](../apps/lemon_channels/lib/lemon_channels/outbox.ex) is
+The contract on [`LemonChannels.Outbox.enqueue/2`](../apps/lemon_runtime/lib/lemon_channels/outbox.ex) is
 the part I would point at in an interview. When `enqueue` times out, the message may still
 be in the GenServer's mailbox and may still be delivered — so the caller gets
 `{:outcome_unknown, :enqueue_timeout}`, explicitly *ambiguous*, not *failed*. You can only write that
 comment in a runtime where you know exactly where the message is.
 
 Single-flight per session is a unique-key Registry
-([`lemon_router/application.ex`](../apps/lemon_router/lib/lemon_router/application.ex)):
+([`lemon_router/application.ex`](../apps/lemon_runtime/lib/lemon_router/application.ex)):
 each `RunProcess` registers its own session key during initialization, so two live runs
 cannot hold the same key. The name is released when its owner dies, without coordinator
 cleanup or a lock TTL. A restarted coordinator discovers the surviving owner through
@@ -113,7 +113,7 @@ What happens to the second message instead of being dropped is the job of
 modes (`:followup`, `:steer`, `:steer_backlog`, `:redirect`, `:collect`, `:interrupt`).
 Redirect replaces only the active model request while keeping completed tool work; steer
 does not cancel that request. The decisions themselves live
-in [`session_transitions.ex`](../apps/lemon_router/lib/lemon_router/session_transitions.ex)
+in [`session_transitions.ex`](../apps/lemon_runtime/lib/lemon_router/session_transitions.ex)
 as a pure reducer; the process only performs the I/O the reducer asks for.
 
 Provider failure is isolated the same way: a circuit breaker and a concurrency cap per
@@ -127,7 +127,7 @@ would otherwise have served OpenAI traffic.
 Because every run and every conversation is a named process, a stuck agent is a thing you
 can attach to: `:observer`, `Process.info/2`, a remote shell into production, message-queue
 depth per conversation. The idle watchdog
-([`LemonRouter.RunProcess.Watchdog`](../apps/lemon_router/lib/lemon_router/run_process/watchdog.ex))
+([`LemonRouter.RunProcess.Watchdog`](../apps/lemon_runtime/lib/lemon_router/run_process/watchdog.ex))
 and the bounded, drop-strategy-configurable event stream
 ([`LemonAi.EventStream`](../apps/lemon_ai/lib/lemon_ai/event_stream.ex)) are cheap to
 build on top of that, but the inspectability is the primitive.

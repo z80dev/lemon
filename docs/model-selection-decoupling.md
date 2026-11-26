@@ -122,7 +122,7 @@ delegate to `ModelCatalog`.
   or channel prefers) are `LemonCore.PolicyStore` chat rows resolved by
   `PolicyStore.resolve_chat/1`; `apps/lemon_channels` only renders them and
   never reimplements provider/credential lookups.
-- `apps/lemon_router/lib/lemon_router/model_selection.ex` is intentionally
+- `apps/lemon_runtime/lib/lemon_router/model_selection.ex` is intentionally
   separate from provider/credential lookup: it applies top-level model
   precedence and returns the resolved model. It no longer maps model strings
   to runner identities or consults an engine catalog. Subagent delegation is
@@ -180,7 +180,7 @@ are deferred to a later phase, since migrating them is not purely mechanical
 (each has provider-specific request-shaping logic beyond "what's
 available"):
 
-- `apps/coding_agent/lib/coding_agent/session/model_resolver.ex` and
+- `apps/lemon_runtime/lib/coding_agent/session/model_resolver.ex` and
   `provider_fallback.ex` — per-session model resolution and the live
   fallback-chain walk (which provider to actually try next after a
   failure), as opposed to `ModelCatalog`'s "what's pickable" snapshot.

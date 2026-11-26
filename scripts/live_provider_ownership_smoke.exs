@@ -4,7 +4,7 @@
 # apps/coding_agent/test/coding_agent/session/live_provider_ownership_test.exs.
 # MIX_ENV=test mix run --no-compile --no-start scripts/live_provider_ownership_smoke.exs
 Code.require_file(
-  "../apps/coding_agent/test/support/probes/live_provider_ownership_probe.exs",
+  "../apps/lemon_runtime/test/support/coding_agent/probes/live_provider_ownership_probe.exs",
   __DIR__
 )
 
@@ -15,7 +15,7 @@ root =
 
 try do
   LiveProviderOwnershipProbe.sandbox(root, fn ->
-    {:ok, _} = Application.ensure_all_started(:coding_agent)
+    {:ok, _} = Application.ensure_all_started(:lemon_runtime)
 
     scenarios = [
       :idle_missing,

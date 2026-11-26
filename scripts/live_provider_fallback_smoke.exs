@@ -6,7 +6,7 @@ unless System.get_env("LEMON_SECRETS_MASTER_KEY") do
   end
 end
 
-Application.ensure_all_started(:coding_agent)
+Application.ensure_all_started(:lemon_runtime)
 
 defmodule LemonScripts.LiveProviderFallbackSmoke do
   alias LemonAi.Types.{Context, StreamOptions, UserMessage}

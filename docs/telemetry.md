@@ -53,9 +53,9 @@ including unknown methods and caught callback failures:
 
 | Event | Measurements | Metadata | Emitter |
 | --- | --- | --- | --- |
-| `[:lemon, :control_plane, :method, :start]` | `system_time` (native) | `method` | [`emit_method/3`](../apps/lemon_control_plane/lib/lemon_control_plane/methods/registry.ex) |
-| `[:lemon, :control_plane, :method, :stop]` | `duration` (native) | `method`, `outcome: :ok \| :error \| :exception` | [`emit_method/3`](../apps/lemon_control_plane/lib/lemon_control_plane/methods/registry.ex) |
-| `[:lemon, :control_plane, :method, :exception]` | `count: 1` | `method`, `class` (exception module or catch kind) | [`LemonControlPlane.Methods.Registry.report_failure/2`](../apps/lemon_control_plane/lib/lemon_control_plane/methods/registry.ex) |
+| `[:lemon, :control_plane, :method, :start]` | `system_time` (native) | `method` | [`emit_method/3`](../apps/lemon_runtime/lib/lemon_control_plane/methods/registry.ex) |
+| `[:lemon, :control_plane, :method, :stop]` | `duration` (native) | `method`, `outcome: :ok \| :error \| :exception` | [`emit_method/3`](../apps/lemon_runtime/lib/lemon_control_plane/methods/registry.ex) |
+| `[:lemon, :control_plane, :method, :exception]` | `count: 1` | `method`, `class` (exception module or catch kind) | [`LemonControlPlane.Methods.Registry.report_failure/2`](../apps/lemon_runtime/lib/lemon_control_plane/methods/registry.ex) |
 
 Method labels are registered names of at most 128 bytes, or `:unknown`; arbitrary
 request method strings are never reflected into telemetry. Parameters, auth
@@ -70,9 +70,9 @@ killed during dispatch may have a start without a stop.
 | `[:lemon, :process_group, :start]` | `count: 1` | `scope: :group \| :process` | [`LemonCore.ProcessGroup.terminate/2`](../apps/lemon_core/lib/lemon_core/process_group.ex) |
 | `[:lemon, :process_group, :stop]` | `count: 1`, `duration` (native) | `scope`, `outcome: :terminated \| :signaled` | [`LemonCore.ProcessGroup.terminate/2`](../apps/lemon_core/lib/lemon_core/process_group.ex) |
 | `[:lemon, :process_group, :failure]` | `count: 1`, `duration` (native) | `scope`, `outcome: :alive \| :unobservable` | [`LemonCore.ProcessGroup.terminate/2`](../apps/lemon_core/lib/lemon_core/process_group.ex) |
-| `[:lemon, :process_session, :start]` | `count: 1`, `duration` (native) | `mode: :managed \| :oneshot`, `outcome: :running` | [`lifecycle_event/4`](../apps/coding_agent/lib/coding_agent/process_session.ex) in `CodingAgent.ProcessSession` |
-| `[:lemon, :process_session, :failure]` | `count: 1`, `duration` (native) | `mode`, `outcome: :startup_failed` | [`lifecycle_event/4`](../apps/coding_agent/lib/coding_agent/process_session.ex) |
-| `[:lemon, :process_session, :stop]` | `count: 1`, `duration` (native) | `mode`, `outcome: :stopped \| :owner_failed` | [`lifecycle_event/4`](../apps/coding_agent/lib/coding_agent/process_session.ex) |
+| `[:lemon, :process_session, :start]` | `count: 1`, `duration` (native) | `mode: :managed \| :oneshot`, `outcome: :running` | [`lifecycle_event/4`](../apps/lemon_runtime/lib/coding_agent/process_session.ex) in `CodingAgent.ProcessSession` |
+| `[:lemon, :process_session, :failure]` | `count: 1`, `duration` (native) | `mode`, `outcome: :startup_failed` | [`lifecycle_event/4`](../apps/lemon_runtime/lib/coding_agent/process_session.ex) |
+| `[:lemon, :process_session, :stop]` | `count: 1`, `duration` (native) | `mode`, `outcome: :stopped \| :owner_failed` | [`lifecycle_event/4`](../apps/lemon_runtime/lib/coding_agent/process_session.ex) |
 
 Process-group events describe termination attempts, not workload launches.
 Process-scoped `:signaled` means signal acknowledgement, not verified exit;
@@ -304,18 +304,18 @@ persisted `:run_started` and `:run_completed` records are also queryable.
 
 | Event | Measurements | Metadata | Emitter |
 |---|---|---|---|
-| `[:lemon, :run, :submit]` | `count: 1` | `session_key`, `origin`, `engine` | [`LemonCore.Telemetry.run_submit/3`](../apps/lemon_core/lib/lemon_core/telemetry.ex), called from [`LemonRouter.RunOrchestrator`](../apps/lemon_router/lib/lemon_router/run_orchestrator.ex) when a submission is accepted |
-| `[:lemon, :run, :start]` | `ts_ms` | `run_id`, `session_key`, `engine`, `origin` | [`LemonCore.Telemetry.run_start/2`](../apps/lemon_core/lib/lemon_core/telemetry.ex), called by [`LemonRouter.RunProcess`](../apps/lemon_router/lib/lemon_router/run_process.ex) when starting the executor |
-| `[:lemon, :run, :first_token]` | `latency_ms` | `run_id` | [`LemonCore.Telemetry.run_first_token/2`](../apps/lemon_core/lib/lemon_core/telemetry.ex), called by [`LemonRouter.RunProcess`](../apps/lemon_router/lib/lemon_router/run_process.ex) on the first executor delta |
-| `[:lemon, :run, :stop]` | `duration_ms`, `ok` (boolean) | `run_id`, `session_key`, `engine` | [`LemonRouter.RunCompletion.finalize/3`](../apps/lemon_router/lib/lemon_router/run_completion.ex) after writing the terminal record, including synthetic completions |
-| `[:lemon, :router, :run_abort_tombstone, :registered]` | `count: 1` | bounded `reason` label | [`emit_abort_tombstone_telemetry/2`](../apps/lemon_router/lib/lemon_router/run_orchestrator.ex) in `LemonRouter.RunOrchestrator`, when a fixed run ID is marked aborted at the serialized submission boundary |
-| `[:lemon, :router, :run_abort_tombstone, :submission_rejected]` | `count: 1` | bounded `reason` label | [`emit_abort_tombstone_telemetry/2`](../apps/lemon_router/lib/lemon_router/run_orchestrator.ex), when a later submission is rejected by that tombstone |
+| `[:lemon, :run, :submit]` | `count: 1` | `session_key`, `origin`, `engine` | [`LemonCore.Telemetry.run_submit/3`](../apps/lemon_core/lib/lemon_core/telemetry.ex), called from [`LemonRouter.RunOrchestrator`](../apps/lemon_runtime/lib/lemon_router/run_orchestrator.ex) when a submission is accepted |
+| `[:lemon, :run, :start]` | `ts_ms` | `run_id`, `session_key`, `engine`, `origin` | [`LemonCore.Telemetry.run_start/2`](../apps/lemon_core/lib/lemon_core/telemetry.ex), called by [`LemonRouter.RunProcess`](../apps/lemon_runtime/lib/lemon_router/run_process.ex) when starting the executor |
+| `[:lemon, :run, :first_token]` | `latency_ms` | `run_id` | [`LemonCore.Telemetry.run_first_token/2`](../apps/lemon_core/lib/lemon_core/telemetry.ex), called by [`LemonRouter.RunProcess`](../apps/lemon_runtime/lib/lemon_router/run_process.ex) on the first executor delta |
+| `[:lemon, :run, :stop]` | `duration_ms`, `ok` (boolean) | `run_id`, `session_key`, `engine` | [`LemonRouter.RunCompletion.finalize/3`](../apps/lemon_runtime/lib/lemon_router/run_completion.ex) after writing the terminal record, including synthetic completions |
+| `[:lemon, :router, :run_abort_tombstone, :registered]` | `count: 1` | bounded `reason` label | [`emit_abort_tombstone_telemetry/2`](../apps/lemon_runtime/lib/lemon_router/run_orchestrator.ex) in `LemonRouter.RunOrchestrator`, when a fixed run ID is marked aborted at the serialized submission boundary |
+| `[:lemon, :router, :run_abort_tombstone, :submission_rejected]` | `count: 1` | bounded `reason` label | [`emit_abort_tombstone_telemetry/2`](../apps/lemon_runtime/lib/lemon_router/run_orchestrator.ex), when a later submission is rejected by that tombstone |
 
 ### Cron — `[:lemon, :cron, ...]`
 
 | Event | Measurements | Metadata | Emitter |
 |---|---|---|---|
-| `[:lemon, :cron, :tick]` | `job_count` | `%{}` (empty) | [`LemonCore.Telemetry.cron_tick/1`](../apps/lemon_core/lib/lemon_core/telemetry.ex), called from [`LemonAutomation.CronManager`](../apps/lemon_automation/lib/lemon_automation/cron_manager.ex) once per scheduler tick as a liveness heartbeat with the count of registered jobs |
+| `[:lemon, :cron, :tick]` | `job_count` | `%{}` (empty) | [`LemonCore.Telemetry.cron_tick/1`](../apps/lemon_core/lib/lemon_core/telemetry.ex), called from [`LemonAutomation.CronManager`](../apps/lemon_runtime/lib/lemon_automation/cron_manager.ex) once per scheduler tick as a liveness heartbeat with the count of registered jobs |
 
 Cron terminalization, retry reconstruction, and Kanban hard-stop lease reclaim
 do not add telemetry events. Their restart-safe
@@ -365,8 +365,8 @@ counts one `run`, one `batch`, and one `steps`. They measure caller usage, not
 child-session count. Speculative attempts count separately even when later
 discarded; ineligible items that never attempt an early launch do not count.
 The separately exposed `wait` tool is not a `task` action and is not counted.
-Emit sites are [`Task`](../apps/coding_agent/lib/coding_agent/tools/task.ex)
-and [`Speculation`](../apps/coding_agent/lib/coding_agent/tools/task/speculation.ex),
+Emit sites are [`Task`](../apps/lemon_runtime/lib/coding_agent/tools/task.ex)
+and [`Speculation`](../apps/lemon_runtime/lib/coding_agent/tools/task/speculation.ex),
 through the bounded task telemetry helper.
 
 `outcome` is `:ok` for a normal return, `:error` for a returned error or an
@@ -435,13 +435,13 @@ the per-action keep/move/delete decisions in #604 remain operator/user work.
 
 | Event | Measurements | Metadata | Emitter |
 |---|---|---|---|
-| `[:lemon, :channels, :inbound]` | `count: 1` | `channel_id`, `account_id`, `peer_kind`, `agent_id` | [`LemonCore.Telemetry.channel_inbound/2`](../apps/lemon_core/lib/lemon_core/telemetry.ex), called from [`LemonChannels.Runtime`](../apps/lemon_channels/lib/lemon_channels/runtime.ex) on each normalized inbound message |
-| `[:lemon, :channels, :dispatch]` | `count: 1`, `duration` (native) | `channel_id`, `account_id`, `kind`, `intent_id`, `run_id`, `session_key`, `ok` (boolean) | [`observe/3`](../apps/lemon_channels/lib/lemon_channels/dispatcher.ex), after every `LemonChannels.Dispatcher.dispatch/1` — fires for both success and `{:error, _}`, check `ok`. Its bus twin is the `:channel_delivery` event on the `channels` topic (see [bus events](platform/bus-events.md)) |
-| `[:lemon, :channels, :outbox, :queue]` | `depth`, `max_queue_size`, `count: 1` | caller map plus `event` (`:enqueued`, and other queue transitions) | [`emit_queue_depth_telemetry/3`](../apps/lemon_channels/lib/lemon_channels/outbox.ex) in `LemonChannels.Outbox` |
-| `[:lemon, :channels, :outbox, :rejected]` | `count: 1`, `queue_depth`, `max_queue_size` | `reason: :queue_full`, `channel_id`, `account_id`, `chunk_count` | [`LemonChannels.Outbox.handle_call/3`](../apps/lemon_channels/lib/lemon_channels/outbox.ex), when the bounded queue refuses work |
-| `[:lemon, :channels, :deliver, :start]` | `system_time` | `channel_id`, `account_id`, `chunk_index` | [`do_deliver/1`](../apps/lemon_channels/lib/lemon_channels/outbox.ex) |
-| `[:lemon, :channels, :deliver, :stop]` | `duration` (native) | delivery meta plus `ok` (boolean) | [`do_deliver/1`](../apps/lemon_channels/lib/lemon_channels/outbox.ex); fires for both success and `{:error, _}` — check `ok` |
-| `[:lemon, :channels, :deliver, :exception]` | `duration` (native) | delivery meta plus `kind: :exception`, `reason`, `stacktrace` | [`do_deliver/1`](../apps/lemon_channels/lib/lemon_channels/outbox.ex), only when the plugin raises |
+| `[:lemon, :channels, :inbound]` | `count: 1` | `channel_id`, `account_id`, `peer_kind`, `agent_id` | [`LemonCore.Telemetry.channel_inbound/2`](../apps/lemon_core/lib/lemon_core/telemetry.ex), called from [`LemonChannels.Runtime`](../apps/lemon_runtime/lib/lemon_channels/runtime.ex) on each normalized inbound message |
+| `[:lemon, :channels, :dispatch]` | `count: 1`, `duration` (native) | `channel_id`, `account_id`, `kind`, `intent_id`, `run_id`, `session_key`, `ok` (boolean) | [`observe/3`](../apps/lemon_runtime/lib/lemon_channels/dispatcher.ex), after every `LemonChannels.Dispatcher.dispatch/1` — fires for both success and `{:error, _}`, check `ok`. Its bus twin is the `:channel_delivery` event on the `channels` topic (see [bus events](platform/bus-events.md)) |
+| `[:lemon, :channels, :outbox, :queue]` | `depth`, `max_queue_size`, `count: 1` | caller map plus `event` (`:enqueued`, and other queue transitions) | [`emit_queue_depth_telemetry/3`](../apps/lemon_runtime/lib/lemon_channels/outbox.ex) in `LemonChannels.Outbox` |
+| `[:lemon, :channels, :outbox, :rejected]` | `count: 1`, `queue_depth`, `max_queue_size` | `reason: :queue_full`, `channel_id`, `account_id`, `chunk_count` | [`LemonChannels.Outbox.handle_call/3`](../apps/lemon_runtime/lib/lemon_channels/outbox.ex), when the bounded queue refuses work |
+| `[:lemon, :channels, :deliver, :start]` | `system_time` | `channel_id`, `account_id`, `chunk_index` | [`do_deliver/1`](../apps/lemon_runtime/lib/lemon_channels/outbox.ex) |
+| `[:lemon, :channels, :deliver, :stop]` | `duration` (native) | delivery meta plus `ok` (boolean) | [`do_deliver/1`](../apps/lemon_runtime/lib/lemon_channels/outbox.ex); fires for both success and `{:error, _}` — check `ok` |
+| `[:lemon, :channels, :deliver, :exception]` | `duration` (native) | delivery meta plus `kind: :exception`, `reason`, `stacktrace` | [`do_deliver/1`](../apps/lemon_runtime/lib/lemon_channels/outbox.ex), only when the plugin raises |
 
 ### Router execution permits
 
@@ -529,7 +529,7 @@ The disposable helper obtained the host-configured credential in-process with
 `api_key` with `api_key_authoritative: true`. It started only `:lemon_ai` and
 `:req`, avoiding runtime listeners. Because baseline prebuilt modules initially
 showed candidate behavior, each final run explicitly loaded its checkout's
-`apps/coding_agent/lib/coding_agent/system_prompt/environment.ex` with
+`apps/lemon_runtime/lib/coding_agent/system_prompt/environment.ex` with
 `Code.compile_file/1`. This compiled one source module in-memory, not an umbrella
 build. Exact invocation forms below substitute shell variables for private
 checkout and fixture locations:
@@ -625,7 +625,7 @@ callers must pass `StreamOptions.session_id`; the library does not invent one.
 
 | Event | Measurements | Metadata | Emitter |
 |---|---|---|---|
-| `[:lemon, :control_plane, :event_bridge, :broadcast]` | `count: 1`, `recipients` | `event`, `recipients` | [`dispatch_event/3`](../apps/lemon_control_plane/lib/lemon_control_plane/event_bridge.ex) in `LemonControlPlane.EventBridge`, once per fanned-out event before delivery to its recipients |
+| `[:lemon, :control_plane, :event_bridge, :broadcast]` | `count: 1`, `recipients` | `event`, `recipients` | [`dispatch_event/3`](../apps/lemon_runtime/lib/lemon_control_plane/event_bridge.ex) in `LemonControlPlane.EventBridge`, once per fanned-out event before delivery to its recipients |
 
 ### Configuration and hot reload — `[:lemon, :config | :reload, ...]`
 
@@ -642,18 +642,18 @@ callers must pass `StreamOptions.session_id`; the library does not invent one.
 
 | Event | Measurements | Metadata | Emitter |
 |---|---|---|---|
-| `[:coding_agent, :extension, :tool, :start]` | `count: 1` | tool identity | [`run_extension_tool/4`](../apps/coding_agent/lib/coding_agent/tool_registry.ex) in `CodingAgent.ToolRegistry` |
-| `[:coding_agent, :extension, :tool, :stop]` | `count: 1`, `duration_us` | tool identity plus `status` | [`run_extension_tool/4`](../apps/coding_agent/lib/coding_agent/tool_registry.ex) |
-| `[:coding_agent, :extension, :tool, :exception]` | `count: 1`, `duration_us` | tool identity plus `kind`, `error_type` | [`run_extension_tool/4`](../apps/coding_agent/lib/coding_agent/tool_registry.ex), for raised exceptions and caught throws/exits; both re-raise |
-| `[:coding_agent, :tool_call, :name_normalized]` | `system_time` | `original_name`, `matched_tool_name` | [`CodingAgent.ToolRegistry.get_tool/3`](../apps/coding_agent/lib/coding_agent/tool_registry.ex). Shares its metadata keys with the `[:lemon_agent, ...]` event of the same leaf name |
+| `[:coding_agent, :extension, :tool, :start]` | `count: 1` | tool identity | [`run_extension_tool/4`](../apps/lemon_runtime/lib/coding_agent/tool_registry.ex) in `CodingAgent.ToolRegistry` |
+| `[:coding_agent, :extension, :tool, :stop]` | `count: 1`, `duration_us` | tool identity plus `status` | [`run_extension_tool/4`](../apps/lemon_runtime/lib/coding_agent/tool_registry.ex) |
+| `[:coding_agent, :extension, :tool, :exception]` | `count: 1`, `duration_us` | tool identity plus `kind`, `error_type` | [`run_extension_tool/4`](../apps/lemon_runtime/lib/coding_agent/tool_registry.ex), for raised exceptions and caught throws/exits; both re-raise |
+| `[:coding_agent, :tool_call, :name_normalized]` | `system_time` | `original_name`, `matched_tool_name` | [`CodingAgent.ToolRegistry.get_tool/3`](../apps/lemon_runtime/lib/coding_agent/tool_registry.ex). Shares its metadata keys with the `[:lemon_agent, ...]` event of the same leaf name |
 
 ### Session lifecycle counters and tool intents — `[:coding_agent, ...]`
 
 | Event | Measurements | Metadata | Emitter |
 |---|---|---|---|
-| `[:coding_agent, :session, :environment_capture]` | `count: 1` | `session_id` | [`lifecycle_observation/2`](../apps/coding_agent/lib/coding_agent/session_manager.ex) in `CodingAgent.SessionManager` |
-| `[:coding_agent, :session, :journal_load]` | `count: 1` | `session_id` | [`lifecycle_observation/2`](../apps/coding_agent/lib/coding_agent/session_manager.ex) |
-| `[:coding_agent, :tool_intent, :stop]` | `duration_us` (digest, owner queueing, append and sync; not tool execution) | `effect`, `status: :ok \| :error` | [`record_locally/6`](../apps/coding_agent/lib/coding_agent/tool_intent.ex) in `CodingAgent.ToolIntent` |
+| `[:coding_agent, :session, :environment_capture]` | `count: 1` | `session_id` | [`lifecycle_observation/2`](../apps/lemon_runtime/lib/coding_agent/session_manager.ex) in `CodingAgent.SessionManager` |
+| `[:coding_agent, :session, :journal_load]` | `count: 1` | `session_id` | [`lifecycle_observation/2`](../apps/lemon_runtime/lib/coding_agent/session_manager.ex) |
+| `[:coding_agent, :tool_intent, :stop]` | `duration_us` (digest, owner queueing, append and sync; not tool execution) | `effect`, `status: :ok \| :error` | [`record_locally/6`](../apps/lemon_runtime/lib/coding_agent/tool_intent.ex) in `CodingAgent.ToolIntent` |
 
 The session counters count actual captures/parses and carry no content.
 
@@ -663,7 +663,7 @@ The last segment is built at runtime.
 
 | Event | Suffix values | Measurements | Metadata | Emitter |
 |---|---|---|---|---|
-| `[:coding_agent, :session, :overflow_recovery, <stage>]` | `:attempt`, `:success`, `:failure` | `count: 1` | recovery context including `duration_ms` | [`CodingAgent.Session.CompactionManager.emit_overflow_recovery_telemetry/3`](../apps/coding_agent/lib/coding_agent/session/compaction_manager.ex) |
+| `[:coding_agent, :session, :overflow_recovery, <stage>]` | `:attempt`, `:success`, `:failure` | `count: 1` | recovery context including `duration_ms` | [`CodingAgent.Session.CompactionManager.emit_overflow_recovery_telemetry/3`](../apps/lemon_runtime/lib/coding_agent/session/compaction_manager.ex) |
 
 ### Skills — `[:lemon_skills, :skill, ...]`
 
@@ -673,9 +673,9 @@ skills and file contents are never included.
 
 | Event | Fires when | Key metadata | Emitter |
 |---|---|---|---|
-| `[:lemon_skills, :skill, :load]` | `read_skill` returns a skill or a not-found result | `result` (`ok` \| `not_found`), `key`, `name`, `source`, `path`, `view`, `section`, `file_path`, `tool_call_id`, `run_id`, `session_key`, `session_id`, `agent_id`, `cwd` | [`LemonSkills.Telemetry.skill_load/1`](../apps/lemon_skills/lib/lemon_skills/telemetry.ex) |
-| `[:lemon_skills, :skill, :write]` | `skill_manage` accepts or rejects a write | `result`, `action` (`create` \| `edit` \| `patch` \| `delete` \| `write_file` \| `remove_file`), `name`, `scope`, `path`, `audit_status`, `replacements`, `reason`, plus correlation fields | [`LemonSkills.Telemetry.skill_write/1`](../apps/lemon_skills/lib/lemon_skills/telemetry.ex) |
-| `[:lemon_skills, :skill, :prompt_render]` | prompt composition renders a skills block | `surface` (`available` \| `relevant`), `skill_count`, `skill_keys`, `active_count`, `not_ready_count`, `missing_count`, plus correlation fields | [`LemonSkills.Telemetry.skill_prompt_render/1`](../apps/lemon_skills/lib/lemon_skills/telemetry.ex) |
+| `[:lemon_skills, :skill, :load]` | `read_skill` returns a skill or a not-found result | `result` (`ok` \| `not_found`), `key`, `name`, `source`, `path`, `view`, `section`, `file_path`, `tool_call_id`, `run_id`, `session_key`, `session_id`, `agent_id`, `cwd` | [`LemonSkills.Telemetry.skill_load/1`](../apps/lemon_runtime/lib/lemon_skills/telemetry.ex) |
+| `[:lemon_skills, :skill, :write]` | `skill_manage` accepts or rejects a write | `result`, `action` (`create` \| `edit` \| `patch` \| `delete` \| `write_file` \| `remove_file`), `name`, `scope`, `path`, `audit_status`, `replacements`, `reason`, plus correlation fields | [`LemonSkills.Telemetry.skill_write/1`](../apps/lemon_runtime/lib/lemon_skills/telemetry.ex) |
+| `[:lemon_skills, :skill, :prompt_render]` | prompt composition renders a skills block | `surface` (`available` \| `relevant`), `skill_count`, `skill_keys`, `active_count`, `not_ready_count`, `missing_count`, plus correlation fields | [`LemonSkills.Telemetry.skill_prompt_render/1`](../apps/lemon_runtime/lib/lemon_skills/telemetry.ex) |
 
 `LemonSkills.Application` attaches an introspection bridge at boot that projects these three
 into persisted `:skill_load_observed`, `:skill_write_observed`, and

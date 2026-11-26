@@ -119,12 +119,12 @@ defmodule LemonPlatformTest.HelpersTest do
           LemonPlatformTest.require_dep!(
             "PluginCase",
             No.Such.Plugin,
-            ~s|{:lemon_channels, path: "/path/to/lemon/apps/lemon_channels", only: :test}|
+            ~s|{:lemon_runtime, path: "/path/to/lemon/apps/lemon_runtime", only: :test}|
           )
         end
 
       assert error.message =~ "LemonPlatformTest.PluginCase needs No.Such.Plugin"
-      assert error.message =~ ~s(path: "/path/to/lemon/apps/lemon_channels")
+      assert error.message =~ ~s(path: "/path/to/lemon/apps/lemon_runtime")
     end
   end
 

@@ -64,9 +64,9 @@ defmodule LemonCore.Runtime.ReleaseProfileTest do
       end
     end
 
-    test "MCP ships with the skills application, not a separate OTP app" do
+    test "MCP ships with the runtime application, not a separate OTP app" do
       for name <- Profile.names() do
-        assert {:lemon_skills, :permanent} in Profile.get(name).applications
+        assert {:lemon_runtime, :permanent} in Profile.get(name).applications
         refute :lemon_mcp in Profile.app_list(name)
       end
     end

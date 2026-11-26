@@ -14,5 +14,5 @@ The SMS inbox registers its tools through `LemonAgent.ToolRegistry` while it
 runs; native execution does not require or start the gateway. Messaging
 adapters such as Telegram, Discord, XMTP, and Email live in `lemon_channels`.
 
-See the [gateway README](../../apps/lemon_gateway/README.md) for transport
+See the [gateway README](../../apps/lemon_runtime/docs/lemon_gateway/README.md) for transport
 setup and ingress health.

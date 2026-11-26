@@ -252,8 +252,8 @@ defmodule LemonPlatformTest.PluginCase do
     LemonPlatformTest.require_dep!(
       "PluginCase",
       LemonChannels.Plugin,
-      ~s|{:lemon_channels, path: "/path/to/lemon/apps/lemon_channels", only: :test}| <>
-        " (lemon_channels is not on Hex; point at a lemon checkout)"
+      ~s|{:lemon_runtime, path: "/path/to/lemon/apps/lemon_runtime", only: :test}| <>
+        " (lemon_runtime is not on Hex; point at a lemon checkout)"
     )
 
     adapter = Keyword.fetch!(opts, :adapter)
@@ -533,7 +533,7 @@ defmodule LemonPlatformTest.PluginCase do
   """
   @spec ensure_channels_started!() :: :ok
   def ensure_channels_started! do
-    case Application.ensure_all_started(:lemon_channels) do
+    case Application.ensure_all_started(:lemon_runtime) do
       {:ok, _apps} ->
         :ok
 

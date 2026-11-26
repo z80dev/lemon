@@ -209,7 +209,7 @@ scrub_live_credentials() {
   done
 }
 
-# lemon_control_plane's TUI wire tests run clients/tui scripts with
+# lemon_runtime's TUI wire tests run clients/tui scripts with
 # `bun --no-install`, so a fresh worktree needs the lockfile-pinned install.
 ensure_tui_deps() {
   if [ ! -d clients/tui/node_modules ] && command -v bun >/dev/null 2>&1; then
@@ -488,7 +488,7 @@ s = json.load(open(sys.argv[1]))
 print(s["scope"], str(s["lanes"]["clients"]).lower(), str(s["lanes"]["docs"]).lower(), str(s["lanes"]["lemon_bot"]).lower())
 ' "$selection")
   if [ "$scope" = "full" ] || python3 -c 'import json, sys
-sys.exit(0 if "lemon_control_plane" in json.load(open(sys.argv[1]))["apps"] else 1)' "$selection"; then
+sys.exit(0 if "lemon_runtime" in json.load(open(sys.argv[1]))["apps"] else 1)' "$selection"; then
     ensure_tui_deps
   fi
   python3 -c 'import json, sys

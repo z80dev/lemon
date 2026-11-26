@@ -10,27 +10,17 @@ reference-only seams that permit runtime dispatch without a Mix dependency.
 <!-- architecture_policy:start -->
 | App | Role | Lib deps from `mix.exs` | `only: :test` deps | Reference-only seams |
 | --- | --- | --- | --- | --- |
-| `coding_agent` | platform | `lemon_agent`, `lemon_ai`, `lemon_browser`, `lemon_core`, `lemon_lsp`, `lemon_memory`, `lemon_skills` | `lemon_platform_test` | *(none)* |
 | `lemon_agent` | platform | `lemon_ai`, `lemon_core` | *(none)* | *(none)* |
 | `lemon_ai` | foundation | *(none)* | *(none)* | *(none)* |
-| `lemon_automation` | platform | `lemon_agent`, `lemon_ai`, `lemon_core`, `lemon_router`, `lemon_skills` | *(none)* | *(none)* |
-| `lemon_browser` | platform | `lemon_core` | *(none)* | *(none)* |
-| `lemon_channels` | platform | `lemon_agent`, `lemon_ai`, `lemon_core`, `lemon_media` | *(none)* | *(none)* |
-| `lemon_cli` | platform | `lemon_agent`, `lemon_ai`, `lemon_browser`, `lemon_core`, `lemon_memory`, `lemon_skills` | `lemon_control_plane` | `coding_agent`, `lemon_channels`, `lemon_media`, `lemon_router` |
-| `lemon_computer_use` | satellite | `lemon_agent`, `lemon_ai`, `lemon_browser`, `lemon_cli`, `lemon_core` | *(none)* | *(none)* |
-| `lemon_control_plane` | platform | `lemon_agent`, `lemon_ai`, `lemon_automation`, `lemon_browser`, `lemon_channels`, `lemon_core`, `lemon_memory`, `lemon_omp`, `lemon_router`, `lemon_skills` | *(none)* | *(none)* |
+| `lemon_cli` | platform | `lemon_agent`, `lemon_ai`, `lemon_core`, `lemon_memory`, `lemon_runtime` | *(none)* | *(none)* |
+| `lemon_computer_use` | satellite | `lemon_agent`, `lemon_ai`, `lemon_cli`, `lemon_core`, `lemon_runtime` | *(none)* | *(none)* |
 | `lemon_core` | foundation | *(none)* | *(none)* | *(none)* |
-| `lemon_evals` | satellite | `coding_agent`, `lemon_agent`, `lemon_ai`, `lemon_core`, `lemon_memory`, `lemon_skills` | *(none)* | *(none)* |
-| `lemon_gateway` | satellite | `lemon_agent`, `lemon_core`, `lemon_media` | `lemon_platform_test` | `lemon_ai` |
+| `lemon_evals` | satellite | `lemon_agent`, `lemon_ai`, `lemon_core`, `lemon_memory`, `lemon_runtime` | *(none)* | *(none)* |
 | `lemon_honcho` | satellite | `lemon_agent`, `lemon_ai`, `lemon_core`, `lemon_memory` | `lemon_platform_test` | *(none)* |
-| `lemon_lsp` | platform | `lemon_core` | *(none)* | *(none)* |
-| `lemon_media` | platform | `lemon_core` | *(none)* | *(none)* |
 | `lemon_memory` | platform | `lemon_core` | *(none)* | *(none)* |
-| `lemon_omp` | platform | `lemon_agent`, `lemon_ai`, `lemon_core` | *(none)* | *(none)* |
-| `lemon_platform_test` | test kit | `lemon_agent`, `lemon_ai`, `lemon_channels`, `lemon_core`, `lemon_memory` | *(none)* | *(none)* |
-| `lemon_router` | platform | `coding_agent`, `lemon_agent`, `lemon_ai`, `lemon_channels`, `lemon_core`, `lemon_media`, `lemon_memory`, `lemon_skills` | `lemon_platform_test` | *(none)* |
-| `lemon_skills` | platform | `lemon_agent`, `lemon_ai`, `lemon_core`, `lemon_media`, `lemon_memory` | *(none)* | *(none)* |
-| `lemon_web` | satellite | `lemon_agent`, `lemon_automation`, `lemon_control_plane`, `lemon_core`, `lemon_memory`, `lemon_router` | *(none)* | *(none)* |
+| `lemon_platform_test` | test kit | `lemon_agent`, `lemon_ai`, `lemon_core`, `lemon_memory`, `lemon_runtime` | *(none)* | *(none)* |
+| `lemon_runtime` | platform | `lemon_agent`, `lemon_ai`, `lemon_core`, `lemon_memory` | *(none)* | *(none)* |
+| `lemon_web` | satellite | `lemon_agent`, `lemon_core`, `lemon_memory`, `lemon_runtime` | *(none)* | *(none)* |
 <!-- architecture_policy:end -->
 
 ## Package Map
@@ -46,26 +36,16 @@ only inside the product releases.
 <!-- package_map:start -->
 | App | Version in `mix.exs` | Hex publish set |
 | --- | --- | --- |
-| `coding_agent` | 0.1.0 | no |
 | `lemon_agent` | 0.3.0 | yes |
 | `lemon_ai` | 0.3.0 | yes |
-| `lemon_automation` | 0.1.0 | no |
-| `lemon_browser` | 0.1.0 | no |
-| `lemon_channels` | 0.1.0 | no |
 | `lemon_cli` | 0.1.0 | no |
 | `lemon_computer_use` | 0.1.0 | no |
-| `lemon_control_plane` | 0.1.0 | no |
 | `lemon_core` | 0.3.0 | yes |
 | `lemon_evals` | 0.1.0 | no |
-| `lemon_gateway` | 0.1.0 | no |
 | `lemon_honcho` | 0.1.0 | no |
-| `lemon_lsp` | 0.1.0 | no |
-| `lemon_media` | 0.1.0 | no |
 | `lemon_memory` | 0.3.0 | yes |
-| `lemon_omp` | 0.1.0 | no |
 | `lemon_platform_test` | 0.3.0 | yes |
-| `lemon_router` | 0.1.0 | no |
-| `lemon_skills` | 0.1.0 | no |
+| `lemon_runtime` | 0.1.0 | no |
 | `lemon_web` | 0.1.0 | no |
 <!-- package_map:end -->
 
@@ -166,7 +146,7 @@ driver or runtime app.
 
 ## Skill Source Taxonomy
 
-Skills are classified by source kind and trust level (`LemonSkills.Entry`). Routing from user-facing identifiers to sources is `LemonSkills.SourceRouter`; install/update/audit rules are `LemonSkills.TrustPolicy`. New source kinds must be added here before being used in code, and the trust-level set may only be extended via a documented invariant update. See the [skills reference](skills.md) and the [skills guide](../apps/lemon_skills/AGENTS.md) for operational detail.
+Skills are classified by source kind and trust level (`LemonSkills.Entry`). Routing from user-facing identifiers to sources is `LemonSkills.SourceRouter`; install/update/audit rules are `LemonSkills.TrustPolicy`. New source kinds must be added here before being used in code, and the trust-level set may only be extended via a documented invariant update. See the [skills reference](skills.md) and the [skills guide](../apps/lemon_runtime/docs/lemon_skills/AGENTS.md) for operational detail.
 
 ### Source Kinds
 

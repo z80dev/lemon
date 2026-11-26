@@ -12,14 +12,14 @@ defmodule LemonCore.Quality.ArchitectureCheckTest do
       assert report.apps_checked == map_size(ArchitecturePolicy.app_namespaces())
     end
 
-    test "declares the MCP client inside lemon_skills with no lemon_mcp app" do
+    test "declares the MCP client inside lemon_runtime with no lemon_mcp app" do
       deps = ArchitectureCheck.actual_direct_deps(@repo_root)
 
       refute Map.has_key?(deps, :lemon_mcp)
       refute Enum.any?(deps, fn {_app, targets} -> :lemon_mcp in targets end)
-      refute :lemon_skills in Map.get(deps, :lemon_mcp, [])
-      assert "LemonMCP" in ArchitecturePolicy.app_namespaces().lemon_skills
-      assert ArchitectureCheck.owner_for_module("LemonMCP.Client") == :lemon_skills
+      refute :lemon_runtime in Map.get(deps, :lemon_mcp, [])
+      assert "LemonMCP" in ArchitecturePolicy.app_namespaces().lemon_runtime
+      assert ArchitectureCheck.owner_for_module("LemonMCP.Client") == :lemon_runtime
     end
   end
 
@@ -230,13 +230,11 @@ defmodule LemonCore.Quality.ArchitectureCheckTest do
       assert issue?(root, :dependency_cycle, "lemon_media -> lemon_memory -> lemon_media")
     end
 
-    test "unused reference seams and config bindings are stale" do
+    test "unused config bindings are stale" do
       root = tmp_umbrella()
-      write_app(root, :lemon_gateway, [])
       write_app(root, :lemon_core, [])
       write_app(root, :lemon_ai, [])
 
-      assert issue?(root, :stale_reference_exception, "lemon_gateway -> lemon_ai")
       assert issue?(root, :stale_config_binding, "lemon_core -> lemon_ai")
     end
 

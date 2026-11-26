@@ -728,7 +728,7 @@ defmodule LemonCli.OmpCommandWireTest do
 
   alias LemonCli.CLI
 
-  @fake_omp Path.expand("../../../lemon_control_plane/test/support/fake_omp", __DIR__)
+  @fake_omp Path.expand("../../../lemon_runtime/test/support/lemon_control_plane/fake_omp", __DIR__)
   @omp_env_keys [:executable, :agent_dir, :command_timeout_ms]
 
   setup do

@@ -220,7 +220,7 @@ its coalescing ratio degraded to 1 dispatch per 13 deltas. This benchmark is
 what found it.
 
 `StreamCoalescer` capped its accumulated answer at 100,000 bytes via `cap_full_text/1`
-([`LemonRouter.StreamCoalescer`](../../apps/lemon_router/lib/lemon_router/stream_coalescer.ex));
+([`LemonRouter.StreamCoalescer`](../../apps/lemon_runtime/lib/lemon_router/stream_coalescer.ex));
 since #685 the cap is the coalescer's 65,536-byte ingress message budget.
 It used to trim like this:
 
@@ -259,7 +259,7 @@ to a clean 1 per 10.
 
 Both algorithms stay in `bench/coalescer.exs` side by side, so if the numbers
 ever converge the walk is back. Regression tests are in
-[`stream_coalescer_test.exs`](../../apps/lemon_router/test/lemon_router/stream_coalescer_test.exs);
+[`stream_coalescer_test.exs`](../../apps/lemon_runtime/test/lemon_router/lemon_router/stream_coalescer_test.exs);
 the multi-byte bound test is the load-bearing one, and it fails against the old
 implementation.
 

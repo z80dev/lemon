@@ -31,7 +31,7 @@ defmodule LemonScripts.ProviderFallbackSmoke do
     )
 
     try do
-      {:ok, _} = Application.ensure_all_started(:coding_agent)
+      {:ok, _} = Application.ensure_all_started(:lemon_runtime)
       Application.put_env(:lemon_ai, :provider_retry, max_attempts: 1)
       run(cwd)
     after

@@ -9,7 +9,7 @@ defmodule LemonWeb.OmpLiveTest do
   import LemonWeb.Test.OperatorAuth
 
   @endpoint LemonWeb.Endpoint
-  @fake_omp Path.expand("../../../lemon_omp/test/support/fake_omp", __DIR__)
+  @fake_omp Path.expand("../../../lemon_runtime/test/support/lemon_omp/fake_omp", __DIR__)
   @omp_env_keys [:executable, :agent_dir, :command_timeout_ms, :ready_timeout_ms]
   @async_timeout 8_000
 

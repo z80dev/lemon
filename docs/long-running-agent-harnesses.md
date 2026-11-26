@@ -64,8 +64,8 @@ paths, or credential-bearing details.
 ## Validation commands
 
 ```bash
-scripts/test path apps/coding_agent/test/coding_agent/tools/todo_views_test.exs \
-  apps/coding_agent/test/coding_agent/tools/todo_write_test.exs \
-  apps/coding_agent/test/coding_agent/session/todo_journal_test.exs \
-  apps/coding_agent/test/coding_agent/checkpoint_test.exs
+scripts/test path apps/lemon_runtime/test/coding_agent/coding_agent/tools/todo_views_test.exs \
+  apps/lemon_runtime/test/coding_agent/coding_agent/tools/todo_write_test.exs \
+  apps/lemon_runtime/test/coding_agent/coding_agent/session/todo_journal_test.exs \
+  apps/lemon_runtime/test/coding_agent/coding_agent/checkpoint_test.exs
 ```

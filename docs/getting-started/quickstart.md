@@ -186,7 +186,7 @@ Follow [Lemon Bot in 3 minutes](lemon-bot.md) for either path.
   `security-reviewer` personas are read-only. Custom personas live in project or
   user `.lemon/agents/` directories, and existing omp (`.omp/agents/`) or Claude
   Code (`.claude/agents/`) agent definitions are picked up too;
-  see [subagents and commands](https://github.com/z80dev/lemon/blob/main/apps/coding_agent/README.md#subagents-and-commands).
+  see [subagents and commands](https://github.com/z80dev/lemon/blob/main/apps/lemon_runtime/docs/coding_agent/README.md#subagents-and-commands).
 - **MCP tools:** inspect configured servers with `lemon mcp list`. Then follow
   the [Skills guide: managing MCP servers](../skills.md#manage-named-mcp-servers) to add and test a server before relying
   on its tools. Server processes can execute code; configure only servers you

@@ -81,7 +81,7 @@ defmodule LemonCli.LearnCommand do
 
     result =
       LogSilencer.with_quiet_logs(json?, fn ->
-        case LemonCore.CLI.start(:lemon_skills) do
+        case LemonCore.CLI.start(:lemon_runtime) do
           :ok ->
             service_opts = service_opts(opts)
 

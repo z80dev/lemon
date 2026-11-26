@@ -24,9 +24,10 @@
 #     and nothing depends on them; every registration they perform happens in
 #     their `start/2`, so a runtime that does not name them silently never
 #     starts them. An unconfigured satellite registers nothing.
-#   * :lemon_automation and :lemon_skills are runtime dependencies of
-#     lemon_control_plane and coding_agent, so every runtime starts them; they
-#     are named so this list is the complete set the runtime starts.
+#   * :lemon_runtime starts all consolidated product runtime subsystems
+#     (LemonBrowser -> LemonMedia -> LemonLsp -> LemonOmp -> LemonSkills ->
+#     CodingAgent -> LemonGateway -> LemonRouter -> LemonChannels ->
+#     LemonAutomation -> LemonControlPlane) in canonical boot order.
 #
 # The two profiles differ only by the web UI: `runtime_min` is the headless
 # runtime, `runtime_full` adds :lemon_web.
@@ -34,20 +35,10 @@ headless = [
   exqlite: :permanent,
   sentry: :permanent,
   finch: :permanent,
-  lemon_browser: :permanent,
-  lemon_media: :permanent,
-  lemon_lsp: :permanent,
-  lemon_omp: :permanent,
-  lemon_computer_use: :permanent,
-  lemon_skills: :permanent,
-  coding_agent: :permanent,
-  lemon_gateway: :permanent,
   lemon_cli: :permanent,
-  lemon_router: :permanent,
-  lemon_honcho: :permanent,
-  lemon_channels: :permanent,
-  lemon_automation: :permanent,
-  lemon_control_plane: :permanent
+  lemon_runtime: :permanent,
+  lemon_computer_use: :permanent,
+  lemon_honcho: :permanent
 ]
 
 [

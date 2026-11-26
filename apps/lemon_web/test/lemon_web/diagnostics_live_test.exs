@@ -121,7 +121,7 @@ defmodule LemonWeb.DiagnosticsLiveTest do
   end
 
   test "null run counts render unknown in the live card and copied diagnostics", %{conn: conn} do
-    {:ok, started} = Application.ensure_all_started(:lemon_router)
+    {:ok, started} = Application.ensure_all_started(:lemon_runtime)
     on_exit(fn -> Enum.each(Enum.reverse(started), &Application.stop/1) end)
 
     :ok =

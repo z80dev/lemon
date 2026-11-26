@@ -41,14 +41,14 @@ GATED_APPS=(
   lemon_agent          # published
   lemon_memory         # published
   lemon_platform_test  # published
-  lemon_media
-  lemon_browser
+  lemon_runtime/lib/lemon_media
+  lemon_runtime/lib/lemon_browser
   lemon_web
-  lemon_lsp
+  lemon_runtime/lib/lemon_lsp
   lemon_cli
   lemon_evals
   lemon_honcho
-  lemon_skills/lib/lemon_mcp  # LemonMCP client library
+  lemon_runtime/lib/lemon_mcp  # LemonMCP client library
 )
 
 out_file="${1:-}"

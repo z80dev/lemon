@@ -8,7 +8,7 @@ Skills are markdown files with YAML frontmatter that contain domain-specific kno
 
 ## Location
 
-File: `apps/lemon_skills/lib/lemon_skills.ex`
+File: `apps/lemon_runtime/lib/lemon_skills.ex`
 
 ## Skill File Structure
 

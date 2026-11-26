@@ -27,10 +27,9 @@ defmodule LemonEvals.MixProject do
     [
       {:lemon_agent, in_umbrella: true},
       {:lemon_ai, in_umbrella: true},
-      {:coding_agent, in_umbrella: true},
       {:lemon_core, in_umbrella: true},
-      {:lemon_skills, in_umbrella: true},
       {:lemon_memory, in_umbrella: true},
+      {:lemon_runtime, in_umbrella: true},
       {:jason, "~> 1.4"}
     ]
   end

@@ -294,12 +294,12 @@ Telegram/Discord rendering.
 From the umbrella root:
 
 ```bash
-mix test apps/lemon_media/test apps/lemon_skills/test/lemon_skills/tools/media_status_test.exs \
-  apps/lemon_skills/test/lemon_skills/tools/media_generate_image_test.exs \
-  apps/lemon_skills/test/lemon_skills/tools/media_generate_speech_test.exs \
-  apps/lemon_skills/test/lemon_skills/tools/media_transcribe_audio_test.exs \
-  apps/lemon_skills/test/lemon_skills/tools/media_analyze_image_test.exs \
-  apps/lemon_skills/test/lemon_skills/tools/media_generate_video_test.exs --seed 1
+mix test apps/lemon_media/test apps/lemon_runtime/test/lemon_skills/lemon_skills/tools/media_status_test.exs \
+  apps/lemon_runtime/test/lemon_skills/lemon_skills/tools/media_generate_image_test.exs \
+  apps/lemon_runtime/test/lemon_skills/lemon_skills/tools/media_generate_speech_test.exs \
+  apps/lemon_runtime/test/lemon_skills/lemon_skills/tools/media_transcribe_audio_test.exs \
+  apps/lemon_runtime/test/lemon_skills/lemon_skills/tools/media_analyze_image_test.exs \
+  apps/lemon_runtime/test/lemon_skills/lemon_skills/tools/media_generate_video_test.exs --seed 1
 ```
 
 Provider credentials and real channel delivery require separate opt-in operator

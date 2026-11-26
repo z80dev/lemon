@@ -75,7 +75,7 @@ if relevant events or loss/reconnect indications arrived during it, with bounded
 an unrecognized run request reconciliation rather than acquiring branch
 authority. Recovered active answers remain replacement-only until canonical
 completion, avoiding duplication from delayed pre-snapshot deltas. See
-[the control-plane contract](https://github.com/z80dev/lemon/blob/main/apps/lemon_control_plane/README.md#session-snapshot-and-reconciliation).
+[the control-plane contract](https://github.com/z80dev/lemon/blob/main/apps/lemon_runtime/docs/lemon_control_plane/README.md#session-snapshot-and-reconciliation).
 
 ### Delivery class by event type
 
@@ -124,7 +124,7 @@ automatically.
 | `routing_feedback` | best_effort | none; a lost sample is not replayed |
 | `channel_delivery` | best_effort | none; emitted after the send, and publish failures are rescued and logged |
 
-`apps/lemon_control_plane/test/lemon_control_plane/event_delivery_class_test.exs`
+`apps/lemon_runtime/test/lemon_control_plane/lemon_control_plane/event_delivery_class_test.exs`
 fails when a registered type has no row, a class is unknown, a durable row's
 authority read is not exported, or a transient row names a recovery method that
 is not registered.
@@ -170,15 +170,15 @@ scripts/test path \
   apps/lemon_core/test/lemon_core/bus_test.exs \
   apps/lemon_core/test/lemon_core/bus_registry_fallback_test.exs \
   apps/lemon_ai/test/lemon_ai/event_stream_test.exs \
-  apps/coding_agent/test/coding_agent/session_backpressure_test.exs \
-  apps/coding_agent/test/coding_agent/session_recovery_test.exs \
-  apps/coding_agent/test/coding_agent/session/notifier_backpressure_test.exs \
-  apps/coding_agent/test/coding_agent/session/session_runner_recovery_test.exs \
-  apps/lemon_control_plane/test/lemon_control_plane/event_bridge_backpressure_test.exs \
-  apps/lemon_control_plane/test/lemon_control_plane/methods/sessions_snapshot_test.exs \
-  apps/lemon_router/test/lemon_router/coalescer_backpressure_test.exs \
-  apps/lemon_router/test/lemon_router/stream_coalescer_test.exs \
-  apps/lemon_router/test/lemon_router/tool_status_coalescer_test.exs \
+  apps/lemon_runtime/test/coding_agent/coding_agent/session_backpressure_test.exs \
+  apps/lemon_runtime/test/coding_agent/coding_agent/session_recovery_test.exs \
+  apps/lemon_runtime/test/coding_agent/coding_agent/session/notifier_backpressure_test.exs \
+  apps/lemon_runtime/test/coding_agent/coding_agent/session/session_runner_recovery_test.exs \
+  apps/lemon_runtime/test/lemon_control_plane/lemon_control_plane/event_bridge_backpressure_test.exs \
+  apps/lemon_runtime/test/lemon_control_plane/lemon_control_plane/methods/sessions_snapshot_test.exs \
+  apps/lemon_runtime/test/lemon_router/lemon_router/coalescer_backpressure_test.exs \
+  apps/lemon_runtime/test/lemon_router/lemon_router/stream_coalescer_test.exs \
+  apps/lemon_runtime/test/lemon_router/lemon_router/tool_status_coalescer_test.exs \
   apps/lemon_web/test/lemon_web/chat_live_test.exs --seed 1
 
 bun --cwd clients/tui test \
@@ -322,7 +322,7 @@ worker IDs; only the invocation recipient can deliver a decision back to the
 owning node. Pending requests are denied/cancelled on disconnect, timeout or owner
 death. No live-event replay survives a disconnected invocation. Wire envelopes,
 limits and decision shapes are documented in the
-source file `apps/lemon_control_plane/README.md`, under “Live named-node runs”.
+source file `apps/lemon_runtime/docs/lemon_control_plane/README.md`, under “Live named-node runs”.
 
 ### 2.2 `session:<session_key>`
 
