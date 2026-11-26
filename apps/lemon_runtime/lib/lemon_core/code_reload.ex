@@ -6,10 +6,9 @@ defmodule LemonCore.CodeReload do
   dependencies, new applications, supervision trees and GenServer state-shape
   changes still require a runtime restart.
 
-  Closures created before a reload keep running the old code. The runtime
-  wires a refresher that rebuilds them for live sessions:
-  `config :lemon_core, LemonCore.CodeReload, session_refresher: Module`, where
-  `Module.refresh_sessions/0` returns `%{refreshed:, busy:, failed:}` counts.
+  Closures created before a reload keep running the old code. `refresh_sessions/0`
+  rebuilds them for live sessions via `CodingAgent.CodeReload.refresh_sessions/0`,
+  returning `%{refreshed:, busy:, failed:}` counts.
   """
 
   require Logger
@@ -22,16 +21,13 @@ defmodule LemonCore.CodeReload do
         }
 
   @doc """
-  Runs the configured session refresher; zero counts when none is wired.
+  Rebuilds idle sessions' tool closures via `CodingAgent.CodeReload.refresh_sessions/0`.
 
   A refresher that raises, exits or throws may already have rebuilt some
   sessions: that is `{:error, :outcome_unknown}`, logged once and never retried.
   """
-  @spec refresh_sessions() :: session_counts() | {:error, :outcome_unknown}
-  def refresh_sessions do
-    refresher =
-      :lemon_core |> Application.get_env(__MODULE__, []) |> Keyword.get(:session_refresher)
-
+  @spec refresh_sessions(module()) :: session_counts() | {:error, :outcome_unknown}
+  def refresh_sessions(refresher \\ CodingAgent.CodeReload) do
     case safe_refresh(refresher) do
       %{refreshed: refreshed, busy: busy, failed: failed} = counts
       when is_integer(refreshed) and refreshed >= 0 and is_integer(busy) and busy >= 0 and
@@ -44,12 +40,7 @@ defmodule LemonCore.CodeReload do
   end
 
   defp safe_refresh(refresher) do
-    if is_atom(refresher) and not is_nil(refresher) and Code.ensure_loaded?(refresher) and
-         function_exported?(refresher, :refresh_sessions, 0) do
-      refresher.refresh_sessions()
-    else
-      %{refreshed: 0, busy: 0, failed: 0}
-    end
+    refresher.refresh_sessions()
   rescue
     _ ->
       log_refresh_failure(refresher, :error, :exception)

@@ -18,7 +18,7 @@ defmodule LemonCore.Drain do
   Participants implement `c:drain/2` and register at application start with
   `register/3`. `phase/0` is a cheap read for hot paths.
 
-  Timing comes from `config :lemon_core, LemonCore.Drain`: `:grace_ms`
+  Timing comes from `config :lemon_runtime, LemonCore.Drain`: `:grace_ms`
   (default 5000) for active runs to finish on their own and `:timeout_ms`
   (default 20000) for the whole drain. `:signal_trap` (default `false`) makes
   SIGTERM drain before stopping; Lemon's runtime config enables it.
@@ -138,7 +138,7 @@ defmodule LemonCore.Drain do
 
   @doc """
   Make SIGTERM drain before stopping, when
-  `config :lemon_core, LemonCore.Drain, signal_trap: true`.
+  `config :lemon_runtime, LemonCore.Drain, signal_trap: true`.
 
   OTP's `:erl_signal_handler` stops the VM on SIGTERM no matter what other
   handlers (including `System.trap_signal/3`) do, so it is swapped for
@@ -325,7 +325,7 @@ defmodule LemonCore.Drain do
   end
 
   defp config(key, default) do
-    :lemon_core |> Application.get_env(__MODULE__, []) |> Keyword.get(key, default)
+    :lemon_runtime |> Application.get_env(__MODULE__, []) |> Keyword.get(key, default)
   end
 
   defp now, do: System.monotonic_time(:millisecond)

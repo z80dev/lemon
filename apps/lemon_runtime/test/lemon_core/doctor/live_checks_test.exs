@@ -13,9 +13,9 @@ defmodule LemonCore.Doctor.LiveChecksTest do
   end
 
   test "without --live doctor never invokes a live callback" do
-    previous = Application.get_env(:lemon_core, :doctor_checks)
-    Application.put_env(:lemon_core, :doctor_checks, [RegisteredProbe])
-    on_exit(fn -> Application.put_env(:lemon_core, :doctor_checks, previous) end)
+    previous = Application.get_env(:lemon_runtime, :doctor_checks)
+    Application.put_env(:lemon_runtime, :doctor_checks, [RegisteredProbe])
+    on_exit(fn -> Application.put_env(:lemon_runtime, :doctor_checks, previous) end)
     parent = self()
 
     opts = [
@@ -72,9 +72,9 @@ defmodule LemonCore.Doctor.LiveChecksTest do
   end
 
   test "live options reach registered live checks only with --live" do
-    previous = Application.get_env(:lemon_core, :doctor_checks)
-    Application.put_env(:lemon_core, :doctor_checks, [RegisteredProbe])
-    on_exit(fn -> Application.put_env(:lemon_core, :doctor_checks, previous) end)
+    previous = Application.get_env(:lemon_runtime, :doctor_checks)
+    Application.put_env(:lemon_runtime, :doctor_checks, [RegisteredProbe])
+    on_exit(fn -> Application.put_env(:lemon_runtime, :doctor_checks, previous) end)
     parent = self()
 
     opts = [

@@ -31,12 +31,12 @@ defmodule LemonControlPlane.Doctor.Checks.ListenersTest do
 
   describe "configured HTTP listeners" do
     test "optional endpoint binds resolve through the runtime registry" do
-      previous_registry = Application.fetch_env(:lemon_core, :runtime_endpoints)
+      previous_registry = Application.fetch_env(:lemon_runtime, :runtime_endpoints)
       previous_endpoint = Application.fetch_env(:lemon_control_plane, EndpointFixture)
 
       on_exit(fn ->
         for {app, key, previous} <- [
-              {:lemon_core, :runtime_endpoints, previous_registry},
+              {:lemon_runtime, :runtime_endpoints, previous_registry},
               {:lemon_control_plane, EndpointFixture, previous_endpoint}
             ] do
           case previous do
@@ -49,7 +49,7 @@ defmodule LemonControlPlane.Doctor.Checks.ListenersTest do
       for {field, omitted, name, port} <- [
             {:web_port, [:web_configured, :web_ip, :web_port], "listeners.web", 4500}
           ] do
-        Application.put_env(:lemon_core, :runtime_endpoints, [
+        Application.put_env(:lemon_runtime, :runtime_endpoints, [
           {field, :lemon_control_plane, EndpointFixture}
         ])
 

@@ -4,9 +4,9 @@ defmodule LemonCore.Capabilities do
 
   A product lists the capabilities it cannot run without:
 
-      config :lemon_core, :required_capabilities, [:durable_store, :run_history]
+      config :lemon_runtime, :required_capabilities, [:durable_store, :run_history]
 
-  In the `:runtime` boot mode, `LemonCore.Application` checks them before it
+  In the `:runtime` boot mode, `LemonRuntime.Application` checks them before it
   starts any process. When one is unavailable it logs why and how to fix it
   and fails to start with `{:missing_capability, capability}`, so the product
   stops at boot instead of running with the capability silently absent. A
@@ -33,19 +33,13 @@ defmodule LemonCore.Capabilities do
 
   @doc """
   The capabilities this node's product requires: `config :lemon_runtime,
-  :required_capabilities` (falling back to `:lemon_core`), empty when unset.
+  :required_capabilities`, empty when unset.
 
   Raises `ArgumentError` for a value that is not a list of known capabilities.
   """
   @spec required() :: [capability()]
   def required do
-    raw =
-      case Application.fetch_env(:lemon_runtime, :required_capabilities) do
-        {:ok, value} -> value
-        :error -> Application.get_env(:lemon_core, :required_capabilities, [])
-      end
-
-    case raw do
+    case Application.get_env(:lemon_runtime, :required_capabilities, []) do
       required when is_list(required) ->
         case Enum.reject(required, &(&1 in @capabilities)) do
           [] ->
@@ -94,7 +88,7 @@ defmodule LemonCore.Capabilities do
   defp unavailable(:run_history, groups) do
     cond do
       :run_history not in groups ->
-        "the :run_history service group is not selected in config :lemon_core, :services."
+        "the :run_history service group is not selected in config :lemon_runtime, :services."
 
       not Code.ensure_loaded?(Exqlite.Sqlite3) ->
         "run history needs the optional :exqlite dependency, which is not available. " <>
@@ -107,7 +101,7 @@ defmodule LemonCore.Capabilities do
 
   defp unavailable(:runtime_control, groups) do
     if :runtime_control not in groups do
-      "the :runtime_control service group is not selected in config :lemon_core, :services."
+      "the :runtime_control service group is not selected in config :lemon_runtime, :services."
     end
   end
 end

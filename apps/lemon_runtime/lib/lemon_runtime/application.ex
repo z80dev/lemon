@@ -90,13 +90,7 @@ defmodule LemonRuntime.Application do
   @doc "The configured boot mode: `:runtime` unless a one-shot client chose otherwise."
   @spec boot_mode() :: :runtime | :client | :read_only_client
   def boot_mode do
-    configured =
-      case Application.fetch_env(:lemon_runtime, :boot_mode) do
-        {:ok, mode} -> mode
-        :error -> Application.get_env(:lemon_core, :boot_mode, :runtime)
-      end
-
-    case configured do
+    case Application.get_env(:lemon_runtime, :boot_mode, :runtime) do
       mode when mode in [:client, :read_only_client] -> mode
       _ -> :runtime
     end
@@ -110,13 +104,7 @@ defmodule LemonRuntime.Application do
   """
   @spec service_groups() :: [service_group()]
   def service_groups do
-    fetched =
-      case Application.fetch_env(:lemon_runtime, :services) do
-        {:ok, _} = ok -> ok
-        :error -> Application.fetch_env(:lemon_core, :services)
-      end
-
-    case fetched do
+    case Application.fetch_env(:lemon_runtime, :services) do
       :error ->
         @service_groups
 
@@ -186,20 +174,7 @@ defmodule LemonRuntime.Application do
 
   defp runtime_control_children(groups) do
     if :runtime_control in groups do
-      configured =
-        case Application.fetch_env(:lemon_runtime, :runtime_control_children) do
-          {:ok, list} ->
-            list
-
-          :error ->
-            Application.get_env(
-              :lemon_core,
-              :runtime_control_children,
-              @default_runtime_control_children
-            )
-        end
-
-      for child <- configured, do: {:runtime_control, child}
+      for child <- @default_runtime_control_children, do: {:runtime_control, child}
     else
       []
     end

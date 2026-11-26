@@ -27,8 +27,7 @@ defmodule LemonGateway.HealthTest do
     isolate_gateway([
       :transports,
       :commands,
-      :health_checks,
-      :xmtp_transport_module
+      :health_checks
     ])
 
     Application.put_env(:lemon_core, :gateway_test_config, %{
@@ -115,63 +114,55 @@ defmodule LemonGateway.HealthTest do
   end
 
   test "xmtp readiness check distinguishes missing channel module" do
-    restart_gateway_with_xmtp(:"Elixir.LemonGateway.HealthTest.MissingXmtpModule")
+    enable_xmtp()
 
-    check = xmtp_health_check()
+    check = xmtp_health_check(:"Elixir.LemonGateway.HealthTest.MissingXmtpModule")
 
     assert check.ok == false
     assert check.error =~ ":xmtp_module_not_loaded"
   end
 
   test "xmtp readiness check distinguishes missing status callback" do
-    restart_gateway_with_xmtp(XmtpMissingStatusStub)
+    enable_xmtp()
 
-    check = xmtp_health_check()
+    check = xmtp_health_check(XmtpMissingStatusStub)
 
     assert check.ok == false
     assert check.error =~ ":xmtp_status_unavailable"
   end
 
   test "xmtp readiness check distinguishes disconnected and unhealthy transport" do
-    restart_gateway_with_xmtp(XmtpDisconnectedStub)
+    enable_xmtp()
 
-    check = xmtp_health_check()
+    check = xmtp_health_check(XmtpDisconnectedStub)
     assert check.ok == false
     assert check.error =~ ":xmtp_not_connected"
 
-    restart_gateway_with_xmtp(XmtpUnhealthyStub)
-
-    check = xmtp_health_check()
+    check = xmtp_health_check(XmtpUnhealthyStub)
     assert check.ok == false
     assert check.error =~ ":xmtp_unhealthy"
   end
 
   test "xmtp readiness check reports status callback crashes without raising" do
-    restart_gateway_with_xmtp(XmtpCrashingStub)
+    enable_xmtp()
 
-    check = xmtp_health_check()
+    check = xmtp_health_check(XmtpCrashingStub)
 
     assert check.ok == false
     assert check.error =~ "xmtp status crashed"
   end
 
-  defp restart_gateway_with_xmtp(transport_module) do
-    Application.stop(:lemon_runtime)
-
-    Application.put_env(:lemon_gateway, :xmtp_transport_module, transport_module)
-
+  defp enable_xmtp do
     Application.put_env(:lemon_core, :gateway_test_config, %{
       max_concurrent_runs: 1,
       enable_telegram: false,
       ingress: %{enabled: true},
       enable_xmtp: true
     })
-
-    {:ok, _} = Application.ensure_all_started(:lemon_runtime)
   end
 
-  defp xmtp_health_check do
-    LemonGateway.Health.status()
+  defp xmtp_health_check(transport_module) do
+    LemonGateway.Health.status(xmtp_transport_module: transport_module)
     |> Map.fetch!(:checks)
     |> Enum.find(&(&1.name == "xmtp_transport"))
   end

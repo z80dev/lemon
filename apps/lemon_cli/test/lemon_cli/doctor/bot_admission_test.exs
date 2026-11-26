@@ -21,7 +21,6 @@ defmodule LemonCli.Doctor.BotAdmissionTest do
   setup %{tmp_dir: home} do
     environment = Map.new([@public_url, @native, @cron], &{&1, System.fetch_env(&1)})
     configuration = Map.new(@app_keys, &{&1, Application.fetch_env(elem(&1, 0), elem(&1, 1))})
-    runtime = Application.fetch_env(:lemon_core, :doctor_runtime)
 
     on_exit(fn ->
       for {key, original} <- environment do
@@ -36,11 +35,6 @@ defmodule LemonCli.Doctor.BotAdmissionTest do
           {:ok, value} -> Application.put_env(app, key, value)
           :error -> Application.delete_env(app, key)
         end
-      end
-
-      case runtime do
-        {:ok, value} -> Application.put_env(:lemon_core, :doctor_runtime, value)
-        :error -> Application.delete_env(:lemon_core, :doctor_runtime)
       end
 
       Application.delete_env(:lemon_cli, OwnerAllowlist)
@@ -109,25 +103,36 @@ defmodule LemonCli.Doctor.BotAdmissionTest do
   test "allowlists come from the admission owners, not their application configuration", %{
     home: home
   } do
-    Application.put_env(
-      :lemon_core,
-      :doctor_runtime,
-      native_followup_admission: OwnerAllowlist,
-      cron_admission: OwnerAllowlist
-    )
+    allowlist_modules = [
+      {@native, OwnerAllowlist},
+      {@cron, OwnerAllowlist}
+    ]
 
     for {app, key} <- @app_keys, do: Application.put_env(app, key, ["https://bot.example"])
 
     assert [%{status: :fail}] =
-             BotAdmission.run(bot_public_url: "https://bot.example", home: home)
+             BotAdmission.run(
+               bot_public_url: "https://bot.example",
+               home: home,
+               allowlist_modules: allowlist_modules
+             )
 
     Application.put_env(:lemon_cli, OwnerAllowlist, ["https://bot.example"])
 
     assert [%{status: :pass}] =
-             BotAdmission.run(bot_public_url: "https://bot.example", home: home)
+             BotAdmission.run(
+               bot_public_url: "https://bot.example",
+               home: home,
+               allowlist_modules: allowlist_modules
+             )
 
-    Application.put_env(:lemon_core, :doctor_runtime, [])
-    assert [check] = BotAdmission.run(bot_public_url: "https://bot.example", home: home)
+    assert [check] =
+             BotAdmission.run(
+               bot_public_url: "https://bot.example",
+               home: home,
+               allowlist_modules: [{@native, nil}, {@cron, nil}]
+             )
+
     assert check.status == :skip
   end
 

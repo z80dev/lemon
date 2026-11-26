@@ -5,21 +5,20 @@ defmodule LemonCli.Doctor.BotAdmission do
   The Bot origin is the explicit `:bot_public_url` option (the `doctor.run`
   `botPublicUrl` parameter), else `LEMON_BOT_PUBLIC_URL`, else the origin
   `lemon-bot https enable` published in `~/.lemon/bot-https.json`. The
-  allowlists are the effective ones enforced by native follow-up and cron
-  admission, read from their owners through `:doctor_runtime`
-  (`:native_followup_admission`, `:cron_admission`), never from another app's
+  allowlists are the effective ones enforced by `LemonRouter.NativeFollowupAdmission`
+  and `LemonAutomation.CronAdmission`, never read from another app's
   configuration. The check never writes. Diagnostics name variables only, never
   configured URL values.
   """
 
-  alias LemonCore.Doctor.{Check, RuntimeModules}
+  alias LemonCore.Doctor.Check
   alias LemonMCP.HTTP.OriginPolicy
 
   @name "bot.admission_origins"
   @receipt_bytes 65_536
   @allowlists [
-    {"LEMON_NATIVE_FOLLOWUP_ALLOWED_ORIGINS", :native_followup_admission},
-    {"LEMON_CRON_ADMISSION_ALLOWED_ORIGINS", :cron_admission}
+    {"LEMON_NATIVE_FOLLOWUP_ALLOWED_ORIGINS", LemonRouter.NativeFollowupAdmission},
+    {"LEMON_CRON_ADMISSION_ALLOWED_ORIGINS", LemonAutomation.CronAdmission}
   ]
 
   @spec run(keyword()) :: [Check.t()]
@@ -43,7 +42,7 @@ defmodule LemonCli.Doctor.BotAdmission do
         ]
 
       {:ok, url} ->
-        [check(url)]
+        [check(url, opts)]
     end
   end
 
@@ -85,9 +84,9 @@ defmodule LemonCli.Doctor.BotAdmission do
     end
   end
 
-  defp check(url) do
+  defp check(url, opts) do
     with {:ok, bot_origin} <- origin(url, true),
-         {:ok, allowlists} <- allowlists() do
+         {:ok, allowlists} <- allowlists(opts) do
       case for({env_var, origins} <- allowlists, not allowed?(bot_origin, origins), do: env_var) do
         [] ->
           Check.pass(
@@ -117,13 +116,15 @@ defmodule LemonCli.Doctor.BotAdmission do
     end
   end
 
-  defp allowlists do
-    Enum.reduce_while(@allowlists, {:ok, []}, fn {env_var, key}, {:ok, acc} ->
-      with module when is_atom(module) and not is_nil(module) <- RuntimeModules.fetch(key),
-           true <- Code.ensure_loaded?(module) and function_exported?(module, :allowed_origins, 0) do
+  defp allowlists(opts) do
+    entries = Keyword.get(opts, :allowlist_modules, @allowlists)
+
+    Enum.reduce_while(entries, {:ok, []}, fn {env_var, module}, {:ok, acc} ->
+      if is_atom(module) and not is_nil(module) and Code.ensure_loaded?(module) and
+           function_exported?(module, :allowed_origins, 0) do
         {:cont, {:ok, acc ++ [{env_var, module.allowed_origins()}]}}
       else
-        _ -> {:halt, :unavailable}
+        {:halt, :unavailable}
       end
     end)
   end

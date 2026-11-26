@@ -20,9 +20,9 @@ defmodule LemonGateway.Health do
           | {atom() | String.t(), {module(), atom(), [term()]}}
 
   @doc "Returns a map with `:ok` (boolean), `:timestamp`, and `:checks` (list of individual check results)."
-  @spec status() :: map()
-  def status do
-    checks = built_in_checks() ++ custom_checks()
+  @spec status(keyword()) :: map()
+  def status(opts \\ []) do
+    checks = built_in_checks(opts) ++ custom_checks()
     results = Enum.map(checks, &run_check/1)
 
     %{
@@ -33,14 +33,17 @@ defmodule LemonGateway.Health do
     }
   end
 
-  defp built_in_checks do
+  defp built_in_checks(opts) do
     checks = [
       {"supervisor", fn -> process_alive_check(LemonGateway.Supervisor) end},
       {"ingress", fn -> process_alive_check(LemonGateway.IngressSupervisor) end}
     ]
 
     if xmtp_enabled?() do
-      checks ++ [{"xmtp_transport", fn -> xmtp_transport_check() end}]
+      xmtp_transport_mod =
+        Keyword.get(opts, :xmtp_transport_module, LemonChannels.Adapters.Xmtp.Transport)
+
+      checks ++ [{"xmtp_transport", fn -> xmtp_transport_check(xmtp_transport_mod) end}]
     else
       checks
     end
@@ -114,9 +117,7 @@ defmodule LemonGateway.Health do
     end
   end
 
-  defp xmtp_transport_check do
-    xmtp_transport_mod = xmtp_transport_module()
-
+  defp xmtp_transport_check(xmtp_transport_mod) do
     with {:module_loaded, true} <- {:module_loaded, Code.ensure_loaded?(xmtp_transport_mod)},
          {:status_exported, true} <-
            {:status_exported, function_exported?(xmtp_transport_mod, :status, 0)},
@@ -159,12 +160,6 @@ defmodule LemonGateway.Health do
     exception -> {:error, {:raised, Exception.message(exception)}}
   catch
     kind, reason -> {:error, {kind, reason}}
-  end
-
-  # The channel transport is bound in config (config/config.exs); the gateway
-  # never names a lemon_channels module. Unbound reports :xmtp_module_not_loaded.
-  defp xmtp_transport_module do
-    Application.get_env(:lemon_gateway, :xmtp_transport_module)
   end
 
   defp xmtp_enabled? do

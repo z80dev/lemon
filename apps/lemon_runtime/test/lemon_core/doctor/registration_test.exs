@@ -1,13 +1,12 @@
 defmodule LemonCore.Doctor.RegistrationTest do
   @moduledoc """
-  The doctor framework stays in lemon_core; the apps it reports on register
-  their own checks and diagnostic modules through config.
+  External apps such as `lemon_cli` register additional doctor check modules
+  under `config :lemon_runtime, :doctor_checks`.
   """
 
   use ExUnit.Case, async: false
 
   alias LemonCore.Doctor
-  alias LemonCore.Doctor.RuntimeModules
 
   defmodule ExtraCheck do
     alias LemonCore.Doctor.Check
@@ -41,17 +40,17 @@ defmodule LemonCore.Doctor.RegistrationTest do
   end
 
   defp put_env(key, value) do
-    original = Application.get_env(:lemon_core, key)
+    original = Application.get_env(:lemon_runtime, key)
 
     on_exit(fn ->
       if is_nil(original) do
-        Application.delete_env(:lemon_core, key)
+        Application.delete_env(:lemon_runtime, key)
       else
-        Application.put_env(:lemon_core, key, original)
+        Application.put_env(:lemon_runtime, key, original)
       end
     end)
 
-    Application.put_env(:lemon_core, key, value)
+    Application.put_env(:lemon_runtime, key, value)
   end
 
   describe "check registration" do
@@ -100,31 +99,6 @@ defmodule LemonCore.Doctor.RegistrationTest do
 
       assert Doctor.registered_checks() == [ExtraCheck]
       assert %LemonCore.Doctor.Report{} = Doctor.report(project_dir: File.cwd!())
-    end
-  end
-
-  describe "runtime module registration" do
-    test "an unregistered key resolves to nil so diagnostics fall back" do
-      assert RuntimeModules.fetch(:no_such_runtime) == nil
-    end
-
-    test "lemon_core names no foreign app module in its doctor code" do
-      foreign =
-        ~w(LemonLsp LemonMedia LemonBrowser LemonChannels LemonGateway LemonRouter
-           CodingAgent LemonAgent LemonSkills LemonMemory)
-
-      offenders =
-        "lib/lemon_core/doctor/**/*.ex"
-        |> Path.wildcard()
-        |> Enum.flat_map(fn path ->
-          source = File.read!(path)
-
-          for app <- foreign, String.contains?(source, app <> ".") do
-            "#{path}: #{app}"
-          end
-        end)
-
-      assert offenders == []
     end
   end
 end

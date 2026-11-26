@@ -237,16 +237,10 @@ defmodule LemonCore.TerminalOutbox do
   end
 
   defp repair_presentation(server, run_id, record) do
-    case Application.get_env(:lemon_core, :terminal_presentation_replayer) do
-      {module, function} ->
-        case apply(module, function, [run_id, record]) do
-          :ok -> Store.update_terminal_effect(server, run_id, :presentation, :done)
-          :busy -> {:error, :presentation_busy}
-          {:error, _} -> presentation_failed(server, run_id)
-        end
-
-      nil ->
-        {:error, :presentation_unavailable}
+    case LemonRouter.RunProcess.replay_presentation(run_id, record) do
+      :ok -> Store.update_terminal_effect(server, run_id, :presentation, :done)
+      :busy -> {:error, :presentation_busy}
+      {:error, _} -> presentation_failed(server, run_id)
     end
   rescue
     _ -> presentation_failed(server, run_id)

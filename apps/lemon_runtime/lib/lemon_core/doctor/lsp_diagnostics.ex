@@ -68,6 +68,8 @@ defmodule LemonCore.Doctor.LspDiagnostics do
     executable_names = languages |> Enum.flat_map(& &1.executables) |> Enum.map(& &1.name)
     executable_status = executable_summary(executable_names)
 
+    server_manager = Keyword.get(opts, :server_manager, LemonLsp.ServerManager)
+
     %{
       status: :preview,
       default_timeout_ms: timeout_ms,
@@ -75,7 +77,7 @@ defmodule LemonCore.Doctor.LspDiagnostics do
       supported_languages: languages,
       executable_summary: executable_status,
       server_manager:
-        probe(LemonCore.Doctor.RuntimeModules.fetch(:lsp_server_manager), :status, [], %{
+        probe(server_manager, :status, [], %{
           supervised: false,
           running: false,
           mode: :unavailable,
@@ -120,6 +122,8 @@ defmodule LemonCore.Doctor.LspDiagnostics do
       executables: statuses
     }
   end
+
+  defp probe(nil, _fun, _args, fallback), do: fallback
 
   defp probe(mod, fun, args, fallback) do
     if Code.ensure_loaded?(mod) and function_exported?(mod, fun, length(args)) do

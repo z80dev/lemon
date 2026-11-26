@@ -29,9 +29,9 @@ defmodule LemonCli.CLI do
   alias LemonCli.Backup
   alias LemonCore.Config.Modular
   alias LemonCore.Config.Summary
+  alias LemonChannels.Doctor.Diagnostics, as: ChannelDiagnostics
   alias LemonCore.Doctor
   alias LemonCore.Doctor.{Check, Report, SupportBundle}
-  alias LemonCore.Doctor.RuntimeModules
   alias LemonCore.Runtime.{Env, Health}
   alias LemonCore.Secrets.MasterKey
   alias LemonCore.Setup.Readiness
@@ -786,24 +786,15 @@ defmodule LemonCli.CLI do
 
       project_dir = opts[:project_dir] || File.cwd!()
 
-      # lemon_cli does not depend on lemon_channels; the umbrella registers the
-      # diagnostics module under :doctor_runtime.
-      case RuntimeModules.fetch(:channel_diagnostics) do
-        nil ->
-          IO.puts(:stderr, "Channel diagnostics are not available in this build.")
-          @exit_error
+      status = ChannelDiagnostics.status(project_dir: project_dir)
 
-        diagnostics ->
-          status = diagnostics.status(project_dir: project_dir)
-
-          if opts[:json] do
-            IO.puts(Jason.encode!(status, pretty: true))
-          else
-            status |> diagnostics.format_text() |> Enum.each(&IO.puts/1)
-          end
-
-          @exit_ok
+      if opts[:json] do
+        IO.puts(Jason.encode!(status, pretty: true))
+      else
+        status |> ChannelDiagnostics.format_text() |> Enum.each(&IO.puts/1)
       end
+
+      @exit_ok
     end
   end
 

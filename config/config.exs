@@ -48,9 +48,6 @@ config :coding_agent, :lane_caps, background_exec: 8
 
 config :coding_agent, :async_followups, default_queue_mode: :followup
 
-# Opt-in gateway health uses the channel adapter through the composition root.
-config :lemon_gateway, :xmtp_transport_module, LemonChannels.Adapters.Xmtp.Transport
-
 # `lemon-bot` on this machine serves http://127.0.0.1:4100 by default. Trust that one
 # literal-loopback product origin for native follow-up and cron admission callbacks so
 # the same-machine Bot needs no extra configuration. Setting
@@ -58,50 +55,13 @@ config :lemon_gateway, :xmtp_transport_module, LemonChannels.Adapters.Xmtp.Trans
 config :lemon_router, :native_followup_allowed_origins, ["http://127.0.0.1:4100"]
 config :lemon_automation, :cron_admission_allowed_origins, ["http://127.0.0.1:4100"]
 
-# Support bundles include workspace (goal/kanban) diagnostics when the
-# automation runtime is present. lemon_core must not reference it directly.
-config :lemon_core, :workspace_diagnostics,
-  goal: LemonAutomation.GoalStore,
-  kanban: LemonAutomation.KanbanStore
-
-# Same idea for every diagnostic whose subject is owned by another app: the
-# doctor framework looks the module up instead of naming it.
-# See LemonCore.Doctor.RuntimeModules.
-config :lemon_core, :doctor_runtime,
-  memory_providers: LemonMemory.Providers,
-  media_jobs: LemonMedia.MediaJobs,
-  media_supervisor: LemonMedia.MediaJobSupervisor,
-  browser_artifacts: LemonBrowser.Artifacts,
-  browser_server: LemonBrowser.LocalServer,
-  lsp_server_manager: LemonLsp.ServerManager,
-  channel_diagnostics: LemonChannels.Doctor.Diagnostics,
-  terminal_backends: CodingAgent.TerminalBackends,
-  usage_diagnostics: LemonAgent.UsageDiagnostics,
-  checkpoint_diagnostics: LemonAgent.Doctor.CheckpointDiagnostics,
-  # `builtin?/1` decides which provider names doctor output may show verbatim.
-  provider_names: LemonAgent.ModelRuntime.CustomProviders,
-  # `allowed_origins/0`: the callback allowlists the Bot admission check validates.
-  native_followup_admission: LemonRouter.NativeFollowupAdmission,
-  cron_admission: LemonAutomation.CronAdmission,
-  # The one credential-readiness predicate doctor and setup readiness share
-  # with the runtime (see LemonCore.CredentialReadiness).
-  credential_readiness: LemonAgent.ModelRuntime.Credentials
-
-# Diagnostics owned by apps that depend on lemon_core register themselves here.
-# Modules missing from a given build are skipped (see LemonCore.Doctor).
-config :lemon_core, :doctor_checks, [
-  LemonAgent.Doctor.Checks.Usage,
-  LemonBrowser.Doctor.Checks.Browser,
+# CLI-owned doctor checks register with LemonCore.Doctor (which lives in
+# lemon_runtime). Runtime/agent/memory checks are built into LemonCore.Doctor.
+# Modules missing from a given build are skipped.
+config :lemon_runtime, :doctor_checks, [
   LemonCli.Doctor.Providers,
   LemonCli.Doctor.BotAdmission,
-  LemonCli.Doctor.Toolchain,
-  LemonControlPlane.Doctor.Checks.Listeners,
-  LemonMemory.Doctor.Checks.Memory,
-  LemonSkills.Doctor.Checks.Skills,
-  LemonSkills.Doctor.Checks.McpProjectTrust,
-  LemonAutomation.Doctor.Checks.Synthesis,
-  LemonAutomation.Doctor.Checks.Cron,
-  LemonChannels.Doctor.Checks.Channels
+  LemonCli.Doctor.Toolchain
 ]
 
 # Per-platform `[gateway.<id>]` config sections. Each module owns its section,
@@ -123,8 +83,6 @@ config :lemon_core, :lsp_catalog, LemonLsp.Servers
 # and validates its own table and environment overrides, so LemonCore.Config
 # never names a driver. See LemonCore.Config.Tools.Section.
 config :lemon_core, :tool_sections, [LemonBrowser.Config]
-
-config :lemon_core, :private_execution_keys, [:tern_pane, "tern_pane"]
 
 # Operator-only external secret source adapters. The encrypted store and
 # custom argv-only sources continue to work without a product registration.
@@ -182,11 +140,7 @@ config :lemon_core, :paths,
 
 # SIGTERM (launcher stop/restart/update, launchd, systemd) drains active runs
 # before the VM stops; see LemonCore.Drain for the phases and deadlines.
-config :lemon_core, LemonCore.Drain, signal_trap: true
-
-# `lemon reload` (source checkouts) rebuilds idle sessions' tool closures after
-# loading new code; lemon_core does not name its collaborators itself.
-config :lemon_core, LemonCore.CodeReload, session_refresher: CodingAgent.CodeReload
+config :lemon_runtime, LemonCore.Drain, signal_trap: true
 
 # Master key providers for encrypted secrets, tried in order. `:keychain` is
 # macOS-only and skips itself elsewhere; see LemonCore.Secrets.KeyProvider.
@@ -212,16 +166,6 @@ config :lemon_core, LemonCore.Store,
     {LemonCore.ExecApprovalExpiry, :handle_finalize_run}
   ]
 
-# The owner lock is already held when these start; finalize hooks can run as
-# soon as the Store resumes terminal outbox replay.
-config :lemon_core, :runtime_control_children, [LemonAgent.NodeRegistry, LemonAgent.UsageLedger]
-
-config :lemon_core, :context_session_exporter, LemonControlPlane.SessionLifecycle
-
-config :lemon_core,
-       :terminal_presentation_replayer,
-       {LemonRouter.RunProcess, :replay_presentation}
-
 config :lemon_web, LemonWeb.Endpoint,
   adapter: Bandit.PhoenixAdapter,
   url: [host: "localhost"],
@@ -238,15 +182,9 @@ config :lemon_web, :uploads_dir, Path.join(System.tmp_dir!(), "lemon_web_uploads
 
 # Phoenix endpoints whose HTTP port LemonCore.Runtime.Env.apply_ports/1 rewrites
 # at boot, as {port_field_on_the_Env_struct, otp_app, endpoint_module}. Declared
-# here rather than in lemon_core so the platform never names a product's module.
-config :lemon_core, :runtime_endpoints, [
+# here rather than in lemon_runtime so the runtime never names lemon_web.
+config :lemon_runtime, :runtime_endpoints, [
   {:web_port, :lemon_web, LemonWeb.Endpoint}
-]
-
-# Plain listener ports apply_ports/1 writes at boot, as
-# {port_field_on_the_Env_struct, otp_app, app_env_key}.
-config :lemon_core, :runtime_port_settings, [
-  {:control_port, :lemon_control_plane, :port}
 ]
 
 # Sample configuration:

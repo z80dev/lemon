@@ -216,7 +216,11 @@ defmodule LemonCli.ClientBootTest do
       ])
 
     :ok =
-      :peer.call(peer, Application, :put_env, [:lemon_core, LemonCore.Drain, [signal_trap: true]])
+      :peer.call(peer, Application, :put_env, [
+        :lemon_runtime,
+        LemonCore.Drain,
+        [signal_trap: true]
+      ])
 
     peer
   end

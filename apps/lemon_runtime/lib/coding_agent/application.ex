@@ -104,12 +104,6 @@ defmodule CodingAgent.Application do
       {:ok, _supervisor} = ok ->
         CodingAgent.Search.Registry.init()
 
-        Application.put_env(
-          :lemon_core,
-          :native_session_owner_provider,
-          CodingAgent.ControlPlaneProvider
-        )
-
         :ok =
           LemonCore.SessionLifecycle.Participant.register(
             :native_sessions,

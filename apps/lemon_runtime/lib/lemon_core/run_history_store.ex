@@ -11,7 +11,7 @@ defmodule LemonCore.RunHistoryStore do
 
   ## Configuration
 
-      config :lemon_core, LemonCore.RunHistoryStore,
+      config :lemon_runtime, LemonCore.RunHistoryStore,
         path: "~/.lemon/store",            # directory — run_history.sqlite3 created inside
         retention_ms: 7 * 24 * 3600_000,   # 7 days (default)
         max_per_session: 50                 # keep at most N entries per session_key
@@ -25,7 +25,7 @@ defmodule LemonCore.RunHistoryStore do
       {LemonCore.RunHistoryStore, name: :scratch_history, path: "/tmp/scratch"}
 
   `start_link/1` opts win over the application env, which is read under the
-  instance's name (`config :lemon_core, LemonCore.RunHistoryStore` for the
+  instance's name (`config :lemon_runtime, LemonCore.RunHistoryStore` for the
   default).
   """
 
@@ -273,7 +273,7 @@ defmodule LemonCore.RunHistoryStore do
     name = Keyword.get(opts, :name, __MODULE__)
 
     config =
-      :lemon_core
+      :lemon_runtime
       |> Application.get_env(name, [])
       |> Keyword.merge(Keyword.take(opts, [:path, :retention_ms, :max_per_session]))
 
