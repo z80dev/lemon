@@ -12,7 +12,7 @@ defmodule LemonControlPlane.WS.OriginTest do
     :operator_token,
     :allow_unauthenticated_loopback_operator,
     :allowed_origins,
-    :web_origins,
+    :public_origins,
     :ip
   ]
 
@@ -23,9 +23,8 @@ defmodule LemonControlPlane.WS.OriginTest do
     Application.put_env(:lemon_control_plane, :ip, {127, 0, 0, 1})
     Application.put_env(:lemon_control_plane, :allow_unauthenticated_loopback_operator, true)
 
-    Application.put_env(:lemon_control_plane, :web_origins, [
-      "http://localhost:4082",
-      "http://127.0.0.1:4082"
+    Application.put_env(:lemon_control_plane, :public_origins, [
+      "https://web.example.com:443"
     ])
 
     on_exit(fn ->
@@ -85,15 +84,14 @@ defmodule LemonControlPlane.WS.OriginTest do
       end
     end
 
-    test "#{path} accepts its own origin, lemon_web's origin and allowlisted origins", %{
+    test "#{path} accepts its own origin, public web origin and allowlisted origins", %{
       port: p
     } do
       for origin <- [
             "http://localhost:#{p}",
             "http://127.0.0.1:#{p}",
             "http://[::1]:#{p}",
-            "http://localhost:4082",
-            "http://127.0.0.1:4082"
+            "https://web.example.com"
           ] do
         assert upgrade(p, unquote(path), "localhost:#{p}", origin: origin) =~ "HTTP/1.1 101",
                origin

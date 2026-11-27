@@ -23,14 +23,12 @@ defmodule LemonGateway.Voice.ConfigTest do
     Application.put_env(:lemon_core, @gateway_config_key, %{
       voice: %{
         enabled: true,
-        websocket_port: 4101,
         silence_timeout_ms: 2345,
         llm_model: "gpt-4.1-mini"
       }
     })
 
     assert Config.enabled?() == true
-    assert Config.websocket_port() == 4101
     assert Config.silence_timeout_ms() == 2345
     assert Config.llm_model() == "gpt-4.1-mini"
   end

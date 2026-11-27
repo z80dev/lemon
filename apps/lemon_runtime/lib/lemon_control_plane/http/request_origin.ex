@@ -77,24 +77,58 @@ defmodule LemonControlPlane.HTTP.RequestOrigin do
 
   def normalize_origin(_origin), do: nil
 
-  ## Control-plane main listener
+  ## Unified operator listener (control plane + mounted LemonWeb)
 
-  @spec control_plane_host_allowed?(Plug.Conn.t()) :: boolean()
-  def control_plane_host_allowed?(conn) do
+  @doc """
+  Whether `Host` is allowed for a request on the unified Operator listener.
+
+  Accepts loopback literals, the configured operator bind IP, configured public
+  web origins (`LEMON_WEB_HOST`), `LEMON_CONTROL_PLANE_ALLOWED_ORIGINS`, and
+  optional caller-supplied `extra_hosts`.
+  """
+  @spec operator_host_allowed?(Plug.Conn.t(), [String.t()]) :: boolean()
+  def operator_host_allowed?(conn, extra_hosts \\ []) do
     extra =
       bind_hosts(Application.get_env(:lemon_control_plane, :ip)) ++
-        Enum.flat_map(allowed_origins(), &origin_host/1)
+        Enum.flat_map(public_origins() ++ allowed_origins(), &origin_host/1) ++
+        extra_hosts
 
     host_allowed?(conn, extra)
   end
 
   @doc """
-  Exact origins trusted on `/ws` and `/acp/ws`: this listener's own origin
-  (the port the validated loopback `Host` names), LemonWeb's configured origins
-  and `LEMON_CONTROL_PLANE_ALLOWED_ORIGINS`.
+  Exact browser origins trusted on the unified Operator listener (both `/ws`,
+  `/acp/ws`, and `LemonWeb.Endpoint`'s `/live` socket).
+
+  Dynamically derives loopback + bind-IP origins from the live operator port
+  (`Application.get_env(:lemon_control_plane, :port, 4040)`), plus configured
+  public origins (`LEMON_WEB_HOST`/`_URL_SCHEME`/`_URL_PORT`) and
+  `LEMON_CONTROL_PLANE_ALLOWED_ORIGINS`.
   """
-  @spec control_plane_origin_allowed?(Plug.Conn.t()) :: boolean()
-  def control_plane_origin_allowed?(conn) do
+  @spec operator_origins() :: [String.t()]
+  def operator_origins do
+    port = Application.get_env(:lemon_control_plane, :port, 4040)
+
+    own =
+      if is_integer(port) and port > 0 do
+        loopback_origins("http", port) ++
+          Enum.map(
+            bind_hosts(Application.get_env(:lemon_control_plane, :ip)),
+            &"http://#{&1}:#{port}"
+          )
+      else
+        []
+      end
+
+    Enum.uniq(own ++ public_origins() ++ allowed_origins())
+  end
+
+  @doc """
+  Whether a WebSocket upgrade `Origin` header is trusted on the unified
+  Operator listener (`/ws` and `/acp/ws`).
+  """
+  @spec operator_origin_allowed?(Plug.Conn.t()) :: boolean()
+  def operator_origin_allowed?(conn) do
     scheme = Atom.to_string(conn.scheme)
 
     own =
@@ -104,23 +138,33 @@ defmodule LemonControlPlane.HTTP.RequestOrigin do
           &"#{scheme}://#{&1}:#{conn.port}"
         )
 
-    origin_allowed?(conn, own ++ lemon_web_origins() ++ allowed_origins())
+    origin_allowed?(conn, own ++ public_origins() ++ allowed_origins())
   end
 
-  ## A2A listener
+  @spec control_plane_host_allowed?(Plug.Conn.t()) :: boolean()
+  def control_plane_host_allowed?(conn), do: operator_host_allowed?(conn)
+
+  @spec control_plane_origin_allowed?(Plug.Conn.t()) :: boolean()
+  def control_plane_origin_allowed?(conn), do: operator_origin_allowed?(conn)
+
+  ## External Ingress / A2A
 
   @spec a2a_host_allowed?(Plug.Conn.t(), map()) :: boolean()
   def a2a_host_allowed?(conn, config) do
-    bind = if is_binary(config[:host]), do: bind_hosts(parse_ip(config.host)), else: []
+    ingress_bind = bind_hosts(LemonControlPlane.HTTP.IngressServer.ip())
+
+    config_bind =
+      if is_binary(config[:host]), do: bind_hosts(parse_ip(config.host)), else: []
+
     public = if is_binary(config[:public_url]), do: url_host(config.public_url), else: []
-    host_allowed?(conn, bind ++ public)
+    host_allowed?(conn, ingress_bind ++ config_bind ++ public)
   end
 
   ## Helpers
 
-  # Set by config/runtime.exs from LemonWeb's listener settings; the control
-  # plane never reads lemon_web's own config.
-  defp lemon_web_origins, do: Application.get_env(:lemon_control_plane, :web_origins, [])
+  # Optional public web origins published by config/runtime.exs from
+  # LEMON_WEB_HOST / LEMON_WEB_URL_SCHEME / LEMON_WEB_URL_PORT.
+  defp public_origins, do: Application.get_env(:lemon_control_plane, :public_origins, [])
 
   defp allowed_origins, do: Application.get_env(:lemon_control_plane, :allowed_origins, [])
 

@@ -70,7 +70,7 @@ defmodule LemonControlPlane.Lifecycle.Driver do
         Map.to_list(
           Map.take(
             env,
-            ~w(HOME LEMON_CONTROL_PLANE_PORT LEMON_WEB_PORT LEMON_RUNTIME_PID_FILE LEMON_RUNTIME_LOG_FILE)
+            ~w(HOME LEMON_CONTROL_PLANE_PORT LEMON_INGRESS_ENABLED LEMON_INGRESS_BIND_IP LEMON_INGRESS_PORT LEMON_RUNTIME_PID_FILE LEMON_RUNTIME_LOG_FILE)
           )
           |> Map.put("RELEASE_COOKIE", cookie)
         )

@@ -259,7 +259,6 @@ defmodule LemonCli.Setup.Wizard do
         strict: [
           profile: :string,
           control_port: :integer,
-          web_port: :integer,
           non_interactive: :boolean
         ],
         aliases: [n: :non_interactive]
@@ -826,17 +825,11 @@ defmodule LemonCli.Setup.Wizard do
           port = ports[key]
           reserved = ports |> Map.delete(key) |> Map.values()
 
-          # A node gateway explicitly disabled with port 0 binds nothing.
-          cond do
-            key == :node and port == 0 ->
-              ports
-
-            port not in reserved and free?.(port) ->
-              ports
-
-            true ->
-              replacement = replacement_port(key, port, reserved, free?, io, non_interactive?)
-              Map.put(ports, key, replacement)
+          if port not in reserved and free?.(port) do
+            ports
+          else
+            replacement = replacement_port(key, port, reserved, free?, io, non_interactive?)
+            Map.put(ports, key, replacement)
           end
         end)
 
@@ -1313,7 +1306,7 @@ defmodule LemonCli.Setup.Wizard do
   defp resolve_ports(cli_opts, env, io, non_interactive?) do
     current = Ports.current_ports(env)
 
-    flags = [control_port: :control, web_port: :web]
+    flags = [control_port: :control]
 
     invalid =
       Enum.find(flags, fn {flag, _key} ->
@@ -1337,13 +1330,11 @@ defmodule LemonCli.Setup.Wizard do
 
       true ->
         io.info.("")
-        io.info.("Press Enter to keep each port, or enter a port from 1 to 65535.")
+        io.info.("Press Enter to keep the port, or enter a port from 1 to 65535.")
 
         {:ok,
          %{
-           control: prompt_port("control-plane", current.control, io),
-           node: current.node,
-           web: prompt_port("web", current.web, io)
+           control: prompt_port("control-plane", current.control, io)
          }}
     end
   end
@@ -1376,12 +1367,6 @@ defmodule LemonCli.Setup.Wizard do
     io.info.("")
     io.info.("Ports:")
     io.info.("  control-plane : #{ports.control}")
-
-    if ports[:node] && ports[:node] != Ports.default_node_port() do
-      io.info.("  node-gateway  : #{ports.node}")
-    end
-
-    io.info.("  web           : #{ports.web}")
     io.info.("")
     save_ports(ports, io, opts)
     io.info.("")

@@ -5,25 +5,22 @@ defmodule LemonCore.Runtime.EnvTest do
   alias LemonCore.Runtime.Env
 
   describe "resolve/0" do
-    test "returns default ports when env vars are unset" do
-      clear_env(["LEMON_CONTROL_PLANE_PORT", "LEMON_WEB_PORT"])
+    test "returns default port when env var is unset" do
+      clear_env(["LEMON_CONTROL_PLANE_PORT"])
 
       env = Env.resolve()
 
       assert env.control_port == 4040
-      assert env.web_port == 4080
     end
 
-    test "reads ports from environment variables" do
+    test "reads port from environment variable" do
       System.put_env("LEMON_CONTROL_PLANE_PORT", "5050")
-      System.put_env("LEMON_WEB_PORT", "5080")
 
       env = Env.resolve()
 
       assert env.control_port == 5050
-      assert env.web_port == 5080
     after
-      clear_env(["LEMON_CONTROL_PLANE_PORT", "LEMON_WEB_PORT"])
+      clear_env(["LEMON_CONTROL_PLANE_PORT"])
     end
 
     test "falls back to defaults for malformed port values" do
@@ -115,73 +112,17 @@ defmodule LemonCore.Runtime.EnvTest do
   end
 
   describe "apply_ports/1" do
-    test "apply_web_port preserves existing :http options beyond ip and port" do
-      original_endpoint_config = Application.get_env(:lemon_web, LemonWeb.Endpoint)
+    test "applies control_port to :lemon_control_plane :port" do
+      original = Application.fetch_env(:lemon_control_plane, :port)
 
       try do
-        # Set up a pre-existing :http config with extra transport options
-        Application.put_env(:lemon_web, LemonWeb.Endpoint,
-          http: [transport_options: [num_acceptors: 10], keyfile: "priv/cert/key.pem"]
-        )
-
-        env = %Env{
-          control_port: 4040,
-          web_port: 9090
-        }
-
-        Env.apply_ports(env)
-
-        result = Application.get_env(:lemon_web, LemonWeb.Endpoint, [])
-        http = Keyword.get(result, :http, [])
-
-        assert http[:port] == 9090
-        assert http[:ip] == {127, 0, 0, 1}
-        assert result[:server] == true
-        # Extra options must survive the port apply
-        assert http[:transport_options] == [num_acceptors: 10]
-        assert http[:keyfile] == "priv/cert/key.pem"
+        assert :ok = Env.apply_ports(%Env{control_port: 5151})
+        assert Application.get_env(:lemon_control_plane, :port) == 5151
       after
-        if original_endpoint_config == nil do
-          Application.delete_env(:lemon_web, LemonWeb.Endpoint)
-        else
-          Application.put_env(:lemon_web, LemonWeb.Endpoint, original_endpoint_config)
+        case original do
+          {:ok, val} -> Application.put_env(:lemon_control_plane, :port, val)
+          :error -> Application.delete_env(:lemon_control_plane, :port)
         end
-      end
-    end
-
-    test "applies the port of any endpoint declared in :runtime_endpoints" do
-      original = Application.get_env(:lemon_runtime, :runtime_endpoints, [])
-
-      try do
-        Application.put_env(:lemon_runtime, :runtime_endpoints, [
-          {:web_port, :some_product_app, SomeProduct.Endpoint}
-        ])
-
-        Env.apply_ports(%Env{control_port: 4040, web_port: 9191})
-
-        result = Application.get_env(:some_product_app, SomeProduct.Endpoint, [])
-
-        assert result[:server] == true
-        assert result[:http][:port] == 9191
-        assert result[:http][:ip] == {127, 0, 0, 1}
-      after
-        Application.delete_env(:some_product_app, SomeProduct.Endpoint)
-        Application.put_env(:lemon_runtime, :runtime_endpoints, original)
-      end
-    end
-
-    test "ignores an endpoint declared against an unknown port field" do
-      original = Application.get_env(:lemon_runtime, :runtime_endpoints, [])
-
-      try do
-        Application.put_env(:lemon_runtime, :runtime_endpoints, [
-          {:no_such_port, :some_product_app, SomeProduct.Endpoint}
-        ])
-
-        assert :ok = Env.apply_ports(%Env{control_port: 4040, web_port: 4080})
-        assert Application.get_env(:some_product_app, SomeProduct.Endpoint) == nil
-      after
-        Application.put_env(:lemon_runtime, :runtime_endpoints, original)
       end
     end
   end

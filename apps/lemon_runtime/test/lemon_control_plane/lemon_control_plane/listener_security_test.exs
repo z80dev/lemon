@@ -2,8 +2,8 @@ defmodule LemonControlPlane.ListenerSecurityTest do
   use ExUnit.Case, async: false
   import Plug.Conn
 
-  alias LemonControlPlane.{ListenerPolicy, NodeGateway}
-  alias LemonControlPlane.HTTP.{NodeRouter, Router}
+  alias LemonControlPlane.ListenerPolicy
+  alias LemonControlPlane.HTTP.Router
   alias LemonControlPlane.WS.Connection
 
   defmodule RemoteRouter do
@@ -26,6 +26,8 @@ defmodule LemonControlPlane.ListenerSecurityTest do
   setup do
     old = Map.new(@keys, &{&1, Application.fetch_env(:lemon_control_plane, &1)})
     old_env = Map.new(@env, &{&1, System.get_env(&1)})
+    previous_mount = LemonControlPlane.HTTP.WebMount.plug()
+    LemonControlPlane.HTTP.WebMount.unregister()
     Enum.each(@keys, &Application.delete_env(:lemon_control_plane, &1))
     Enum.each(@env, &System.delete_env/1)
     Application.put_env(:lemon_control_plane, :model_catalog, fn _ -> [] end)
@@ -40,6 +42,12 @@ defmodule LemonControlPlane.ListenerSecurityTest do
 
       for {key, value} <- old_env do
         if value, do: System.put_env(key, value), else: System.delete_env(key)
+      end
+
+      if previous_mount do
+        LemonControlPlane.HTTP.WebMount.register(previous_mount)
+      else
+        LemonControlPlane.HTTP.WebMount.unregister()
       end
     end)
 
@@ -77,11 +85,10 @@ defmodule LemonControlPlane.ListenerSecurityTest do
             |> Router.call([])).status == 404
   end
 
-  test "public main and web binds require an operator credential and reject compatibility" do
+  test "public operator bind requires an operator credential and rejects compatibility" do
     Application.put_env(:lemon_control_plane, :ip, {0, 0, 0, 0})
     assert {:error, message} = LemonControlPlane.Application.start(:normal, [])
     assert message =~ "LEMON_CONTROL_PLANE_OPERATOR_TOKEN"
-    assert {:error, _} = ListenerPolicy.validate_operator_bind({0, 0, 0, 0}, "LemonWeb")
     Application.put_env(:lemon_control_plane, :operator_token, "operator-secret")
     assert :ok = ListenerPolicy.validate()
     Application.put_env(:lemon_control_plane, :allow_unauthenticated_loopback_operator, true)
@@ -89,21 +96,35 @@ defmodule LemonControlPlane.ListenerSecurityTest do
     assert message =~ "ALLOW_UNAUTHENTICATED_LOOPBACK"
   end
 
-  test "node gateway exposes only health and websocket" do
-    assert conn(:get, "/healthz")
-           |> NodeRouter.call([])
-           |> Map.fetch!(:resp_body)
-           |> Jason.decode!() ==
-             %{"ok" => true, "service" => "lemon-node-gateway"}
+  test "non-loopback ingress bind with A2A enabled requires an inbound peer token secret" do
+    prev_ingress = Application.fetch_env(:lemon_control_plane, :ingress)
+    prev_a2a_enabled = Application.fetch_env(:lemon_control_plane, :a2a_enabled)
+    prev_a2a_config = Application.fetch_env(:lemon_control_plane, :a2a_config)
 
-    for {method, path} <- [{:get, "/"}, {:get, "/v1/models"}, {:post, "/acp"}, {:post, "/ws"}] do
-      assert (conn(method, path) |> NodeRouter.call([])).status == 404
-    end
+    on_exit(fn ->
+      restore_cp(:ingress, prev_ingress)
+      restore_cp(:a2a_enabled, prev_a2a_enabled)
+      restore_cp(:a2a_config, prev_a2a_config)
+    end)
 
-    assert_websocket_upgrade(NodeRouter)
+    Application.put_env(:lemon_control_plane, :ingress, ip: {0, 0, 0, 0}, port: 0)
+    Application.put_env(:lemon_control_plane, :a2a_enabled, true)
+    Application.put_env(:lemon_control_plane, :a2a_config, %{peers: %{}})
+
+    assert {:error, msg} = ListenerPolicy.validate_ingress_bind()
+    assert msg =~ "A2A inbound peer token secret"
+
+    Application.put_env(:lemon_control_plane, :a2a_config, %{
+      peers: %{"peer1" => %{inbound_token_secret: "secret_name", token_secret: nil}}
+    })
+
+    assert :ok = ListenerPolicy.validate_ingress_bind()
   end
 
-  test "node gateway rejects operators and tokenless clients even in compatibility mode" do
+  test "/nodes/ws upgrades without Origin restriction and rejects operators and tokenless clients" do
+    assert_websocket_upgrade(Router, "/nodes/ws", "https://foreign.example")
+    assert_websocket_upgrade(RemoteRouter, "/nodes/ws")
+
     Application.put_env(:lemon_control_plane, :operator_token, "operator-secret")
     assert {:ok, state} = gateway_connection()
 
@@ -121,8 +142,8 @@ defmodule LemonControlPlane.ListenerSecurityTest do
     refute denied.connected
   end
 
-  test "node gateway accepts a valid enrollment invite" do
-    Application.put_env(:lemon_control_plane, :public_ws_url, "ws://127.0.0.1:4044/ws")
+  test "/nodes/ws accepts a valid enrollment invite" do
+    Application.put_env(:lemon_control_plane, :public_ws_url, "ws://127.0.0.1:4040/nodes/ws")
 
     Application.put_env(
       :lemon_control_plane,
@@ -151,41 +172,12 @@ defmodule LemonControlPlane.ListenerSecurityTest do
     Connection.terminate(:normal, connected)
   end
 
-  test "occupied or disabled node gateway is nonfatal and unavailable" do
-    assert :ignore = NodeGateway.start_link(port: 0)
-    refute NodeGateway.status().available
-    assert :ets.info(NodeGateway) == :undefined
-    {:ok, socket} = :gen_tcp.listen(0, [:binary, ip: {127, 0, 0, 1}, active: false])
-    on_exit(fn -> :gen_tcp.close(socket) end)
-    {:ok, {_ip, port}} = :inet.sockname(socket)
-    assert :ignore = NodeGateway.start_link(port: port, ip: {127, 0, 0, 1})
-    refute NodeGateway.status().available
-    assert :ets.info(NodeGateway) == :undefined
-  end
-
-  test "node availability belongs to the supervised listener, not status readers" do
-    {:ok, socket} = :gen_tcp.listen(0, [:binary, ip: {127, 0, 0, 1}, active: false])
-    {:ok, {_ip, port}} = :inet.sockname(socket)
-    :ok = :gen_tcp.close(socket)
-    gateway = start_supervised!({NodeGateway, port: port, ip: {127, 0, 0, 1}})
-
-    assert :ets.info(NodeGateway, :owner) == gateway
-
-    assert Task.async(fn -> NodeGateway.status() end) |> Task.await() ==
-             %{available: true, port: port}
-
-    :ok = stop_supervised(NodeGateway)
-    assert :ets.info(NodeGateway) == :undefined
-    assert NodeGateway.status() == %{available: false, port: nil}
-  end
-
   test "runtime rejects invalid bind addresses" do
     path = Path.expand("../../../../../config/runtime.exs", __DIR__)
 
     for name <- [
           "LEMON_CONTROL_PLANE_BIND_IP",
-          "LEMON_CONTROL_PLANE_NODE_BIND_IP",
-          "LEMON_WEB_BIND_IP"
+          "LEMON_INGRESS_BIND_IP"
         ] do
       previous = System.get_env(name)
       System.put_env(name, "invalid-address")
@@ -200,11 +192,14 @@ defmodule LemonControlPlane.ListenerSecurityTest do
     end
   end
 
-  defp assert_websocket_upgrade(plug) do
+  defp restore_cp(key, {:ok, value}), do: Application.put_env(:lemon_control_plane, key, value)
+  defp restore_cp(key, :error), do: Application.delete_env(:lemon_control_plane, key)
+
+  defp assert_websocket_upgrade(plug, path \\ "/ws", origin \\ nil) do
     child =
       Supervisor.child_spec(
         {Bandit, plug: plug, ip: {127, 0, 0, 1}, port: 0, startup_log: false},
-        id: {__MODULE__, plug}
+        id: {__MODULE__, plug, path}
       )
 
     server = start_supervised!(child)
@@ -213,10 +208,12 @@ defmodule LemonControlPlane.ListenerSecurityTest do
     {:ok, socket} = :gen_tcp.connect({127, 0, 0, 1}, port, [:binary, active: false], 2_000)
 
     try do
+      origin_header = if origin, do: "Origin: #{origin}\r\n", else: ""
+
       :ok =
         :gen_tcp.send(
           socket,
-          "GET /ws HTTP/1.1\r\nHost: localhost\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n"
+          "GET #{path} HTTP/1.1\r\nHost: localhost\r\n#{origin_header}Connection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n"
         )
 
       assert {:ok, response} = :gen_tcp.recv(socket, 0, 2_000)

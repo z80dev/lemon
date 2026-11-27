@@ -473,7 +473,7 @@ defmodule LemonCore.Config.Validator do
     )
     |> validate_boolean(Map.get(gateway, :auto_resume), "gateway.auto_resume")
     |> validate_boolean(Map.get(gateway, :enable_webhook), "gateway.enable_webhook")
-    |> validate_ingress(Map.get(gateway, :ingress))
+    |> validate_ingress_config(Map.get(gateway, :ingress))
     |> validate_channel_flags(gateway)
     |> validate_channel_sections(gateway)
     |> validate_email_config(Map.get(gateway, :email))
@@ -482,17 +482,27 @@ defmodule LemonCore.Config.Validator do
     |> validate_webhook_section(Map.get(gateway, :webhook))
   end
 
-  defp validate_ingress(errors, nil), do: errors
+  @doc """
+  Validates `[gateway.ingress]` configuration.
+  """
+  @spec validate_ingress_config([String.t()], term()) :: [String.t()]
+  def validate_ingress_config(errors, nil), do: errors
 
-  defp validate_ingress(errors, ingress) when is_map(ingress) do
-    errors = validate_boolean(errors, toml_value(ingress, :enabled), "gateway.ingress.enabled")
+  def validate_ingress_config(errors, ingress) when is_map(ingress) do
+    errors =
+      errors
+      |> validate_boolean(toml_value(ingress, :enabled), "gateway.ingress.enabled")
+      |> validate_optional_string(toml_value(ingress, :bind), "gateway.ingress.bind")
+      |> validate_port(toml_value(ingress, :port), "gateway.ingress.port")
 
-    if Enum.all?(Map.keys(ingress), &(&1 in [:enabled, "enabled"])),
+    allowed = [:enabled, "enabled", :bind, "bind", :port, "port"]
+
+    if Enum.all?(Map.keys(ingress), &(&1 in allowed)),
       do: errors,
-      else: ["gateway.ingress: only the enabled key is supported" | errors]
+      else: ["gateway.ingress: only enabled, bind and port keys are supported" | errors]
   end
 
-  defp validate_ingress(errors, _), do: ["gateway.ingress: must be a table" | errors]
+  def validate_ingress_config(errors, _), do: ["gateway.ingress: must be a map" | errors]
 
   defp validate_webhook_section(errors, webhook) when is_nil(webhook) or is_map(webhook),
     do: errors
@@ -573,7 +583,6 @@ defmodule LemonCore.Config.Validator do
     errors =
       errors
       |> validate_boolean(toml_value(sms, :webhook_enabled), "gateway.sms.webhook_enabled")
-      |> validate_port(toml_value(sms, :webhook_port), "gateway.sms.webhook_port")
       |> validate_positive_integer(toml_value(sms, :inbox_ttl_ms), "gateway.sms.inbox_ttl_ms")
       |> validate_positive_integer(
         toml_value(sms, :handoff_grace_ms),
@@ -585,7 +594,7 @@ defmodule LemonCore.Config.Validator do
       ])
 
     Enum.reduce(
-      [:webhook_bind, :inbox_number, :auth_token, :auth_token_secret],
+      [:inbox_number, :auth_token, :auth_token_secret],
       errors,
       &validate_optional_string(&2, toml_value(sms, &1), "gateway.sms.#{&1}")
     )
@@ -622,7 +631,6 @@ defmodule LemonCore.Config.Validator do
     errors =
       errors
       |> validate_boolean(toml_value(voice, :enabled), "gateway.voice.enabled")
-      |> validate_port(toml_value(voice, :websocket_port), "gateway.voice.websocket_port")
       |> validate_absolute_url(toml_value(voice, :public_url), "gateway.voice.public_url", [
         "https"
       ])
@@ -701,8 +709,6 @@ defmodule LemonCore.Config.Validator do
     )
     |> validate_boolean(toml_value(email, :inbound_enabled), "gateway.email.inbound_enabled")
     |> validate_boolean(toml_value(email, :webhook_enabled), "gateway.email.webhook_enabled")
-    |> validate_port(toml_value(email, :webhook_port), "gateway.email.webhook_port")
-    |> validate_optional_string(toml_value(email, :webhook_bind), "gateway.email.webhook_bind")
     |> validate_optional_string(toml_value(email, :webhook_path), "gateway.email.webhook_path")
     |> validate_optional_string(
       toml_value(email, :webhook_token),
@@ -733,8 +739,6 @@ defmodule LemonCore.Config.Validator do
   defp validate_email_inbound_config(errors, inbound) when is_map(inbound) do
     errors
     |> validate_boolean(toml_value(inbound, :enabled), "gateway.email.inbound.enabled")
-    |> validate_optional_string(toml_value(inbound, :bind), "gateway.email.inbound.bind")
-    |> validate_port(toml_value(inbound, :port), "gateway.email.inbound.port")
     |> validate_optional_string(toml_value(inbound, :path), "gateway.email.inbound.path")
     |> validate_optional_string(toml_value(inbound, :token), "gateway.email.inbound.token")
     |> validate_email_allowed_senders(toml_value(inbound, :allowed_senders))

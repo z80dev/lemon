@@ -58,9 +58,6 @@ defmodule LemonScripts.LiveCronRuntimeRestartSmoke do
 
   defp run(tmp_dir, timeout_ms) do
     control_port = free_port()
-    web_port = free_port()
-    gateway_health_port = free_port()
-    router_health_port = free_port()
     store_path = Path.join(tmp_dir, "store")
     home = Path.join(tmp_dir, "home")
     dotenv_dir = Path.join(tmp_dir, "dotenv")
@@ -80,10 +77,7 @@ defmodule LemonScripts.LiveCronRuntimeRestartSmoke do
         home: home,
         store_path: store_path,
         dotenv_dir: dotenv_dir,
-        control_port: control_port,
-        web_port: web_port,
-        gateway_health_port: gateway_health_port,
-        router_health_port: router_health_port
+        control_port: control_port
       })
 
     first = start_runtime(env, log_path)
@@ -375,15 +369,11 @@ defmodule LemonScripts.LiveCronRuntimeRestartSmoke do
       "LEMON_DOTENV_DIR" => values.dotenv_dir,
       "LEMON_STORE_PATH" => values.store_path,
       "LEMON_CONTROL_PLANE_PORT" => Integer.to_string(values.control_port),
-      "LEMON_WEB_PORT" => Integer.to_string(values.web_port),
-      "LEMON_GATEWAY_HEALTH_PORT" => Integer.to_string(values.gateway_health_port),
-      "LEMON_ROUTER_HEALTH_PORT" => Integer.to_string(values.router_health_port),
       "LEMON_GATEWAY_ENABLE_TELEGRAM" => "false",
       "LEMON_GATEWAY_ENABLE_DISCORD" => "false",
       "LEMON_GATEWAY_ENABLE_XMTP" => "false",
       "LEMON_GATEWAY_ENABLE_WEBHOOK" => "false",
-      "LEMON_LOG_LEVEL" => "warning",
-      "PHX_SERVER" => "false"
+      "LEMON_LOG_LEVEL" => "warning"
     }
   end
 

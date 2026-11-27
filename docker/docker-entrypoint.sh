@@ -72,10 +72,8 @@ require_or_generate() {
   echo "lemon: WARNING: the /data volume does. Set it explicitly in production." >&2
 }
 
-# Explicitly bind listeners to 0.0.0.0 so published container ports (-p) are reachable.
+# Explicitly bind the unified operator listener to 0.0.0.0 so published container ports (-p) are reachable.
 export LEMON_CONTROL_PLANE_BIND_IP="${LEMON_CONTROL_PLANE_BIND_IP:-0.0.0.0}"
-export LEMON_CONTROL_PLANE_NODE_BIND_IP="${LEMON_CONTROL_PLANE_NODE_BIND_IP:-0.0.0.0}"
-export LEMON_WEB_BIND_IP="${LEMON_WEB_BIND_IP:-0.0.0.0}"
 
 # Erlang distribution and epmd keep the release's loopback defaults from
 # releases/<vsn>/env.sh (rel/env.sh.eex); nothing to set here.

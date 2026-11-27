@@ -4,17 +4,15 @@ defmodule LemonGateway.Sms.Config do
   @moduledoc """
   Configuration reader for SMS webhook settings.
 
-  Declared environment overrides (`LemonCore.Env`, e.g. `LEMON_SMS_WEBHOOK_PORT`)
-  take precedence over the `[gateway.sms]` config map. The Twilio auth token
-  comes from the encrypted secrets store (`auth_token_secret`, then
-  `TWILIO_AUTH_TOKEN` with its environment fallback) or the config map.
+  Declared environment overrides (`LemonCore.Env`) take precedence over the
+  `[gateway.sms]` config map. The Twilio auth token comes from the encrypted
+  secrets store (`auth_token_secret`, then `TWILIO_AUTH_TOKEN` with its
+  environment fallback) or the config map.
 
   Inbound webhooks are always signature-checked; there is no opt-out. Without an
-  auth token the webhook listener does not start and the router rejects every
-  request.
+  auth token the SMS route is inactive and the router rejects every request.
   """
 
-  @default_port 4041
   @default_inbox_ttl_ms 24 * 60 * 60 * 1000
   @default_handoff_grace_ms 10 * 60 * 1000
 
@@ -27,27 +25,6 @@ defmodule LemonGateway.Sms.Config do
   @doc "The SMS webhook is enabled and has an auth token to verify signatures with."
   @spec usable?() :: boolean()
   def usable?, do: webhook_enabled?() and is_binary(auth_token())
-
-  def webhook_port do
-    LemonCore.Env.get(:lemon_sms_webhook_port,
-      default: int_value(sms_cfg(:webhook_port), @default_port)
-    )
-    |> int_value(@default_port)
-  end
-
-  @doc """
-  Returns the bind ip option for Bandit.
-
-  Accepts:
-  - "127.0.0.1" / "localhost" => :loopback
-  - "0.0.0.0" / "any" => :any
-  - explicit IPv4/IPv6 tuple strings => parsed tuple
-  """
-  def webhook_ip do
-    :lemon_sms_webhook_bind
-    |> env_string(sms_cfg(:webhook_bind))
-    |> LemonGateway.BindAddress.parse()
-  end
 
   def inbox_number, do: env_string(:twilio_inbox_number, sms_cfg(:inbox_number))
 

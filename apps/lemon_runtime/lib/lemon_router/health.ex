@@ -4,6 +4,13 @@ defmodule LemonRouter.Health do
   @type check_response :: :ok | true | false | {:ok, term()} | {:error, term()}
   @type check_fun :: (-> check_response())
 
+  @spec healthy?() :: boolean()
+  def healthy? do
+    is_pid(Process.whereis(LemonRouter.Supervisor)) and
+      is_pid(Process.whereis(LemonRouter.RunOrchestrator)) and
+      is_pid(Process.whereis(LemonRouter.RunSupervisor))
+  end
+
   @spec status() :: map()
   def status do
     checks = built_in_checks() ++ custom_checks()

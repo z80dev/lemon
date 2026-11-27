@@ -840,8 +840,6 @@ defmodule LemonCore.Config.ValidatorTest do
     test "accepts the fields the SMS adapter reads, keyed as atoms or TOML strings" do
       valid = %{
         "webhook_enabled" => true,
-        "webhook_port" => 4041,
-        "webhook_bind" => "127.0.0.1",
         "inbox_number" => "+15550001111",
         "inbox_ttl_ms" => 86_400_000,
         "handoff_grace_ms" => 600_000,
@@ -860,8 +858,6 @@ defmodule LemonCore.Config.ValidatorTest do
     test "rejects wrongly typed string-keyed fields" do
       for {key, value} <- [
             {"webhook_enabled", "yes"},
-            {"webhook_port", 70_000},
-            {"webhook_bind", ""},
             {"inbox_number", 15_550_001_111},
             {"inbox_ttl_ms", 0},
             {"handoff_grace_ms", 0},
@@ -885,7 +881,6 @@ defmodule LemonCore.Config.ValidatorTest do
     test "accepts the fields the voice transport reads" do
       assert Validator.validate_voice_config([], %{
                enabled: true,
-               websocket_port: 4047,
                public_url: "https://voice.example.com",
                twilio_phone_number: "+15550001111",
                elevenlabs_output_format: "ulaw_8000",
@@ -916,7 +911,6 @@ defmodule LemonCore.Config.ValidatorTest do
     test "rejects wrongly typed fields" do
       for {key, value} <- [
             {:enabled, "true"},
-            {:websocket_port, 0},
             {:max_call_duration_seconds, -1},
             {:silence_timeout_ms, "5000"},
             {:twilio_auth_token, 123},
@@ -930,6 +924,32 @@ defmodule LemonCore.Config.ValidatorTest do
       end
 
       assert Validator.validate_voice_config([], "x") == ["gateway.voice: must be a map"]
+    end
+  end
+
+  describe "validate_ingress_config/2" do
+    test "accepts valid unified ingress settings" do
+      assert Validator.validate_ingress_config([], %{
+               "enabled" => true,
+               "bind" => "127.0.0.1",
+               "port" => 4090
+             }) == []
+    end
+
+    test "rejects wrongly typed ingress fields" do
+      for {key, value} <- [
+            {"enabled", "yes"},
+            {"bind", ""},
+            {"port", 0},
+            {"port", 70_000}
+          ] do
+        errors = Validator.validate_ingress_config([], %{key => value})
+
+        assert Enum.any?(errors, &String.starts_with?(&1, "gateway.ingress.#{key}:")),
+               "#{key}=#{inspect(value)}"
+      end
+
+      assert Validator.validate_ingress_config([], "x") == ["gateway.ingress: must be a map"]
     end
   end
 
@@ -993,8 +1013,6 @@ defmodule LemonCore.Config.ValidatorTest do
         Validator.validate_email_config([], %{
           inbound: %{
             enabled: true,
-            bind: "0.0.0.0",
-            port: 8080,
             path: "/email",
             token: "webhook-secret-token"
           }
@@ -1002,24 +1020,20 @@ defmodule LemonCore.Config.ValidatorTest do
 
       assert errors == []
 
-      # Invalid port
-      errors = Validator.validate_email_config([], %{inbound: %{port: 70_000}})
-      assert "gateway.email.inbound.port: must be between 1 and 65535" in errors
-
-      # Empty bind
-      errors = Validator.validate_email_config([], %{inbound: %{bind: ""}})
-      assert "gateway.email.inbound.bind: cannot be empty" in errors
+      # Empty token
+      errors = Validator.validate_email_config([], %{inbound: %{token: ""}})
+      assert "gateway.email.inbound.token: cannot be empty" in errors
     end
 
     test "validates nested tables keyed as decoded TOML strings" do
       errors =
         Validator.validate_email_config([], %{
-          "inbound" => %{"port" => 0, "token" => ""},
+          "inbound" => %{"token" => ""},
           "outbound" => %{"tls" => "nope", "port" => 70_000, "ssl" => "true"}
         })
 
       for path <- ~w(
-            gateway.email.inbound.port gateway.email.inbound.token gateway.email.outbound.tls
+            gateway.email.inbound.token gateway.email.outbound.tls
             gateway.email.outbound.port gateway.email.outbound.ssl
           ) do
         assert Enum.any?(errors, &String.starts_with?(&1, path <> ":")), path

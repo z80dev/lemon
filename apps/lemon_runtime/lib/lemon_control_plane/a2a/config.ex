@@ -26,8 +26,6 @@ defmodule LemonControlPlane.A2A.Config do
   @impl true
   def resolve(section) when is_map(section) do
     %{
-      host: Env.get(:lemon_a2a_host, default: value(section, "host", "127.0.0.1")),
-      port: Env.get(:lemon_a2a_port, default: value(section, "port", 9901)),
       public_url: Env.get(:lemon_a2a_public_url, default: value(section, "public_url", nil)),
       name: value(section, "name", "Lemon"),
       description: value(section, "description", "A persistent Lemon agent available over A2A"),
@@ -55,7 +53,6 @@ defmodule LemonControlPlane.A2A.Config do
   @impl true
   def validate(section, errors) when is_map(section) do
     errors
-    |> Validator.validate_positive_integer(section.port, "gateway.a2a.port")
     |> Validator.validate_positive_integer(
       section.reply_timeout_ms,
       "gateway.a2a.reply_timeout_ms"
@@ -68,7 +65,6 @@ defmodule LemonControlPlane.A2A.Config do
       section.max_context_turns,
       "gateway.a2a.max_context_turns"
     )
-    |> validate_remote_bind(section)
   end
 
   def validate(_, errors), do: ["gateway.a2a: must be a map" | errors]
@@ -82,7 +78,7 @@ defmodule LemonControlPlane.A2A.Config do
     end
   end
 
-  @doc "Whether the A2A listener is enabled."
+  @doc "Whether the A2A surface is enabled on the unified External Ingress listener."
   @spec enabled?() :: boolean()
   def enabled? do
     case Application.get_env(:lemon_control_plane, :a2a_enabled) do
@@ -93,14 +89,6 @@ defmodule LemonControlPlane.A2A.Config do
 
   @spec peer(binary()) :: map() | nil
   def peer(peer_id), do: current().peers |> Map.get(peer_id)
-
-  @spec bind_ip(map()) :: :inet.ip_address()
-  def bind_ip(config \\ current()) do
-    case :inet.parse_address(String.to_charlist(config.host)) do
-      {:ok, ip} -> ip
-      _ -> {127, 0, 0, 1}
-    end
-  end
 
   defp normalize_peers(peers) when is_map(peers) do
     Map.new(peers, fn {id, peer} ->
@@ -134,19 +122,4 @@ defmodule LemonControlPlane.A2A.Config do
       values |> Enum.filter(&is_binary/1) |> Enum.map(&String.trim/1) |> Enum.reject(&(&1 == ""))
 
   defp string_list(_), do: []
-
-  defp validate_remote_bind(errors, %{host: host, peers: peers}) do
-    loopback? = host in ["127.0.0.1", "::1", "localhost"]
-
-    protected? =
-      Enum.any?(peers, fn {_id, peer} ->
-        is_binary(peer.inbound_token_secret || peer.token_secret)
-      end)
-
-    if loopback? or protected? do
-      errors
-    else
-      ["gateway.a2a.host: non-loopback listeners require an inbound peer token secret" | errors]
-    end
-  end
 end

@@ -40,7 +40,6 @@ defmodule LemonWeb.MixProject do
       {:phoenix_live_view, "~> 1.0"},
       {:earmark_parser, "~> 1.4"},
       {:jason, "~> 1.4"},
-      {:bandit, "~> 1.5"},
       {:lazy_html, "~> 0.1", only: :test}
     ]
   end

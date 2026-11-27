@@ -374,12 +374,9 @@ defmodule LemonCli.Service.Role do
 
     case role do
       "worker" ->
-        worker =
-          Map.merge(base, %{"LEMON_GATEWAY_HEALTH_PORT" => "0", "LEMON_ROUTER_HEALTH_PORT" => "0"})
-
         if opts[:exec_wrapper],
-          do: Map.put(worker, "LEMON_TCC_PROBE", opts[:exec_wrapper]),
-          else: worker
+          do: Map.put(base, "LEMON_TCC_PROBE", opts[:exec_wrapper]),
+          else: base
 
       "backend" ->
         public_env =

@@ -33,18 +33,6 @@ defmodule LemonRouter.Env do
       required?: false,
       area: :endpoints,
       apps: [:lemon_router]
-    },
-    %{
-      name: :lemon_router_health_port,
-      env_var: "LEMON_ROUTER_HEALTH_PORT",
-      aliases: [],
-      type: :integer,
-      default: nil,
-      doc: "Port the router health-check endpoint listens on.",
-      secret?: false,
-      required?: false,
-      area: :endpoints,
-      apps: [:lemon_router]
     }
   ]
 end

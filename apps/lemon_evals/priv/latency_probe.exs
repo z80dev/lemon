@@ -57,11 +57,6 @@ defmodule LemonEvals.LatencyProbe do
     LemonEvals.PairedCleanup.configure!()
     Application.put_env(:lemon_control_plane, :ip, {127, 0, 0, 1})
 
-    for app <- [:lemon_gateway, :lemon_router] do
-      Application.put_env(app, :health_ip, :loopback)
-      Application.put_env(app, :health_port, 0)
-    end
-
     boot = now()
     LemonCore.Runtime.Boot.start!(:runtime_full)
     LemonEvals.PairedCleanup.verify!()

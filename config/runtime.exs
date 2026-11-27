@@ -108,21 +108,34 @@ bind_ip = fn var, default ->
   end
 end
 
-config :lemon_control_plane, :ip, bind_ip.("LEMON_CONTROL_PLANE_BIND_IP", "127.0.0.1")
+parse_runtime_integer = fn name, value, range ->
+  case Integer.parse(to_string(value)) do
+    {integer, ""} ->
+      if integer in range do
+        integer
+      else
+        raise "#{name} must be an integer from #{range.first} to #{range.last}"
+      end
 
-node_port =
-  case Integer.parse(System.get_env("LEMON_CONTROL_PLANE_NODE_PORT") || "4044") do
-    {port, ""} when port in 0..65_535 -> port
-    _ -> raise "LEMON_CONTROL_PLANE_NODE_PORT must be an integer from 0 to 65535"
+    _ ->
+      raise "#{name} must be an integer from #{range.first} to #{range.last}"
   end
+end
 
-config :lemon_control_plane, :node_gateway,
-  port:
-    if(config_env() == :test and is_nil(System.get_env("LEMON_CONTROL_PLANE_NODE_PORT")),
-      do: 0,
-      else: node_port
-    ),
-  ip: bind_ip.("LEMON_CONTROL_PLANE_NODE_BIND_IP", "127.0.0.1")
+parse_runtime_boolean = fn name, value ->
+  case String.downcase(value) do
+    enabled when enabled in ["1", "true"] ->
+      true
+
+    disabled when disabled in ["0", "false"] ->
+      false
+
+    _ ->
+      raise "#{name} must be true/false or 1/0"
+  end
+end
+
+config :lemon_control_plane, :ip, bind_ip.("LEMON_CONTROL_PLANE_BIND_IP", "127.0.0.1")
 
 config :lemon_control_plane,
        :allowed_origins,
@@ -131,7 +144,38 @@ config :lemon_control_plane,
        |> Enum.map(&String.trim/1)
        |> Enum.reject(&(&1 == ""))
 
-config :lemon_web, LemonWeb.Endpoint, http: [ip: bind_ip.("LEMON_WEB_BIND_IP", "127.0.0.1")]
+# Unified opt-in External Ingress listener (default off, 127.0.0.1:4090).
+ingress_config =
+  []
+  |> then(fn cfg ->
+    case normalized_env.("LEMON_INGRESS_ENABLED") do
+      nil -> cfg
+      value -> Keyword.put(cfg, :enabled, parse_runtime_boolean.("LEMON_INGRESS_ENABLED", value))
+    end
+  end)
+  |> then(fn cfg ->
+    case normalized_env.("LEMON_INGRESS_BIND_IP") do
+      nil -> cfg
+      _ -> Keyword.put(cfg, :ip, bind_ip.("LEMON_INGRESS_BIND_IP", "127.0.0.1"))
+    end
+  end)
+  |> then(fn cfg ->
+    case normalized_env.("LEMON_INGRESS_PORT") do
+      nil ->
+        cfg
+
+      value ->
+        Keyword.put(
+          cfg,
+          :port,
+          parse_runtime_integer.("LEMON_INGRESS_PORT", value, 0..65_535)
+        )
+    end
+  end)
+
+if ingress_config != [] do
+  config :lemon_control_plane, :ingress, ingress_config
+end
 
 uploads_dir = normalized_env.("LEMON_WEB_UPLOADS_DIR")
 
@@ -151,7 +195,9 @@ end
 control_plane_port = normalized_env.("LEMON_CONTROL_PLANE_PORT")
 
 if is_binary(control_plane_port) do
-  config :lemon_control_plane, :port, String.to_integer(control_plane_port)
+  config :lemon_control_plane,
+         :port,
+         parse_runtime_integer.("LEMON_CONTROL_PLANE_PORT", control_plane_port, 1..65_535)
 end
 
 control_plane_operator_token = normalized_env.("LEMON_CONTROL_PLANE_OPERATOR_TOKEN")
@@ -166,33 +212,12 @@ control_plane_allow_unauthenticated_loopback =
       false
 
     value ->
-      case String.downcase(value) do
-        enabled when enabled in ["1", "true"] ->
-          true
-
-        disabled when disabled in ["0", "false"] ->
-          false
-
-        _ ->
-          raise "LEMON_CONTROL_PLANE_ALLOW_UNAUTHENTICATED_LOOPBACK must be true/false or 1/0"
-      end
+      parse_runtime_boolean.("LEMON_CONTROL_PLANE_ALLOW_UNAUTHENTICATED_LOOPBACK", value)
   end
 
 config :lemon_control_plane,
        :allow_unauthenticated_loopback_operator,
        control_plane_allow_unauthenticated_loopback
-
-gateway_health_port = normalized_env.("LEMON_GATEWAY_HEALTH_PORT")
-
-if is_binary(gateway_health_port) do
-  config :lemon_gateway, :health_port, String.to_integer(gateway_health_port)
-end
-
-router_health_port = normalized_env.("LEMON_ROUTER_HEALTH_PORT")
-
-if is_binary(router_health_port) do
-  config :lemon_router, :health_port, String.to_integer(router_health_port)
-end
 
 goal_judge_model = normalized_env.("LEMON_GOAL_JUDGE_MODEL")
 
@@ -200,37 +225,8 @@ if is_binary(goal_judge_model) do
   config :lemon_automation, :goal_judge_model, goal_judge_model
 end
 
-parse_runtime_integer = fn name, value, range ->
-  case Integer.parse(to_string(value)) do
-    {integer, ""} ->
-      if integer in range do
-        integer
-      else
-        raise "#{name} must be an integer from #{range.first} to #{range.last}"
-      end
-
-    _ ->
-      raise "#{name} must be an integer from #{range.first} to #{range.last}"
-  end
-end
-
-# Exact browser origins of LemonWeb, trusted by the control plane's /ws and
-# /acp/ws Origin check. Computed here so lemon_control_plane never reads
-# lemon_web's endpoint config. The port mirrors LemonCore.Runtime.Env.web_port/0.
-web_port =
-  parse_runtime_integer.(
-    "LEMON_WEB_PORT",
-    normalized_env.("LEMON_WEB_PORT") || "4080",
-    1..65_535
-  )
-
-web_bind_hosts =
-  case bind_ip.("LEMON_WEB_BIND_IP", "127.0.0.1") do
-    wildcard when wildcard in [{0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0}] -> []
-    {_, _, _, _} = ip -> [ip |> :inet.ntoa() |> to_string()]
-    ip -> ["[#{ip |> :inet.ntoa() |> to_string()}]"]
-  end
-
+# Optional public web origin published for RequestOrigin (both Operator Router
+# and mounted LemonWeb.Endpoint share one allowlist).
 web_public_origins =
   case normalized_env.("LEMON_WEB_HOST") do
     nil ->
@@ -238,6 +234,11 @@ web_public_origins =
 
     host ->
       scheme = normalized_env.("LEMON_WEB_URL_SCHEME") || "https"
+
+      if scheme not in ["http", "https"] do
+        raise "LEMON_WEB_URL_SCHEME must be http or https"
+      end
+
       default_url_port = if scheme == "https", do: "443", else: "80"
 
       url_port =
@@ -250,33 +251,15 @@ web_public_origins =
       ["#{scheme}://#{host}:#{url_port}"]
   end
 
-web_origins =
-  Enum.uniq(
-    for(
-      host <- ["localhost", "127.0.0.1", "[::1]" | web_bind_hosts],
-      do: "http://#{host}:#{web_port}"
-    ) ++ web_public_origins
-  )
-
-config :lemon_control_plane, :web_origins, web_origins
-
-# LemonWeb's own /live Origin allowlist and Host allowlist (LemonWeb.RequestGuard).
-config :lemon_web, :trusted_origins, web_origins
+config :lemon_control_plane, :public_origins, web_public_origins
 
 # Secure session cookies behind a TLS-terminating proxy; explicit, never
 # inferred from forwarded headers. Off keeps direct http://127.0.0.1 sign-in working.
 config :lemon_web,
        :secure_cookies,
        (case normalized_env.("LEMON_WEB_SECURE_COOKIES") do
-          nil ->
-            false
-
-          value ->
-            case String.downcase(value) do
-              enabled when enabled in ["1", "true"] -> true
-              disabled when disabled in ["0", "false"] -> false
-              _ -> raise "LEMON_WEB_SECURE_COOKIES must be true/false or 1/0"
-            end
+          nil -> false
+          value -> parse_runtime_boolean.("LEMON_WEB_SECURE_COOKIES", value)
         end)
 
 # The LiveView signing salt is derived from the per-install secret_key_base, so
@@ -295,6 +278,8 @@ if config_env() == :dev do
       Base.url_encode64(:crypto.strong_rand_bytes(64), padding: false)
 
   config :lemon_web, LemonWeb.Endpoint,
+    server: false,
+    http: false,
     secret_key_base: secret_key_base,
     live_view: [signing_salt: live_view_signing_salt.(secret_key_base)]
 end
@@ -302,54 +287,33 @@ end
 if config_env() == :prod do
   release_name = System.get_env("RELEASE_NAME")
 
-  configure_endpoint = fn otp_app, endpoint, env_prefix, default_port, required_release ->
-    required? = release_name == required_release
-    secret_key_base = normalized_env.("#{env_prefix}_SECRET_KEY_BASE")
+  required? = release_name == "lemon_runtime_full"
+  secret_key_base = normalized_env.("LEMON_WEB_SECRET_KEY_BASE")
 
-    if required? or is_binary(secret_key_base) do
-      host = normalized_env.("#{env_prefix}_HOST") || "localhost"
+  if required? or is_binary(secret_key_base) do
+    host = normalized_env.("LEMON_WEB_HOST") || "localhost"
+    url_scheme = normalized_env.("LEMON_WEB_URL_SCHEME") || "https"
 
-      port =
-        parse_runtime_integer.(
-          "#{env_prefix}_PORT",
-          System.get_env("#{env_prefix}_PORT") || Integer.to_string(default_port),
-          1..65_535
-        )
-
-      url_scheme = normalized_env.("#{env_prefix}_URL_SCHEME") || "https"
-
-      if url_scheme not in ["http", "https"] do
-        raise "#{env_prefix}_URL_SCHEME must be http or https"
-      end
-
-      url_port =
-        parse_runtime_integer.(
-          "#{env_prefix}_URL_PORT",
-          System.get_env("#{env_prefix}_URL_PORT") ||
-            if(url_scheme == "https", do: "443", else: "80"),
-          1..65_535
-        )
-
-      secret_key_base =
-        secret_key_base || System.fetch_env!("#{env_prefix}_SECRET_KEY_BASE")
-
-      endpoint_config = [
-        url: [host: host, port: url_port, scheme: url_scheme],
-        http: [ip: bind_ip.("#{env_prefix}_BIND_IP", "127.0.0.1"), port: port],
-        secret_key_base: secret_key_base,
-        live_view: [signing_salt: live_view_signing_salt.(secret_key_base)]
-      ]
-
-      endpoint_config =
-        if System.get_env("PHX_SERVER") in ["1", "true", "TRUE"] do
-          Keyword.put(endpoint_config, :server, true)
-        else
-          endpoint_config
-        end
-
-      config otp_app, endpoint, endpoint_config
+    if url_scheme not in ["http", "https"] do
+      raise "LEMON_WEB_URL_SCHEME must be http or https"
     end
-  end
 
-  configure_endpoint.(:lemon_web, LemonWeb.Endpoint, "LEMON_WEB", 4080, "lemon_runtime_full")
+    url_port =
+      parse_runtime_integer.(
+        "LEMON_WEB_URL_PORT",
+        System.get_env("LEMON_WEB_URL_PORT") ||
+          if(url_scheme == "https", do: "443", else: "80"),
+        1..65_535
+      )
+
+    secret_key_base =
+      secret_key_base || System.fetch_env!("LEMON_WEB_SECRET_KEY_BASE")
+
+    config :lemon_web, LemonWeb.Endpoint,
+      url: [host: host, port: url_port, scheme: url_scheme],
+      server: false,
+      http: false,
+      secret_key_base: secret_key_base,
+      live_view: [signing_salt: live_view_signing_salt.(secret_key_base)]
+  end
 end

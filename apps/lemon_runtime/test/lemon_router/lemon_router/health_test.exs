@@ -1,8 +1,6 @@
 defmodule LemonRouter.HealthTest do
   use ExUnit.Case, async: false
 
-  import Plug.Test
-
   setup do
     {:ok, _} = Application.ensure_all_started(:lemon_runtime)
 
@@ -13,30 +11,25 @@ defmodule LemonRouter.HealthTest do
     :ok
   end
 
-  test "health endpoint returns 200 when checks pass" do
-    conn = conn(:get, "/healthz") |> LemonRouter.Health.Router.call([])
+  test "healthy?/0 and status/0 report ok when built-in checks pass" do
+    assert LemonRouter.Health.healthy?() == true
 
-    assert conn.status == 200
-
-    body = Jason.decode!(conn.resp_body)
-    assert body["ok"] == true
-    assert is_list(body["checks"])
+    status = LemonRouter.Health.status()
+    assert status.ok == true
+    assert status.app == "lemon_router"
+    assert is_list(status.checks)
   end
 
-  test "custom health check can mark router unhealthy" do
+  test "custom health check can mark router status unhealthy" do
     Application.put_env(:lemon_router, :health_checks, [
       {"forced_failure", fn -> {:error, :forced} end}
     ])
 
-    conn = conn(:get, "/healthz") |> LemonRouter.Health.Router.call([])
+    status = LemonRouter.Health.status()
+    assert status.ok == false
 
-    assert conn.status == 503
-
-    body = Jason.decode!(conn.resp_body)
-    assert body["ok"] == false
-
-    assert Enum.any?(body["checks"], fn check ->
-             check["name"] == "forced_failure" and check["ok"] == false
+    assert Enum.any?(status.checks, fn check ->
+             check.name == "forced_failure" and check.ok == false
            end)
   end
 end

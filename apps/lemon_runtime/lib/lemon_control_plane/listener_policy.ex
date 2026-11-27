@@ -1,11 +1,16 @@
 defmodule LemonControlPlane.ListenerPolicy do
   @moduledoc false
 
+  alias LemonControlPlane.A2A.Config, as: A2AConfig
   alias LemonControlPlane.Auth.Authorize
+  alias LemonControlPlane.HTTP.IngressServer
 
   def validate do
     ip = Application.get_env(:lemon_control_plane, :ip, {127, 0, 0, 1})
-    validate_operator_bind(ip, "control plane")
+
+    with :ok <- validate_operator_bind(ip, "control plane") do
+      validate_ingress_bind()
+    end
   end
 
   def validate_operator_bind(ip, listener) do
@@ -22,6 +27,27 @@ defmodule LemonControlPlane.ListenerPolicy do
 
       true ->
         :ok
+    end
+  end
+
+  def validate_ingress_bind do
+    if IngressServer.enabled?() and A2AConfig.enabled?() do
+      ip = IngressServer.ip()
+      peers = A2AConfig.current().peers
+
+      protected? =
+        Enum.any?(peers, fn {_id, peer} ->
+          is_binary(peer.inbound_token_secret || peer.token_secret)
+        end)
+
+      if Authorize.loopback_address?(ip) or protected? do
+        :ok
+      else
+        {:error,
+         "Non-loopback ingress bind with A2A enabled requires at least one A2A inbound peer token secret"}
+      end
+    else
+      :ok
     end
   end
 end

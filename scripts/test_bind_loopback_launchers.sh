@@ -261,8 +261,6 @@ LEMON_GATEWAY_NODE_COOKIE="test_cookie" \
 sh "$ENTRYPOINT" env > "$env_capture"
 
 grep -Fq "LEMON_CONTROL_PLANE_BIND_IP=0.0.0.0" "$env_capture"
-grep -Fq "LEMON_CONTROL_PLANE_NODE_BIND_IP=0.0.0.0" "$env_capture"
-grep -Fq "LEMON_WEB_BIND_IP=0.0.0.0" "$env_capture"
 grep -Fq "LEMON_CONTROL_PLANE_OPERATOR_TOKEN=test_operator_token_12345678901234567890" "$env_capture"
 
 # Assert operator token was NEVER written to $ENV_FILE
@@ -280,14 +278,12 @@ LEMON_DATA_DIR="$CONTAINER_DATA" \
 LEMON_STORE_PATH="$CONTAINER_DATA/store" \
 RELEASE_TMP="$TEST_DIR/tmp" \
 LEMON_CONTROL_PLANE_BIND_IP="127.0.0.1" \
-LEMON_WEB_BIND_IP="127.0.0.1" \
 LEMON_CONTROL_PLANE_OPERATOR_TOKEN="test_operator_token_12345678901234567890" \
 LEMON_WEB_SECRET_KEY_BASE="test_web_secret_key_base_32chars_test" \
 LEMON_GATEWAY_NODE_COOKIE="test_cookie" \
 sh "$ENTRYPOINT" env > "$env_override"
 
 grep -Fq "LEMON_CONTROL_PLANE_BIND_IP=127.0.0.1" "$env_override"
-grep -Fq "LEMON_WEB_BIND_IP=127.0.0.1" "$env_override"
 echo "[test] docker-entrypoint listener bind overrides OK"
 
 # 3d. Restart without env token fails (no secret token persistence across boots)
@@ -306,13 +302,11 @@ echo "[test] docker-entrypoint requires token per boot OK"
 echo "[test] Verifying Dockerfile.runtime and release.yml assertions..."
 
 grep -Fq "ENV LEMON_CONTROL_PLANE_BIND_IP=0.0.0.0" "$ROOT/docker/Dockerfile.runtime"
-grep -Fq "ENV LEMON_CONTROL_PLANE_NODE_BIND_IP=0.0.0.0" "$ROOT/docker/Dockerfile.runtime"
-grep -Fq "ENV LEMON_WEB_BIND_IP=0.0.0.0" "$ROOT/docker/Dockerfile.runtime"
 if grep -q "ELIXIR_ERL_OPTIONS" "$ROOT/docker/Dockerfile.runtime"; then
   echo "FAIL: Dockerfile must not hard-set ELIXIR_ERL_OPTIONS; env.sh owns it" >&2
   exit 1
 fi
-grep -Fq "EXPOSE 4040 4044 4080" "$ROOT/docker/Dockerfile.runtime"
+grep -Fq "EXPOSE 4040" "$ROOT/docker/Dockerfile.runtime"
 
 grep -Fq "LEMON_CONTROL_PLANE_OPERATOR_TOKEN=" "$ROOT/.github/workflows/release.yml"
 
@@ -331,16 +325,16 @@ for launcher in ("bin/lemon", "rel/overlays/bin/lemon"):
     source = (root / launcher).read_text()
     function = re.search(r"(?ms)^load_port_settings\(\) \{.*?^\}", source)[0]
     ports = temp / "ports.env"
-    for saved in ("4045", "0"):
-        ports.write_text(f"LEMON_CONTROL_PLANE_NODE_PORT={saved}\nUNRELATED=bad\n")
-        for explicit in (None, "4500", "0"):
+    for saved in ("4045", "4099"):
+        ports.write_text(f"LEMON_CONTROL_PLANE_PORT={saved}\nUNRELATED=bad\n")
+        for explicit in (None, "4500"):
             env = dict(os.environ)
-            env.pop("LEMON_CONTROL_PLANE_NODE_PORT", None)
+            env.pop("LEMON_CONTROL_PLANE_PORT", None)
             env.pop("UNRELATED", None)
             if explicit is not None:
-                env["LEMON_CONTROL_PLANE_NODE_PORT"] = explicit
+                env["LEMON_CONTROL_PLANE_PORT"] = explicit
             result = subprocess.check_output(
-                ["bash", "-c", function + '\nload_port_settings "$1"\nprintf "%s:%s" "$LEMON_CONTROL_PLANE_NODE_PORT" "${UNRELATED:-}"',
+                ["bash", "-c", function + '\nload_port_settings "$1"\nprintf "%s:%s" "$LEMON_CONTROL_PLANE_PORT" "${UNRELATED:-}"',
                  "test", str(ports)], env=env, text=True)
             assert result == f"{explicit if explicit is not None else saved}:", result
 
@@ -380,8 +374,7 @@ home.mkdir()
 capture, mix_log = temp / "capture.json", temp / "mix.log"
 env = {key: os.environ[key] for key in ("TMPDIR", "LANG") if key in os.environ}
 env.update(HOME=str(home), PATH=f"{fake}:{os.environ['PATH']}", CAPTURE=str(capture),
-           MIX_LOG=str(mix_log), LEMON_CONTROL_PLANE_PORT=free_port(),
-           LEMON_WEB_PORT=free_port())
+           MIX_LOG=str(mix_log), LEMON_CONTROL_PLANE_PORT=free_port())
 def launch(args=(), overrides=None):
     capture.unlink(missing_ok=True)
     mix_log.unlink(missing_ok=True)

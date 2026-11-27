@@ -7,7 +7,6 @@ defmodule LemonControlPlane.Methods.NodePairPreview do
 
   alias LemonControlPlane.Auth.Authorize
   alias LemonControlPlane.Methods.NodePairInvite
-  alias LemonControlPlane.NodeGateway
 
   @impl true
   def name, do: "node.pair.preview"
@@ -23,12 +22,20 @@ defmodule LemonControlPlane.Methods.NodePairPreview do
           do: "loopback_only",
           else: "routable"
 
-      gateway = NodeGateway.status()
+      tokenless? =
+        Application.get_env(:lemon_control_plane, :allow_unauthenticated_loopback_operator, false) ==
+          true
+
+      operator_port = Application.get_env(:lemon_control_plane, :port, 4040)
 
       {:ok,
        %{
          "reachability" => reachability,
-         "nodeGateway" => %{"available" => gateway.available, "port" => gateway.port}
+         "nodeGateway" => %{
+           "available" => not tokenless?,
+           "port" => if(tokenless?, do: nil, else: operator_port),
+           "path" => "/nodes/ws"
+         }
        }}
     end
   end

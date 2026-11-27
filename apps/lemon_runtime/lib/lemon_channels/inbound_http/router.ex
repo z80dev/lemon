@@ -44,10 +44,6 @@ defmodule LemonChannels.InboundHttp.Router do
   plug(:parse_body)
   plug(:dispatch)
 
-  get "/health" do
-    send_resp(conn, 200, "ok")
-  end
-
   match _ do
     case conn.path_info do
       [segment | _rest] -> dispatch_to_handler(conn, segment)
@@ -56,9 +52,7 @@ defmodule LemonChannels.InboundHttp.Router do
   end
 
   # A draining runtime answers 503 + Retry-After rather than accepting work it
-  # might not carry across the restart (see LemonCore.Drain). Health stays up.
-  defp refuse_while_draining(%Plug.Conn{path_info: ["health"]} = conn, _opts), do: conn
-
+  # might not carry across the restart (see LemonCore.Drain).
   defp refuse_while_draining(conn, _opts) do
     if LemonCore.Drain.draining?() do
       conn |> put_resp_header("retry-after", "30") |> send_resp(503, "restarting") |> halt()

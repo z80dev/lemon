@@ -172,12 +172,13 @@ defmodule LemonGateway.Sms.Inbox do
 
   @doc """
   Whether agent SMS tools can work: SMS config is usable (webhook enabled, auth
-  token present) and both this inbox and the webhook listener are running.
+  token present) and both this inbox and the unified External Ingress listener
+  are running.
   """
   @spec available?() :: boolean()
   def available? do
     is_pid(Process.whereis(__MODULE__)) and
-      is_pid(Process.whereis(LemonGateway.Sms.WebhookServer)) and Config.usable?()
+      LemonControlPlane.HTTP.IngressServer.running?() and Config.usable?()
   end
 
   @doc "Model-facing text for a session-call error; never names the lease holder."

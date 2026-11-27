@@ -6,19 +6,12 @@ defmodule LemonCore.Runtime.BootTest do
 
   @base_env %Env{
     control_port: 19_980,
-    web_port: 19_981,
     dotenv_dir: nil
   }
 
   describe "start/2 — halt safety" do
     test "returns error tuple rather than calling System.halt when an app fails to start" do
-      app_keys =
-        [
-          {:lemon_control_plane, :port}
-          | Enum.map(Env.runtime_endpoints(), fn {_, app, key} ->
-              {app, key}
-            end)
-        ]
+      app_keys = [{:lemon_control_plane, :port}]
 
       original_env =
         for {app, key} <- app_keys, do: {app, key, Application.fetch_env(app, key)}
@@ -57,7 +50,7 @@ defmodule LemonCore.Runtime.BootTest do
       System.delete_env("LEMON_GATEWAY_NODE_COOKIE")
       System.delete_env("LEMON_GATEWAY_COOKIE")
 
-      env = %Env{control_port: 19_989, web_port: 19_990, dotenv_dir: nil}
+      env = %Env{control_port: 19_989, dotenv_dir: nil}
 
       assert_raise RuntimeError, ~r/production.*cookie/i, fn ->
         Boot.start(:runtime_min, env: env, check_running: false)

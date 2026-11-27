@@ -108,12 +108,12 @@ done
 SNAME="product_smoke_$$"
 COOKIE="$(python3 -c 'import secrets; print("product_smoke_" + secrets.token_hex(16))')"
 
-# Three distinct free ports, held simultaneously while chosen.
-read -r CONTROL_PORT WEB_PORT PROVIDER_PORT < <(python3 - <<'PY'
+# Two distinct free ports, held simultaneously while chosen.
+read -r CONTROL_PORT PROVIDER_PORT < <(python3 - <<'PY'
 import socket
 
 socks = []
-for _ in range(3):
+for _ in range(2):
     s = socket.socket()
     s.bind(("127.0.0.1", 0))
     socks.append(s)
@@ -126,12 +126,6 @@ PY
 )
 
 export LEMON_CONTROL_PLANE_PORT="$CONTROL_PORT"
-export LEMON_WEB_PORT="$WEB_PORT"
-# Documented port-collision override: the gateway/router health listeners
-# default to fixed ports; 0 = bind an ephemeral port so a running instance's
-# listeners are never contended.
-export LEMON_GATEWAY_HEALTH_PORT=0
-export LEMON_ROUTER_HEALTH_PORT=0
 export LEMON_STORE_PATH="$WORK/store"
 export LEMON_DOTENV_DIR="$WORK/dotenv"
 export LEMON_GATEWAY_NODE_NAME="$SNAME"
@@ -141,7 +135,6 @@ export LEMON_CONTROL_PLANE_OPERATOR_TOKEN="product-smoke-local-control-plane-ope
 export LEMON_SECRETS_MASTER_KEY="$(python3 -c 'import base64, secrets; print(base64.b64encode(secrets.token_bytes(32)).decode())')"
 export LEMON_WEB_SECRET_KEY_BASE="product_smoke_secret_key_base_product_smoke_secret_key_base_product_smoke"
 export OPENAI_API_KEY="product-smoke-local-provider-key"
-export PHX_SERVER=1
 
 # ── Fixture config (identical to the CI fixture) ─────────────────────────────
 
@@ -305,8 +298,7 @@ curl -fsS --max-time 1 "http://127.0.0.1:$PROVIDER_PORT/healthz" > /dev/null
 echo "[smoke] Mode:          $MODE"
 echo "[smoke] Workdir:       $WORK"
 echo "[smoke] Node:          $SNAME (random cookie)"
-echo "[smoke] Control plane: 127.0.0.1:$CONTROL_PORT"
-echo "[smoke] Web:           127.0.0.1:$WEB_PORT"
+echo "[smoke] Control plane & Web: 127.0.0.1:$CONTROL_PORT"
 
 START_EPOCH="$(date +%s)"
 
@@ -331,7 +323,6 @@ else
   RELEASE_COOKIE="$COOKIE" ./bin/lemon start \
     --sname "$SNAME" \
     --port "$CONTROL_PORT" \
-    --web-port "$WEB_PORT" \
     > "$WORK/runtime.log" 2>&1 &
   RUNTIME_PID=$!
 fi
@@ -502,17 +493,9 @@ PROBE_MIX_ENV="dev"
 LEMON_CONTROL_PLANE_WS_URL="ws://127.0.0.1:$CONTROL_PORT/ws" \
   MIX_ENV="$PROBE_MIX_ENV" mix run --no-start "$WORK/ws_probe.exs"
 
-# ── Web healthz (full runtime profile) ───────────────────────────────────────
-
-echo "[smoke] Checking web /healthz..."
-WEB_RESPONSE="$(curl -sS --max-time 5 "http://127.0.0.1:$WEB_PORT/healthz")"
-echo "[smoke] web healthz: $WEB_RESPONSE"
-if [ "$WEB_RESPONSE" != "ok" ]; then
-  echo "ERROR: web healthz expected \"ok\", got: $WEB_RESPONSE" >&2
-  exit 1
-fi
+# ── Web LiveView socket (full runtime profile on unified operator port) ──────
 
 echo "[smoke] Checking web LiveView socket..."
-LEMON_WEB_PORT="$WEB_PORT" elixir "$REPO_ROOT/scripts/web_liveview_smoke.exs"
+LEMON_CONTROL_PLANE_PORT="$CONTROL_PORT" elixir "$REPO_ROOT/scripts/web_liveview_smoke.exs"
 
 PASSED=1

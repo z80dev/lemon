@@ -96,7 +96,6 @@ class CompiledRuntimeTests(unittest.TestCase):
             configuration = paired.paired_configuration('[providers.zai]\napi_key = "offline-fixture-not-a-real-credential"\n', variant)
             expression = (
                 f'Code.require_file({json.dumps(str(FIXTURE))}); '
-                f'Application.put_env(:lemon_router, :health_port, {occupied_port}); '
                 + paired.RUNTIME_EXPRESSION.replace(
                     'File.write!(System.fetch_env!("LEMON_EVAL_METADATA"), ',
                     'LemonEvals.PairedRuntimeOffline.install!(); File.write!(System.fetch_env!("LEMON_EVAL_METADATA"), '))

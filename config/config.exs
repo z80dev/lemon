@@ -168,6 +168,8 @@ config :lemon_core, LemonCore.Store,
 
 config :lemon_web, LemonWeb.Endpoint,
   adapter: Bandit.PhoenixAdapter,
+  server: false,
+  http: false,
   url: [host: "localhost"],
   render_errors: [
     formats: [html: LemonWeb.ErrorHTML, json: LemonWeb.ErrorJSON],
@@ -179,13 +181,6 @@ config :lemon_web, LemonWeb.Endpoint,
 # config/runtime.exs (test values live in config/test.exs).
 
 config :lemon_web, :uploads_dir, Path.join(System.tmp_dir!(), "lemon_web_uploads")
-
-# Phoenix endpoints whose HTTP port LemonCore.Runtime.Env.apply_ports/1 rewrites
-# at boot, as {port_field_on_the_Env_struct, otp_app, endpoint_module}. Declared
-# here rather than in lemon_runtime so the runtime never names lemon_web.
-config :lemon_runtime, :runtime_endpoints, [
-  {:web_port, :lemon_web, LemonWeb.Endpoint}
-]
 
 # Sample configuration:
 #

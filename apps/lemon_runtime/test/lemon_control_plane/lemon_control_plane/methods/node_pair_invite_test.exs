@@ -13,7 +13,7 @@ defmodule LemonControlPlane.Methods.NodePairInviteTest do
     NodesList
   }
 
-  alias LemonControlPlane.{NodeGateway, NodeStore}
+  alias LemonControlPlane.NodeStore
   alias LemonControlPlane.Protocol.Schemas
   alias CodingAgent.ExecutionNode.{Socket, Worker}
 
@@ -34,7 +34,8 @@ defmodule LemonControlPlane.Methods.NodePairInviteTest do
 
     old =
       Map.new(
-        [:operator_token, :public_ws_url] ++ @runtime_keys,
+        [:operator_token, :public_ws_url, :port, :allow_unauthenticated_loopback_operator] ++
+          @runtime_keys,
         &{&1, Application.get_env(:lemon_control_plane, &1)}
       )
 
@@ -42,6 +43,7 @@ defmodule LemonControlPlane.Methods.NodePairInviteTest do
     Enum.each(@runtime_env, &System.delete_env/1)
     Enum.each(@runtime_keys, &Application.delete_env(:lemon_control_plane, &1))
     Application.put_env(:lemon_control_plane, :operator_token, "invite-test-operator")
+    Application.put_env(:lemon_control_plane, :allow_unauthenticated_loopback_operator, false)
     Application.put_env(:lemon_control_plane, :public_ws_url, "wss://controller.example/ws")
 
     Application.put_env(
@@ -88,7 +90,7 @@ defmodule LemonControlPlane.Methods.NodePairInviteTest do
 
   test "preview classifies the exact advertised URL without issuing credentials", %{name: name} do
     before = LemonCore.Store.list(:node_pair_invites) |> Enum.sort()
-    put_gateway_status(%{pid: self(), port: 4052, address: "not-projected"})
+    Application.put_env(:lemon_control_plane, :port, 4052)
 
     for {url, reachability} <- [
           {"ws://127.0.0.1:4040/ws", "loopback_only"},
@@ -102,7 +104,7 @@ defmodule LemonControlPlane.Methods.NodePairInviteTest do
 
       assert preview == %{
                "reachability" => reachability,
-               "nodeGateway" => %{"available" => true, "port" => 4052}
+               "nodeGateway" => %{"available" => true, "port" => 4052, "path" => "/nodes/ws"}
              }
     end
 
@@ -131,31 +133,26 @@ defmodule LemonControlPlane.Methods.NodePairInviteTest do
     assert Enum.sort(LemonCore.Store.list(:node_pair_invites)) == before
   end
 
-  test "preview reports a disabled or missing gateway without exposing its configured port" do
-    put_gateway_status(nil)
+  test "preview reports node gateway unavailable when tokenless loopback operator is enabled" do
+    Application.put_env(:lemon_control_plane, :port, 4052)
+    Application.put_env(:lemon_control_plane, :allow_unauthenticated_loopback_operator, true)
 
-    for status <- [nil, %{available: false, port: 4052}] do
-      put_gateway_status(status)
+    assert {:ok, preview} = NodePairPreview.handle(%{}, @ctx)
 
-      assert {:ok, preview} = NodePairPreview.handle(%{}, @ctx)
-
-      assert preview == %{
-               "reachability" => "routable",
-               "nodeGateway" => %{"available" => false, "port" => nil}
-             }
-    end
+    assert preview == %{
+             "reachability" => "routable",
+             "nodeGateway" => %{"available" => false, "port" => nil, "path" => "/nodes/ws"}
+           }
   end
 
-  test "tunnel invites use the exact destination URL and bypass the advertised controller", %{
-    name: name
-  } do
-    put_gateway_status(%{pid: self(), port: 4044})
+  test "tunnel invites use /nodes/ws on the exact destination URL and bypass the advertised controller",
+       %{name: name} do
     Application.put_env(:lemon_control_plane, :public_ws_url, "ws://insecure.example/ws")
 
     for port <- [1, 4052, 65_535] do
       issued = invite(name, %{"tunnelPort" => port})
 
-      assert issued["joinCommand"] =~ "'--controller' 'ws://127.0.0.1:#{port}/ws'"
+      assert issued["joinCommand"] =~ "'--controller' 'ws://127.0.0.1:#{port}/nodes/ws'"
       assert issued["joinCommand"] =~ "destination source"
       refute issued["joinCommand"] =~ "insecure.example"
       refute issued["joinCommand"] =~ issued["inviteCode"]
@@ -164,23 +161,23 @@ defmodule LemonControlPlane.Methods.NodePairInviteTest do
     end
   end
 
-  test "tunnel invites fail before issuing credentials when the gateway is unavailable", %{
+  test "tunnel invites fail closed when unauthenticated loopback operator access is enabled", %{
     name: name
   } do
-    put_gateway_status(nil)
+    Application.put_env(:lemon_control_plane, :allow_unauthenticated_loopback_operator, true)
     before = LemonCore.Store.list(:node_pair_invites) |> Enum.sort()
 
-    assert {:error, {:unavailable, "Node gateway is unavailable"}} =
+    assert {:error, {:unavailable, msg}} =
              NodePairInvite.handle(%{"nodeName" => name, "tunnelPort" => 4052}, @ctx)
 
+    assert msg =~ "unauthenticated loopback"
     assert Enum.sort(LemonCore.Store.list(:node_pair_invites)) == before
 
-    # Direct enrollment remains independent of the optional gateway.
+    # Direct enrollment remains independent of tunnel availability.
     assert enrollment_auth(invite(name)).role == :enrollment
   end
 
   test "tunnel ports are bounded integers and rejected before issuing credentials", %{name: name} do
-    put_gateway_status(%{pid: self(), port: 4044})
     before = LemonCore.Store.list(:node_pair_invites) |> Enum.sort()
 
     assert Schemas.get("node.pair.invite").optional["tunnelPort"] == :integer
@@ -206,7 +203,7 @@ defmodule LemonControlPlane.Methods.NodePairInviteTest do
   test "tunnel invites require pairing authority before consulting gateway availability", %{
     name: name
   } do
-    put_gateway_status(nil)
+    Application.put_env(:lemon_control_plane, :allow_unauthenticated_loopback_operator, true)
     before = LemonCore.Store.list(:node_pair_invites) |> Enum.sort()
 
     for auth <- [
@@ -215,13 +212,13 @@ defmodule LemonControlPlane.Methods.NodePairInviteTest do
           %{role: :node, scopes: [:invoke, :event]},
           %{role: :enrollment, scopes: [:enroll]}
         ] do
-      assert {:error, error} =
+      assert {:error, {code, _}} =
                NodePairInvite.handle(
                  %{"nodeName" => name, "tunnelPort" => 4052},
                  %{auth: auth}
                )
 
-      refute error == {:unavailable, "Node gateway is unavailable"}
+      refute code == :unavailable
     end
 
     assert Enum.sort(LemonCore.Store.list(:node_pair_invites)) == before
@@ -621,7 +618,6 @@ defmodule LemonControlPlane.Methods.NodePairInviteTest do
 
   test "tunnel destinations never inherit the controller checkout and require remote runtime pins",
        %{name: name} do
-    put_gateway_status(%{pid: self(), port: 4044})
     Application.put_env(:lemon_control_plane, :public_ws_url, "ws://127.0.0.1:4040/ws")
     Application.delete_env(:lemon_control_plane, :node_source_checkout)
     params = %{"nodeName" => name, "tunnelPort" => 4052}
@@ -642,7 +638,7 @@ defmodule LemonControlPlane.Methods.NodePairInviteTest do
     )
 
     issued = invite(name, %{"tunnelPort" => 4052})
-    assert issued["joinCommand"] =~ "'--controller' 'ws://127.0.0.1:4052/ws'"
+    assert issued["joinCommand"] =~ "'--controller' 'ws://127.0.0.1:4052/nodes/ws'"
 
     assert issued["joinCommand"] =~
              "https://releases.example/lemon/releases/download/v2099.01.7-private/join-node.sh"
@@ -1117,28 +1113,6 @@ defmodule LemonControlPlane.Methods.NodePairInviteTest do
     for filters <- [%{"name" => ""}, %{"name" => 123}, %{"nodeId" => ""}, %{"nodeId" => 123}] do
       assert {:error, {:invalid_request, _}} = NodesList.handle(filters, @ctx)
     end
-  end
-
-  defp put_gateway_status(status) do
-    owner =
-      case Process.get(:gateway_status_fixture) do
-        nil ->
-          pid =
-            start_supervised!(
-              {Agent,
-               fn ->
-                 :ets.new(NodeGateway, [:named_table, :protected, :set])
-               end}
-            )
-
-          Process.put(:gateway_status_fixture, pid)
-          pid
-
-        pid ->
-          pid
-      end
-
-    Agent.get(owner, fn table -> :ets.insert(table, {:status, status}) end)
   end
 
   defp invite(name, extra \\ %{}) do

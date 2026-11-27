@@ -3,8 +3,8 @@ defmodule LemonControlPlane.Doctor.Checks.Listeners do
   Doctor diagnostics for Lemon's network listener binds.
 
   HTTP listeners are inspected with `lsof` or `/proc/net/tcp{,6}` where available:
-  `listeners.control_plane`, `listeners.node_gateway`, `listeners.web` and
-  `listeners.a2a`. Otherwise their configured bind is
+  `listeners.operator` and `listeners.ingress` (when External Ingress is enabled).
+  Otherwise their configured bind is
   reported explicitly as configured. Non-loopback binds warn; a bind alone
   cannot prove whether TLS or an encrypted overlay fronts it.
 
@@ -21,22 +21,19 @@ defmodule LemonControlPlane.Doctor.Checks.Listeners do
   """
 
   alias LemonControlPlane.Auth.Authorize
+  alias LemonControlPlane.HTTP.IngressServer
   alias LemonCore.Doctor.Check
 
-  @default_control_port 4040
-  @default_node_port 4044
-  @default_web_port 4080
-  @default_a2a_port 9901
+  @default_operator_port 4040
+  @default_ingress_port 4090
   @default_loopback {127, 0, 0, 1}
 
   @doc "Runs all listener diagnostic checks."
   @spec run(keyword()) :: [Check.t()]
   def run(opts \\ []) do
     [
-      check_control_plane(opts),
-      check_node_gateway(opts),
-      check_web(opts),
-      check_a2a(opts),
+      check_operator(opts),
+      check_ingress(opts),
       check_epmd(opts),
       check_distribution(opts)
     ]
@@ -46,104 +43,45 @@ defmodule LemonControlPlane.Doctor.Checks.Listeners do
   # Listener checks (private)
   # ---------------------------------------------------------------------------
 
-  defp check_control_plane(opts) do
+  defp check_operator(opts) do
     ip =
-      opts[:control_plane_ip] ||
+      opts[:operator_ip] ||
+        opts[:control_plane_ip] ||
         Application.get_env(:lemon_control_plane, :ip) ||
         parse_ip_env("LEMON_CONTROL_PLANE_BIND_IP") ||
         @default_loopback
 
     port =
-      opts[:control_plane_port] ||
+      opts[:operator_port] ||
+        opts[:control_plane_port] ||
         Application.get_env(:lemon_control_plane, :port) ||
         parse_port_env("LEMON_CONTROL_PLANE_PORT") ||
-        @default_control_port
+        @default_operator_port
 
-    evaluate_listener("listeners.control_plane", "Control plane", ip, port, opts)
+    evaluate_listener("listeners.operator", "Operator", ip, port, opts)
   end
 
-  defp check_node_gateway(opts) do
-    gw_opts = Application.get_env(:lemon_control_plane, :node_gateway, [])
-
-    port =
-      opts[:node_gateway_port] ||
-        Keyword.get(gw_opts, :port) ||
-        parse_port_env("LEMON_CONTROL_PLANE_NODE_PORT") ||
-        @default_node_port
-
-    ip =
-      opts[:node_gateway_ip] ||
-        Keyword.get(gw_opts, :ip) ||
-        parse_ip_env("LEMON_CONTROL_PLANE_NODE_BIND_IP") ||
-        @default_loopback
-
-    if port == 0 do
-      Check.pass("listeners.node_gateway", "Node gateway is disabled (port 0).")
-    else
-      evaluate_listener("listeners.node_gateway", "Node gateway", ip, port, opts)
-    end
-  end
-
-  defp check_web(opts) do
-    {endpoint_available?, endpoint_opts} = endpoint_config(:web_port)
-
-    configured? =
-      Keyword.get(opts, :web_configured, endpoint_available?)
-
-    if not configured? do
-      Check.skip("listeners.web", "Web UI is not configured.")
-    else
-      http_opts = Keyword.get(endpoint_opts, :http, [])
-
-      ip =
-        opts[:web_ip] ||
-          Keyword.get(http_opts, :ip) ||
-          parse_ip_env("LEMON_WEB_BIND_IP") ||
-          @default_loopback
-
-      port =
-        opts[:web_port] ||
-          Keyword.get(http_opts, :port) ||
-          parse_port_env("LEMON_WEB_PORT") ||
-          @default_web_port
-
-      evaluate_listener("listeners.web", "Web UI", ip, port, opts)
-    end
-  end
-
-  defp endpoint_config(port_field) do
-    case Enum.find(LemonCore.Runtime.Env.runtime_endpoints(), fn {field, _app, _module} ->
-           field == port_field
-         end) do
-      {_field, app, endpoint} ->
-        {Code.ensure_loaded?(endpoint), Application.get_env(app, endpoint, [])}
-
-      nil ->
-        {false, []}
-    end
-  end
-
-  defp check_a2a(opts) do
+  defp check_ingress(opts) do
     enabled? =
-      Keyword.get_lazy(opts, :a2a_enabled, fn ->
-        Code.ensure_loaded?(LemonControlPlane.A2A.Config) and
-          LemonControlPlane.A2A.Config.enabled?()
+      Keyword.get_lazy(opts, :ingress_enabled, fn ->
+        IngressServer.enabled?()
       end)
 
     if not enabled? do
-      Check.skip("listeners.a2a", "A2A listener is disabled.")
+      Check.skip("listeners.ingress", "External ingress listener is disabled.")
     else
-      {ip, port} =
-        if Code.ensure_loaded?(LemonControlPlane.A2A.Config) do
-          config = LemonControlPlane.A2A.Config.current()
+      ip = opts[:ingress_ip] || IngressServer.ip()
 
-          {opts[:a2a_ip] || LemonControlPlane.A2A.Config.bind_ip(config),
-           opts[:a2a_port] || config.port}
-        else
-          {opts[:a2a_ip] || @default_loopback, opts[:a2a_port] || @default_a2a_port}
-        end
+      port =
+        opts[:ingress_port] ||
+          case IngressServer.port() do
+            p when is_integer(p) and p > 0 -> p
+            _ -> nil
+          end ||
+          parse_port_env("LEMON_INGRESS_PORT") ||
+          @default_ingress_port
 
-      evaluate_listener("listeners.a2a", "A2A listener", ip, port, opts)
+      evaluate_listener("listeners.ingress", "External ingress", ip, port, opts)
     end
   end
 

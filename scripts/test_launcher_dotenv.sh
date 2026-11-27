@@ -40,7 +40,6 @@ free_port() {
   python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])'
 }
 CONTROL_PORT="$(free_port)"
-WEB_PORT="$(free_port)"
 
 # run_launcher <dotenv dir or ""> <launcher> [args...]
 run_launcher() {
@@ -52,7 +51,7 @@ run_launcher() {
     cd "$REPO"
     env -u LEMON_DOTENV_DIR -u LEMON_STORE_PATH -u LEMON_RUNTIME_PID_FILE \
       -u LEMON_RUNTIME_LOG_FILE HOME="$FAKE_HOME" PATH="$FAKE_BIN:$PATH" \
-      LEMON_CONTROL_PLANE_PORT="$CONTROL_PORT" LEMON_WEB_PORT="$WEB_PORT" \
+      LEMON_CONTROL_PLANE_PORT="$CONTROL_PORT" \
       LEMON_SECRETS_MASTER_KEY=test ${dotenv[@]+"${dotenv[@]}"} "$ROOT/bin/$launcher" "$@" --no-distribution >/dev/null
   )
   cat "$RECORD"

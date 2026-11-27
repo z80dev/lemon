@@ -161,8 +161,15 @@ defmodule LemonWeb.OperatorAuthTest do
                )
     end
 
-    test "healthz stays public" do
-      assert build_conn() |> get("/healthz") |> text_response(200) == "ok"
+    test "healthz stays public on the unified Operator router" do
+      conn =
+        %{Plug.Test.conn(:get, "/healthz") | host: "127.0.0.1"}
+        |> LemonControlPlane.HTTP.Router.call(
+          LemonControlPlane.HTTP.Router.init(health: [apps: []])
+        )
+
+      assert conn.status == 200
+      assert %{"ok" => true} = Jason.decode!(conn.resp_body)
     end
   end
 

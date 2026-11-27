@@ -658,9 +658,8 @@ boot_one_profile() {
   local home_dir="$profile_dir/home"
   local store_dir="$profile_dir/store"
   local bundle_path="$profile_dir/support-bundle.zip"
-  local control_port web_port
+  local control_port
   control_port="$(free_port)"
-  web_port="$(free_port)"
 
   mkdir -p "$extract_dir" "$store_dir"
   write_fixture_config "$home_dir"
@@ -702,15 +701,11 @@ boot_one_profile() {
     "LEMON_STORE_PATH=$store_dir"
     "LEMON_SECRETS_MASTER_KEY=AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8="
     "LEMON_CONTROL_PLANE_PORT=$control_port"
-    "LEMON_WEB_PORT=$web_port"
-    "LEMON_ROUTER_HEALTH_PORT=0"
-    "LEMON_GATEWAY_HEALTH_PORT=0"
     "RELEASE_NODE=lemon_release_boot_$control_port"
     "RELEASE_DISTRIBUTION=sname"
     "RELEASE_COOKIE=runtime-boot-cookie-$profile"
     "LEMON_WEB_SECRET_KEY_BASE=runtime_boot_secret_key_base_runtime_boot_secret_key_base_runtime_boot"
     "LEMON_GATEWAY_NODE_COOKIE=runtime-boot-cookie-$profile"
-    "PHX_SERVER=true"
   )
   CLEANUP_RELEASE="$release_bin"
   CLEANUP_ENV=("${env_vars[@]}")
@@ -888,10 +883,10 @@ if "summary" not in report or not isinstance(report.get("items"), list):
 PY
 
   if [ "$profile" = "lemon_runtime_full" ]; then
-    wait_for_health "http://127.0.0.1:$web_port/healthz" "$profile web"
+    wait_for_health "http://127.0.0.1:$control_port/healthz" "$profile web"
 
     launcher_output="$(run_launcher web --no-open 2>&1)"
-    if ! grep -q "Lemon Web: http://127.0.0.1:$web_port/" <<<"$launcher_output"; then
+    if ! grep -q "Lemon Web: http://127.0.0.1:$control_port/" <<<"$launcher_output"; then
       echo "$profile: packaged 'lemon web --no-open' did not report the healthy Web URL" >&2
       printf '%s\n' "$launcher_output" >&2
       exit 1

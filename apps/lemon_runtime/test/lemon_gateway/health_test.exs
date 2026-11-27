@@ -1,7 +1,6 @@
 defmodule LemonGateway.HealthTest do
   use ExUnit.Case, async: false
 
-  import Plug.Test
   import LemonGateway.Test.AppIsolation
 
   defmodule XmtpMissingStatusStub do
@@ -44,15 +43,13 @@ defmodule LemonGateway.HealthTest do
     :ok
   end
 
-  test "health endpoint returns 200 when built-in checks pass" do
-    conn = conn(:get, "/healthz") |> LemonGateway.Health.Router.call([])
+  test "health status returns ok when built-in checks pass" do
+    assert LemonGateway.Health.healthy?() == true
 
-    assert conn.status == 200
+    body = LemonGateway.Health.status()
+    assert body.ok == true
 
-    body = Jason.decode!(conn.resp_body)
-    assert body["ok"] == true
-
-    assert Enum.map(body["checks"], &{&1["name"], &1["ok"]}) ==
+    assert Enum.map(body.checks, &{&1.name, &1.ok}) ==
              [{"supervisor", true}, {"ingress", true}]
   end
 
@@ -61,11 +58,11 @@ defmodule LemonGateway.HealthTest do
     Application.put_env(:lemon_core, :gateway_test_config, %{ingress: %{enabled: false}})
     assert {:ok, _} = Application.ensure_all_started(:lemon_runtime)
 
-    conn = conn(:get, "/healthz") |> LemonGateway.Health.Router.call([])
-    assert conn.status == 503
-    body = Jason.decode!(conn.resp_body)
+    assert LemonGateway.Health.healthy?() == false
+    body = LemonGateway.Health.status()
+    assert body.ok == false
 
-    assert Enum.map(body["checks"], &{&1["name"], &1["ok"]}) ==
+    assert Enum.map(body.checks, &{&1.name, &1.ok}) ==
              [{"supervisor", true}, {"ingress", false}]
   end
 
@@ -74,15 +71,11 @@ defmodule LemonGateway.HealthTest do
       {"forced_failure", fn -> {:error, :forced} end}
     ])
 
-    conn = conn(:get, "/healthz") |> LemonGateway.Health.Router.call([])
+    body = LemonGateway.Health.status()
+    assert body.ok == false
 
-    assert conn.status == 503
-
-    body = Jason.decode!(conn.resp_body)
-    assert body["ok"] == false
-
-    assert Enum.any?(body["checks"], fn check ->
-             check["name"] == "forced_failure" and check["ok"] == false
+    assert Enum.any?(body.checks, fn check ->
+             check.name == "forced_failure" and check.ok == false
            end)
   end
 
@@ -103,13 +96,11 @@ defmodule LemonGateway.HealthTest do
 
     {:ok, _} = Application.ensure_all_started(:lemon_runtime)
 
-    conn = conn(:get, "/healthz") |> LemonGateway.Health.Router.call([])
-    assert conn.status == 503
+    body = LemonGateway.Health.status()
+    assert body.ok == false
 
-    body = Jason.decode!(conn.resp_body)
-
-    assert Enum.any?(body["checks"], fn check ->
-             check["name"] == "xmtp_transport" and check["ok"] == false
+    assert Enum.any?(body.checks, fn check ->
+             check.name == "xmtp_transport" and check.ok == false
            end)
   end
 

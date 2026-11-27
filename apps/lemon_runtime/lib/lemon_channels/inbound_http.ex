@@ -51,32 +51,22 @@ defmodule LemonChannels.InboundHttp do
 
   @impl true
   def init(_opts) do
-    children = [Routes] ++ listener_children()
+    children = [Routes]
 
     Supervisor.init(children, strategy: :one_for_one)
   end
 
-  defp listener_children do
-    if enabled?() do
-      [
-        {Bandit, plug: LemonChannels.InboundHttp.Router, scheme: :http, port: port(), ip: ip()}
-      ]
-    else
-      []
-    end
-  end
-
-  @doc "Whether the listener is configured to bind a port."
+  @doc "Whether the inbound channel HTTP surface is enabled on the unified External Ingress listener."
   @spec enabled?() :: boolean()
   def enabled?, do: config() |> Keyword.get(:enabled, false) == true
 
-  @doc "Configured port. Only meaningful when `enabled?/0`."
+  @doc "Configured port (delegates to the unified External Ingress listener)."
   @spec port() :: non_neg_integer()
-  def port, do: config() |> Keyword.get(:port, 4090)
+  def port, do: LemonControlPlane.HTTP.IngressServer.port()
 
-  @doc "Configured bind address, loopback by default."
+  @doc "Configured bind address (delegates to the unified External Ingress listener)."
   @spec ip() :: :inet.ip_address()
-  def ip, do: config() |> Keyword.get(:ip, {127, 0, 0, 1})
+  def ip, do: LemonControlPlane.HTTP.IngressServer.ip()
 
   @doc """
   Largest request body the listener will read, in bytes.

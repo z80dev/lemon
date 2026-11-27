@@ -3,21 +3,13 @@ defmodule LemonControlPlane.Doctor.Checks.ListenersTest do
 
   alias LemonControlPlane.Doctor.Checks.Listeners
 
-  defmodule EndpointFixture do
-  end
-
   # Every listener is supplied explicitly so the suite never inspects a real
   # socket, a real epmd or this VM's distribution settings.
   @loopback [
     observed_binds: %{},
-    control_plane_ip: {127, 0, 0, 1},
-    control_plane_port: 4040,
-    node_gateway_ip: {127, 0, 0, 1},
-    node_gateway_port: 4044,
-    web_configured: true,
-    web_ip: {127, 0, 0, 1},
-    web_port: 4080,
-    a2a_enabled: false,
+    operator_ip: {127, 0, 0, 1},
+    operator_port: 4040,
+    ingress_enabled: false,
     epmd_status: :loopback,
     distribution_status: :not_active
   ]
@@ -30,121 +22,77 @@ defmodule LemonControlPlane.Doctor.Checks.ListenersTest do
   end
 
   describe "configured HTTP listeners" do
-    test "optional endpoint binds resolve through the runtime registry" do
-      previous_registry = Application.fetch_env(:lemon_runtime, :runtime_endpoints)
-      previous_endpoint = Application.fetch_env(:lemon_control_plane, EndpointFixture)
-
-      on_exit(fn ->
-        for {app, key, previous} <- [
-              {:lemon_runtime, :runtime_endpoints, previous_registry},
-              {:lemon_control_plane, EndpointFixture, previous_endpoint}
-            ] do
-          case previous do
-            {:ok, value} -> Application.put_env(app, key, value)
-            :error -> Application.delete_env(app, key)
-          end
-        end
-      end)
-
-      for {field, omitted, name, port} <- [
-            {:web_port, [:web_configured, :web_ip, :web_port], "listeners.web", 4500}
-          ] do
-        Application.put_env(:lemon_runtime, :runtime_endpoints, [
-          {field, :lemon_control_plane, EndpointFixture}
-        ])
-
-        Application.put_env(:lemon_control_plane, EndpointFixture,
-          http: [ip: {0, 0, 0, 0}, port: port]
-        )
-
-        result =
-          @loopback
-          |> Keyword.drop(omitted)
-          |> Listeners.run()
-          |> Enum.find(&(&1.name == name))
-
-        assert result.status == :warn
-        assert result.message =~ "configured to bind 0.0.0.0:#{port}"
-      end
-    end
-
-    test "a loopback release default passes every listener" do
+    test "a loopback release default passes operator and skips disabled ingress" do
       checks = Listeners.run(@loopback)
 
       assert Enum.map(checks, & &1.name) == [
-               "listeners.control_plane",
-               "listeners.node_gateway",
-               "listeners.web",
-               "listeners.a2a",
+               "listeners.operator",
+               "listeners.ingress",
                "listeners.epmd",
                "listeners.distribution"
              ]
 
-      for check <- checks, check.name not in ["listeners.a2a", "listeners.distribution"] do
-        assert check.status == :pass
-      end
+      assert check([], "listeners.operator").status == :pass
 
-      assert check([], "listeners.control_plane").message ==
-               "Control plane is configured to bind loopback (127.0.0.1:4040)."
+      assert check([], "listeners.operator").message ==
+               "Operator is configured to bind loopback (127.0.0.1:4040)."
 
-      assert check([], "listeners.node_gateway").message ==
-               "Node gateway is configured to bind loopback (127.0.0.1:4044)."
-
-      assert check([], "listeners.web").message =~ "127.0.0.1:4080"
+      assert check([], "listeners.ingress").status == :skip
+      assert check([], "listeners.ingress").message =~ "disabled"
+      assert check([], "listeners.epmd").status == :pass
+      assert check([], "listeners.distribution").status == :skip
     end
 
     test "an exposed running listener overrides new loopback configuration" do
-      exposed = check([observed_binds: %{4040 => :wildcard}], "listeners.control_plane")
+      exposed = check([observed_binds: %{4040 => :wildcard}], "listeners.operator")
       assert exposed.status == :warn
       assert exposed.message =~ "listener is bound to *:4040"
       assert exposed.remediation =~ "restart Lemon"
 
-      lan = check([observed_binds: %{4080 => {:non_loopback, "192.168.1.9"}}], "listeners.web")
+      lan =
+        check(
+          [
+            ingress_enabled: true,
+            ingress_ip: {127, 0, 0, 1},
+            ingress_port: 4090,
+            observed_binds: %{4090 => {:non_loopback, "192.168.1.9"}}
+          ],
+          "listeners.ingress"
+        )
+
       assert lan.status == :warn
-      assert lan.message =~ "192.168.1.9:4080"
+      assert lan.message =~ "192.168.1.9:4090"
     end
 
     test "a non-loopback bind is reported as configured, never as proven exposure" do
-      control = check([control_plane_ip: {0, 0, 0, 0}], "listeners.control_plane")
+      operator = check([operator_ip: {0, 0, 0, 0}], "listeners.operator")
 
-      assert control.status == :warn
+      assert operator.status == :warn
 
-      assert control.message ==
-               "Control plane is configured to bind 0.0.0.0:4040; ensure TLS or an encrypted overlay protects this bind."
+      assert operator.message ==
+               "Operator is configured to bind 0.0.0.0:4040; ensure TLS or an encrypted overlay protects this bind."
 
-      assert control.remediation =~ "Bind to loopback (127.0.0.1)"
-
-      gateway = check([node_gateway_ip: "0.0.0.0"], "listeners.node_gateway")
-      assert gateway.status == :warn
-      assert gateway.message =~ "Node gateway is configured to bind 0.0.0.0:4044"
-
-      web = check([web_ip: {192, 168, 1, 10}], "listeners.web")
-      assert web.status == :warn
-      assert web.message =~ "Web UI is configured to bind 192.168.1.10:4080"
+      assert operator.remediation =~ "Bind to loopback (127.0.0.1)"
     end
 
-    test "a node gateway disabled with port 0 binds nothing" do
-      disabled =
-        check([node_gateway_ip: {0, 0, 0, 0}, node_gateway_port: 0], "listeners.node_gateway")
-
-      assert disabled.status == :pass
-      assert disabled.message == "Node gateway is disabled (port 0)."
-    end
-
-    test "unconfigured optional listeners are skipped" do
-      assert check([web_configured: false], "listeners.web").status == :skip
-      assert check([], "listeners.a2a").status == :skip
-      assert check([], "listeners.a2a").message =~ "disabled"
-    end
-
-    test "an enabled A2A listener is checked like the other listeners" do
+    test "an enabled External Ingress listener is checked like the operator listener" do
       passing =
-        check([a2a_enabled: true, a2a_ip: {127, 0, 0, 1}, a2a_port: 9901], "listeners.a2a")
+        check(
+          [ingress_enabled: true, ingress_ip: {127, 0, 0, 1}, ingress_port: 4090],
+          "listeners.ingress"
+        )
 
       assert passing.status == :pass
-      assert passing.message =~ "A2A listener is configured to bind loopback (127.0.0.1:9901)."
 
-      warning = check([a2a_enabled: true, a2a_ip: {0, 0, 0, 0}, a2a_port: 9901], "listeners.a2a")
+      assert passing.message =~
+               "External ingress is configured to bind loopback (127.0.0.1:4090)."
+
+      warning =
+        check(
+          [ingress_enabled: true, ingress_ip: {0, 0, 0, 0}, ingress_port: 4090],
+          "listeners.ingress"
+        )
+
       assert warning.status == :warn
       assert warning.message =~ "ensure TLS or an encrypted overlay protects this bind"
     end

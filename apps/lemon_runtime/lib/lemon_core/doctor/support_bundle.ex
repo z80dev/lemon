@@ -19,10 +19,10 @@ defmodule LemonCore.Doctor.SupportBundle do
   @env_allowlist ~w(
     LANG
     LEMON_CONTROL_PLANE_PORT
+    LEMON_INGRESS_PORT
     LEMON_PATH
     LEMON_STORE_PATH
     LEMON_WEB_HOST
-    LEMON_WEB_PORT
     MIX_ENV
     PHX_HOST
     TERM

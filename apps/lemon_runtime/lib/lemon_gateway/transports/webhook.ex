@@ -53,11 +53,8 @@ defmodule LemonGateway.Transports.Webhook do
     if Config.enabled?() do
       cfg = Config.config()
       :ok = Config.warn_unsafe_integration_flags(cfg)
-      ip = Config.bind_ip(cfg)
-      port = Config.port(cfg)
-
-      Logger.info("Starting webhook transport server on #{inspect(ip)}:#{port}")
-      Bandit.start_link(plug: __MODULE__, ip: ip, port: port, scheme: :http)
+      Logger.info("Webhook transport enabled (served via LemonControlPlane.HTTP.IngressRouter)")
+      :ignore
     else
       Logger.info("webhook transport disabled")
       :ignore
