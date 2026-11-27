@@ -95,9 +95,15 @@ def emergency_stop(identity):
 def recovered_record(command, environment, state, identifier):
     expression = """
     [path, id] = System.argv()
-    {:ok, table} = :dets.open_file(:fixture_evidence, file: String.to_charlist(path), repair: false)
-    [{^id, record, _logs}] = :dets.lookup(table, id)
-    :ok = :dets.close(table)
+    {:ok, [record_json]} =
+      LemonCore.Sqlite.with_readonly(path, fn conn ->
+        LemonCore.Sqlite.query_one(
+          conn,
+          "SELECT record_json FROM coding_processes WHERE process_id = ?1",
+          [id]
+        )
+      end)
+    record = CodingAgent.StoreCodec.decode!(record_json)
     IO.puts(Jason.encode!(Map.take(record,
       [:backend, :workload_identity, :capacity_held, :termination_confirmed])))
     """

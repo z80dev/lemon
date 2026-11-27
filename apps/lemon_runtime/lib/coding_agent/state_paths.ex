@@ -1,23 +1,8 @@
 defmodule CodingAgent.StatePaths do
-  @moduledoc "Role-local DETS paths, cross-VM ownership and redacted worker status."
-  require Logger
-  alias LemonCore.PidFile
-
-  @files ~w(tasks.dets parent_questions.dets run_graph.dets processes.dets)
+  @moduledoc "Role-local state directory resolution and redacted worker status files."
 
   def state_dir,
     do: Application.get_env(:coding_agent, :state_dir) || CodingAgent.Config.agent_dir()
-
-  def warn_locked(pid) do
-    unless Process.get({__MODULE__, :warned_lock}) do
-      Logger.warning("DETS state directory is owned by OS process #{pid}; running memory-only")
-      Process.put({__MODULE__, :warned_lock}, true)
-    end
-
-    :ok
-  end
-
-  def dets_path(name), do: Path.join(state_dir(), name)
 
   def worker_root(name), do: LemonCore.WorkerStatus.root(name)
 
@@ -36,107 +21,6 @@ defmodule CodingAgent.StatePaths do
         _ ->
           {:error, "could not prepare worker state directory"}
       end
-    end
-  end
-
-  def open_dets(table, path, opts \\ []) do
-    path = to_string(path)
-
-    with :ok <- claim(Path.dirname(path)) do
-      :dets.open_file(table, [file: String.to_charlist(path), type: :set] ++ opts)
-    end
-  end
-
-  defp claim(dir) do
-    with :ok <- File.mkdir_p(dir) do
-      lock = Path.join(dir, ".lemon-state.lock")
-      # An atomic directory serializes stale-file reclamation across unrelated VMs.
-      # A crashed claimant fails closed: persistence is safer to lose than records.
-      guard = lock <> ".claim"
-
-      case File.mkdir(guard) do
-        :ok ->
-          try do
-            claim_locked(lock)
-          after
-            File.rmdir(guard)
-          end
-
-        {:error, :eexist} ->
-          {:error, {:state_dir_locked, :claiming}}
-
-        error ->
-          error
-      end
-    end
-  end
-
-  defp claim_locked(lock) do
-    case File.read(lock) do
-      {:ok, contents} ->
-        pid = contents |> String.split("\n") |> hd()
-
-        cond do
-          not match?({n, ""} when n > 0, Integer.parse(pid)) ->
-            {:error, {:state_dir_locked, :unknown}}
-
-          pid == System.pid() and PidFile.live?(lock) ->
-            :ok
-
-          PidFile.live?(lock) ->
-            {:error, {:state_dir_locked, pid}}
-
-          true ->
-            write_lock(lock)
-        end
-
-      {:error, :enoent} ->
-        write_lock(lock)
-
-      error ->
-        error
-    end
-  end
-
-  defp write_lock(path) do
-    with :ok <- PidFile.write(path), do: File.chmod(path, 0o600)
-  end
-
-  def prepare_default_layout do
-    dir = CodingAgent.Config.agent_dir()
-    marker = Path.join(dir, ".dets-layout-v1")
-
-    unless Application.get_env(:coding_agent, :state_dir) || File.exists?(marker) do
-      result = with :ok <- claim(dir), do: rebuild(dir, marker)
-      if result != :ok, do: Logger.warning("DETS layout repair incomplete; will retry next boot")
-    end
-
-    :ok
-  end
-
-  defp rebuild(dir, marker) do
-    stamp = DateTime.utc_now() |> DateTime.to_unix(:microsecond) |> Integer.to_string()
-    backup = Path.join([dir, "backups", "dets-layout-v1-" <> stamp])
-    files = Enum.filter(@files, &File.exists?(Path.join(dir, &1)))
-
-    with :ok <- private_dir(backup),
-         :ok <-
-           Enum.reduce_while(files, :ok, fn file, :ok ->
-             dest = Path.join(backup, file)
-             result = with :ok <- File.cp(Path.join(dir, file), dest), do: File.chmod(dest, 0o600)
-             if result == :ok, do: {:cont, :ok}, else: {:halt, result}
-           end),
-         :ok <-
-           Enum.reduce_while(files, :ok, fn file, :ok ->
-             result =
-               case open_dets(:lemon_layout_repair, Path.join(dir, file), repair: :force) do
-                 {:ok, table} -> :dets.close(table)
-                 error -> error
-               end
-
-             if result == :ok, do: {:cont, :ok}, else: {:halt, result}
-           end) do
-      atomic_write(marker, "1\n")
     end
   end
 

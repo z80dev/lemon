@@ -60,11 +60,7 @@ defmodule CodingAgent.JoinAwaitNotificationsTest do
 
       # Remove only this fixture, in the owner mailbox; unrelated questions
       # and their durable records are left intact.
-      :sys.replace_state(CodingAgent.ParentQuestionStoreServer, fn state ->
-        :ets.delete(state.table, question.id)
-        if state.dets_initialized, do: :dets.delete(state.dets_table, question.id)
-        state
-      end)
+      CodingAgent.ParentQuestionStoreServer.delete(question.id)
     end)
 
     waiter = start_join(run, task)

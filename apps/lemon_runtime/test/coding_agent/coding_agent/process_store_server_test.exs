@@ -2,13 +2,14 @@ defmodule CodingAgent.ProcessStoreServerTest do
   @moduledoc """
   Tests for the ProcessStoreServer GenServer.
 
-  Custom server names still share the production ETS and DETS names. These
-  non-async fixtures temporarily stop only the canonical supervised store,
-  use a fresh DETS file, then close the fixture before restoring that child.
+  Custom server names still share the production ETS name. These non-async
+  fixtures temporarily stop only the canonical supervised store, use a fresh
+  private SQLite file, then close the fixture before restoring that child.
   """
   use ExUnit.Case, async: false
 
-  alias CodingAgent.ProcessStoreServer
+  alias CodingAgent.{ProcessStoreServer, StoreCodec}
+  alias LemonCore.Sqlite
 
   setup do
     name = :"process_store_server_test_#{System.unique_integer([:positive])}"
@@ -17,7 +18,7 @@ defmodule CodingAgent.ProcessStoreServerTest do
       Path.join(System.tmp_dir!(), "process_store_test_#{System.unique_integer([:positive])}")
 
     File.mkdir_p!(tmp_dir)
-    dets_path = Path.join(tmp_dir, "test.dets")
+    db_path = Path.join(tmp_dir, "test.sqlite3")
     canonical_running? = is_pid(Process.whereis(ProcessStoreServer))
 
     on_exit(fn ->
@@ -36,14 +37,13 @@ defmodule CodingAgent.ProcessStoreServerTest do
     end
 
     assert :ets.whereis(:coding_agent_processes) == :undefined
-    assert :dets.info(:coding_agent_processes_dets) == :undefined
 
-    {:ok, name: name, tmp_dir: tmp_dir, dets_path: dets_path}
+    {:ok, name: name, tmp_dir: tmp_dir, db_path: db_path}
   end
 
   test "restored unwitnessed lost rows do not consume managed admission", %{
     name: name,
-    dets_path: path
+    db_path: path
   } do
     now = System.system_time(:second)
     fingerprint = :crypto.hash(:sha256, "managed-reservation")
@@ -89,7 +89,7 @@ defmodule CodingAgent.ProcessStoreServerTest do
 
   test "losing an unwitnessed legacy owner releases its charge and wakes admission", %{
     name: name,
-    dets_path: path
+    db_path: path
   } do
     id = "legacy-live-owner"
     test = self()
@@ -122,13 +122,11 @@ defmodule CodingAgent.ProcessStoreServerTest do
   end
 
   test "restart marks a flushed running tail lost without losing capture metadata", %{
-    dets_path: dets_path
+    db_path: db_path
   } do
-    # The canonical name is free (setup stopped that child), so the public
-    # store API addresses this fixture owner.
     name = ProcessStoreServer
     id = "flushed-tail"
-    path = Path.join(Path.dirname(dets_path), "output.log")
+    path = Path.join(Path.dirname(db_path), "output.log")
     File.write!(path, "head")
 
     output = %{
@@ -140,7 +138,7 @@ defmodule CodingAgent.ProcessStoreServerTest do
       artifact_truncated: true
     }
 
-    {:ok, first} = ProcessStoreServer.start_link(name: name, dets_path: dets_path)
+    {:ok, first} = ProcessStoreServer.start_link(name: name, db_path: db_path)
 
     CodingAgent.ProcessStore.new_process(%{
       id: id,
@@ -160,7 +158,7 @@ defmodule CodingAgent.ProcessStoreServerTest do
 
     GenServer.stop(first)
 
-    {:ok, second} = ProcessStoreServer.start_link(name: name, dets_path: dets_path)
+    {:ok, second} = ProcessStoreServer.start_link(name: name, db_path: db_path)
 
     try do
       assert [{^id, record, ["dd", "cc"]}] = :ets.lookup(:coding_agent_processes, id)
@@ -174,16 +172,16 @@ defmodule CodingAgent.ProcessStoreServerTest do
   end
 
   describe "start_link/1" do
-    test "starts the server with a custom name", %{name: name, dets_path: dets_path} do
-      assert {:ok, pid} = ProcessStoreServer.start_link(name: name, dets_path: dets_path)
+    test "starts the server with a custom name", %{name: name, db_path: db_path} do
+      assert {:ok, pid} = ProcessStoreServer.start_link(name: name, db_path: db_path)
       assert is_pid(pid)
       assert Process.alive?(pid)
       GenServer.stop(pid)
     end
 
-    test "returns existing pid when already started", %{name: name, dets_path: dets_path} do
-      {:ok, pid1} = ProcessStoreServer.start_link(name: name, dets_path: dets_path)
-      assert {:ok, pid2} = ProcessStoreServer.start_link(name: name, dets_path: dets_path)
+    test "returns existing pid when already started", %{name: name, db_path: db_path} do
+      {:ok, pid1} = ProcessStoreServer.start_link(name: name, db_path: db_path)
+      assert {:ok, pid2} = ProcessStoreServer.start_link(name: name, db_path: db_path)
       assert pid1 == pid2
       GenServer.stop(pid1)
     end
@@ -196,8 +194,8 @@ defmodule CodingAgent.ProcessStoreServerTest do
   end
 
   describe "ensure_table/1" do
-    test "ensures ETS table is created", %{name: name, dets_path: dets_path} do
-      {:ok, pid} = ProcessStoreServer.start_link(name: name, dets_path: dets_path)
+    test "ensures ETS table is created", %{name: name, db_path: db_path} do
+      {:ok, pid} = ProcessStoreServer.start_link(name: name, db_path: db_path)
       assert :ok = ProcessStoreServer.ensure_table(pid)
       assert :ets.whereis(:coding_agent_processes) != :undefined
       GenServer.stop(pid)
@@ -205,18 +203,15 @@ defmodule CodingAgent.ProcessStoreServerTest do
   end
 
   describe "cleanup/2" do
-    test "removes expired processes", %{name: name, dets_path: dets_path} do
-      {:ok, pid} = ProcessStoreServer.start_link(name: name, dets_path: dets_path)
+    test "removes expired processes", %{name: name, db_path: db_path} do
+      {:ok, pid} = ProcessStoreServer.start_link(name: name, db_path: db_path)
       ProcessStoreServer.ensure_table(pid)
 
-      # Insert a test process with old completed_at
       old_time = System.system_time(:second) - 1000
       record = %{status: :completed, completed_at: old_time, updated_at: old_time}
 
       :ok = GenServer.call(pid, {:insert_record, "test_proc_1", record, []})
 
-      # The ETS table is global; other suites may leave expired rows, so assert
-      # on this record rather than on the total deleted count.
       assert {:ok, deleted} = ProcessStoreServer.cleanup(pid, 60)
       assert deleted >= 1
       assert :ets.lookup(:coding_agent_processes, "test_proc_1") == []
@@ -224,34 +219,30 @@ defmodule CodingAgent.ProcessStoreServerTest do
       GenServer.stop(pid)
     end
 
-    test "does not remove recent processes", %{name: name, dets_path: dets_path} do
-      {:ok, pid} = ProcessStoreServer.start_link(name: name, dets_path: dets_path)
+    test "does not remove recent processes", %{name: name, db_path: db_path} do
+      {:ok, pid} = ProcessStoreServer.start_link(name: name, db_path: db_path)
       ProcessStoreServer.ensure_table(pid)
 
-      # Insert a test process with recent completed_at
       recent_time = System.system_time(:second) - 10
       record = %{status: :completed, completed_at: recent_time, updated_at: recent_time}
 
       :ok = GenServer.call(pid, {:insert_record, "test_proc_2", record, []})
 
-      # Cleanup with TTL of 60 seconds should NOT remove the recent record
       assert {:ok, deleted} = ProcessStoreServer.cleanup(pid, 60)
       assert deleted == 0
 
       GenServer.stop(pid)
     end
 
-    test "does not remove running processes", %{name: name, dets_path: dets_path} do
-      {:ok, pid} = ProcessStoreServer.start_link(name: name, dets_path: dets_path)
+    test "does not remove running processes", %{name: name, db_path: db_path} do
+      {:ok, pid} = ProcessStoreServer.start_link(name: name, db_path: db_path)
       ProcessStoreServer.ensure_table(pid)
 
-      # Insert a running process (old but still running)
       old_time = System.system_time(:second) - 1000
       record = %{status: :running, inserted_at: old_time}
 
       :ok = GenServer.call(pid, {:insert_record, "test_proc_3", record, []})
 
-      # Cleanup should NOT remove running processes
       assert {:ok, deleted} = ProcessStoreServer.cleanup(pid, 60)
       assert deleted == 0
 
@@ -260,11 +251,10 @@ defmodule CodingAgent.ProcessStoreServerTest do
   end
 
   describe "clear/1" do
-    test "removes all processes from ETS", %{name: name, dets_path: dets_path} do
-      {:ok, pid} = ProcessStoreServer.start_link(name: name, dets_path: dets_path)
+    test "removes all processes from ETS", %{name: name, db_path: db_path} do
+      {:ok, pid} = ProcessStoreServer.start_link(name: name, db_path: db_path)
       ProcessStoreServer.ensure_table(pid)
 
-      # Insert test processes
       :ok = GenServer.call(pid, {:insert_record, "proc_1", %{status: :running}, []})
       :ok = GenServer.call(pid, {:insert_record, "proc_2", %{status: :completed}, []})
 
@@ -275,23 +265,23 @@ defmodule CodingAgent.ProcessStoreServerTest do
     end
   end
 
-  describe "dets_status/1" do
-    test "returns status info for initialized DETS", %{name: name, dets_path: dets_path} do
-      {:ok, pid} = ProcessStoreServer.start_link(name: name, dets_path: dets_path)
+  describe "storage_status/1" do
+    test "returns status info for initialized SQLite storage", %{name: name, db_path: db_path} do
+      {:ok, pid} = ProcessStoreServer.start_link(name: name, db_path: db_path)
       ProcessStoreServer.ensure_table(pid)
 
-      status = ProcessStoreServer.dets_status(pid)
+      status = ProcessStoreServer.storage_status(pid)
       assert is_map(status)
-      assert is_map(status.info)
+      assert status.info == %{backend: :sqlite, status: :open, path: db_path}
 
       GenServer.stop(pid)
     end
   end
 
-  describe "late DETS load" do
+  describe "late SQLite load" do
     test "late read-only storage recovery restores capacity before admission", %{
       name: name,
-      dets_path: dets_path,
+      db_path: db_path,
       tmp_dir: tmp_dir
     } do
       File.chmod!(tmp_dir, 0o700)
@@ -300,7 +290,7 @@ defmodule CodingAgent.ProcessStoreServerTest do
       pending = "late-open-pending"
       fingerprint = :crypto.hash(:sha256, "late-open-command")
       deadline = System.system_time(:millisecond) + 60_000
-      pid = start_server!(name, dets_path, background_process_limit: 1)
+      pid = start_server!(name, db_path, background_process_limit: 1)
 
       assert :new =
                GenServer.call(pid, {:register_launch, held, owner, fingerprint, deadline, self()})
@@ -308,18 +298,16 @@ defmodule CodingAgent.ProcessStoreServerTest do
       assert :ok = GenServer.call(pid, {:claim_launch, held, owner, fingerprint})
       GenServer.stop(pid)
 
-      File.chmod!(dets_path, 0o400)
+      File.chmod!(db_path, 0o400)
 
       recovered =
-        start_server!(name, dets_path, background_process_limit: 1, storage_unavailable: true)
+        start_server!(name, db_path, background_process_limit: 1, storage_unavailable: true)
 
-      assert %{state: %{dets_initialized: false, loaded_from_dets: false}} =
-               ProcessStoreServer.dets_status(recovered)
+      assert %{state: %{storage_initialized: false, loaded_from_storage: false}} =
+               ProcessStoreServer.storage_status(recovered)
 
-      File.chmod!(dets_path, 0o600)
+      File.chmod!(db_path, 0o600)
 
-      # Registration itself triggers the late load. Counting only in init lets
-      # the following claim start another process on top of the retained slot.
       assert :new =
                GenServer.call(
                  recovered,
@@ -343,8 +331,8 @@ defmodule CodingAgent.ProcessStoreServerTest do
       # Reopening and repeated ensures must neither reset nor double charge the
       # held slot, and must retain this server's still-live pending admission.
       :sys.replace_state(recovered, fn state ->
-        :ok = :dets.close(:coding_agent_processes_dets)
-        state
+        :ok = Sqlite.close(state.private_conn)
+        %{state | private_conn: nil}
       end)
 
       assert :ok = ProcessStoreServer.ensure_table(recovered)
@@ -362,14 +350,14 @@ defmodule CodingAgent.ProcessStoreServerTest do
       refute GenServer.call(recovered, :background_capacity_available)
 
       GenServer.stop(recovered)
-      restarted = start_server!(name, dets_path, background_process_limit: 1)
+      restarted = start_server!(name, db_path, background_process_limit: 1)
       assert %{occupied: 1, unknown: 2} = GenServer.call(restarted, :background_counts)
       refute GenServer.call(restarted, :background_capacity_available)
     end
 
     test "late load rebinds a surviving launch owner exactly once", %{
       name: name,
-      dets_path: dets_path
+      db_path: db_path
     } do
       id = "late-live-owner"
       owner = "late-live-session"
@@ -395,7 +383,7 @@ defmodule CodingAgent.ProcessStoreServerTest do
 
       on_exit(fn -> Process.exit(live, :kill) end)
       assert_receive :owner_registered
-      pid = start_server!(name, dets_path, background_process_limit: 1)
+      pid = start_server!(name, db_path, background_process_limit: 1)
 
       assert :new =
                GenServer.call(pid, {:register_launch, id, owner, fingerprint, deadline, self()})
@@ -403,19 +391,21 @@ defmodule CodingAgent.ProcessStoreServerTest do
       send(live, {:claim, pid})
       assert_receive {:owner_claimed, :ok}
       GenServer.stop(pid)
-      File.chmod!(dets_path, 0o400)
+      File.chmod!(db_path, 0o400)
 
       recovered =
-        start_server!(name, dets_path, background_process_limit: 1, storage_unavailable: true)
+        start_server!(name, db_path, background_process_limit: 1, storage_unavailable: true)
 
-      assert %{state: %{dets_initialized: false}} = ProcessStoreServer.dets_status(recovered)
-      File.chmod!(dets_path, 0o600)
+      assert %{state: %{storage_initialized: false}} =
+               ProcessStoreServer.storage_status(recovered)
+
+      File.chmod!(db_path, 0o600)
 
       assert :ok = ProcessStoreServer.ensure_table(recovered)
 
       :sys.replace_state(recovered, fn state ->
-        :ok = :dets.close(:coding_agent_processes_dets)
-        state
+        :ok = Sqlite.close(state.private_conn)
+        %{state | private_conn: nil}
       end)
 
       assert :ok = ProcessStoreServer.ensure_table(recovered)
@@ -429,26 +419,52 @@ defmodule CodingAgent.ProcessStoreServerTest do
                GenServer.call(recovered, {:launch_receipt, id, owner})
 
       refute GenServer.call(recovered, :background_capacity_available)
-      state = ProcessStoreServer.dets_status(recovered).state
+      state = ProcessStoreServer.storage_status(recovered).state
       assert state.live_ref_index == %{}
       assert state.live_identity_index == %{}
     end
   end
 
   defp seed_processes!(path, rows) do
-    table = :coding_agent_processes_dets
-    assert {:ok, ^table} = :dets.open_file(table, file: String.to_charlist(path), type: :set)
-    :ok = :dets.insert(table, rows)
-    :ok = :dets.close(table)
+    assert {:ok, conn} = Sqlite.open(path)
+
+    try do
+      assert :ok = Sqlite.exec(conn, "PRAGMA journal_mode=DELETE")
+      assert :ok = Sqlite.exec(conn, ProcessStoreServer.private_schema_sql())
+      now_ms = System.system_time(:millisecond)
+
+      Enum.each(rows, fn {id, record, logs} ->
+        assert :ok =
+                 Sqlite.exec(
+                   conn,
+                   """
+                   INSERT INTO coding_processes (
+                     process_id, owner_key, status, record_json, logs_json,
+                     created_at_ms, updated_at_ms, expires_at_ms
+                   ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, NULL)
+                   """,
+                   [
+                     id,
+                     record[:owner],
+                     StoreCodec.status_string(record[:status], "queued"),
+                     StoreCodec.encode!(record),
+                     StoreCodec.encode!(logs),
+                     now_ms,
+                     now_ms
+                   ]
+                 )
+      end)
+    after
+      assert :ok = Sqlite.close(conn)
+    end
   end
 
-  defp start_server!(name, dets_path, opts) do
+  defp start_server!(name, db_path, opts) do
     assert {:ok, pid} =
-             ProcessStoreServer.start_link(Keyword.merge(opts, name: name, dets_path: dets_path))
+             ProcessStoreServer.start_link(Keyword.merge(opts, name: name, db_path: db_path))
 
     Process.unlink(pid)
 
-    # Registered after fixture restoration so this runs first, even on failure.
     on_exit({:store_server, pid}, fn ->
       ref = Process.monitor(pid)
 
@@ -464,9 +480,8 @@ defmodule CodingAgent.ProcessStoreServerTest do
     unless Keyword.get(opts, :storage_unavailable, false) do
       assert :ok = ProcessStoreServer.ensure_table(pid)
       assert :ets.info(:coding_agent_processes, :owner) == pid
-      assert List.to_string(:dets.info(:coding_agent_processes_dets, :filename)) == dets_path
-      assert is_pid(:dets.info(:coding_agent_processes_dets, :owner))
-      assert :dets.info(:coding_agent_processes_dets, :access) == :read_write
+      status = ProcessStoreServer.storage_status(pid)
+      assert status.info == %{backend: :sqlite, status: :open, path: db_path}
     end
 
     pid

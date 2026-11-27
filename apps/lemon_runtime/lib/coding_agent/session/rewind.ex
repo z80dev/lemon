@@ -24,10 +24,11 @@ defmodule CodingAgent.Session.Rewind do
 
   alias CodingAgent.Session.MessageSerialization
   alias CodingAgent.SessionManager
-  alias LemonCore.Store
+  alias CodingAgent.StoreCodec
   alias LemonAgent.Checkpoint
+  alias LemonCore.Sqlite
+  alias LemonRuntime.DB
 
-  @confirmation_table :session_rewinds
   @confirmation_ttl_ms 5 * 60 * 1000
   @mutation_tools ~w(write edit patch apply_patch bash)
   @checkpoint_capture_tools ~w(write edit patch ast_grep lsp)
@@ -170,6 +171,15 @@ defmodule CodingAgent.Session.Rewind do
     end
   end
 
+  @doc false
+  def clear_session(session_id) when is_binary(session_id) do
+    DB.exec("DELETE FROM session_rewinds WHERE session_key = ?1", [session_id])
+  rescue
+    _ -> :ok
+  catch
+    :exit, _ -> :ok
+  end
+
   defp preview_rewind(session, target, suffix, opts) do
     restore_files = Keyword.get(opts, :restore_files, false)
     allow_partial = Keyword.get(opts, :allow_partial_restore, false)
@@ -178,6 +188,7 @@ defmodule CodingAgent.Session.Rewind do
     with {:ok, journal_revision} <- revision(session),
          {:ok, fingerprints} <- fingerprints(plan, restore_files) do
       token = Base.url_encode64(:crypto.strong_rand_bytes(24), padding: false)
+      expires_at = System.system_time(:millisecond) + @confirmation_ttl_ms
 
       confirmation = %{
         token: token,
@@ -189,10 +200,10 @@ defmodule CodingAgent.Session.Rewind do
         fingerprints: fingerprints,
         unavailable: unavailable,
         review: review,
-        expires_at: System.system_time(:millisecond) + @confirmation_ttl_ms
+        expires_at: expires_at
       }
 
-      case Store.put(@confirmation_table, session.header.id, confirmation) do
+      case put_confirmation(session.header.id, token, confirmation, expires_at) do
         :ok ->
           {:ok,
            Map.merge(review, %{
@@ -216,7 +227,6 @@ defmodule CodingAgent.Session.Rewind do
 
   defp execute_rewind(session, target, suffix, opts) do
     token = Keyword.get(opts, :confirmation_token)
-    confirmation = Store.get(@confirmation_table, session.header.id)
     restore_files = Keyword.get(opts, :restore_files, false)
     allow_partial = Keyword.get(opts, :allow_partial_restore, false)
     {plan, unavailable, review} = restoration_review(session, suffix)
@@ -226,6 +236,46 @@ defmodule CodingAgent.Session.Rewind do
       not is_binary(token) or token == "" ->
         {:error, :confirmation_required}
 
+      true ->
+        case fetch_confirmation(session.header.id, token) do
+          {:ok, nil} ->
+            {:error, :stale_confirmation}
+
+          {:ok, {confirmation, version}} ->
+            execute_confirmed_rewind(
+              session,
+              target,
+              token,
+              confirmation,
+              version,
+              restore_files,
+              allow_partial,
+              plan,
+              unavailable,
+              review,
+              journal_revision
+            )
+
+          {:error, _} ->
+            {:error, :session_store_unavailable}
+        end
+    end
+  end
+
+  defp execute_confirmed_rewind(
+         session,
+         target,
+         token,
+         confirmation,
+         version,
+         restore_files,
+         allow_partial,
+         plan,
+         unavailable,
+         review,
+         journal_revision
+       ) do
+    cond do
       not is_map(confirmation) or confirmation.token != token or
         confirmation.expires_at < System.system_time(:millisecond) or
         {:ok, confirmation.revision} != journal_revision or confirmation.entry_id != target.id or
@@ -251,7 +301,7 @@ defmodule CodingAgent.Session.Rewind do
       true ->
         with {:ok, current} <- fingerprints(plan, restore_files),
              true <- current == confirmation.fingerprints,
-             :ok <- Store.compare_and_delete(@confirmation_table, session.header.id, confirmation),
+             :ok <- consume_confirmation(session.header.id, token, version),
              {:ok, receipt, session} <-
                restore_and_rewind(session, target, if(restore_files, do: plan, else: [])) do
           receipt =
@@ -273,6 +323,66 @@ defmodule CodingAgent.Session.Rewind do
           {:error, _} = error -> error
         end
     end
+  end
+
+  defp put_confirmation(session_key, token, confirmation, expires_at_ms) do
+    record_json = StoreCodec.encode!(confirmation)
+
+    DB.transaction(fn conn ->
+      with :ok <-
+             Sqlite.exec(conn, "DELETE FROM session_rewinds WHERE session_key = ?1", [session_key]) do
+        Sqlite.exec(
+          conn,
+          """
+          INSERT INTO session_rewinds (token, session_key, record_json, version, expires_at_ms)
+          VALUES (?1, ?2, ?3, 1, ?4)
+          """,
+          [token, session_key, record_json, expires_at_ms]
+        )
+      end
+    end)
+  rescue
+    _ -> {:error, :session_store_unavailable}
+  catch
+    :exit, _ -> {:error, :session_store_unavailable}
+  end
+
+  defp fetch_confirmation(session_key, token) do
+    case DB.query_one(
+           "SELECT record_json, version FROM session_rewinds WHERE session_key = ?1 AND token = ?2",
+           [session_key, token]
+         ) do
+      {:ok, nil} ->
+        {:ok, nil}
+
+      {:ok, [record_json, version]} when is_binary(record_json) and is_integer(version) ->
+        case StoreCodec.decode(record_json) do
+          {:ok, confirmation} when is_map(confirmation) -> {:ok, {confirmation, version}}
+          _ -> {:ok, nil}
+        end
+
+      {:error, _} = error ->
+        error
+    end
+  rescue
+    _ -> {:error, :session_store_unavailable}
+  catch
+    :exit, _ -> {:error, :session_store_unavailable}
+  end
+
+  defp consume_confirmation(session_key, token, version) do
+    case DB.exec_changes(
+           "DELETE FROM session_rewinds WHERE token = ?1 AND session_key = ?2 AND version = ?3",
+           [token, session_key, version]
+         ) do
+      {:ok, 1} -> :ok
+      {:ok, 0} -> {:error, :mismatch}
+      {:error, _} -> {:error, :session_store_unavailable}
+    end
+  rescue
+    _ -> {:error, :session_store_unavailable}
+  catch
+    :exit, _ -> {:error, :session_store_unavailable}
   end
 
   defp restore_and_rewind(session, target, plan) do

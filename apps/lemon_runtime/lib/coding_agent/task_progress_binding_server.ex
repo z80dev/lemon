@@ -3,16 +3,18 @@ defmodule CodingAgent.TaskProgressBindingServer do
   GenServer that owns transient ETS tables for task progress bindings.
 
   This store is intentionally ETS-only and transient. It maintains a primary
-  binding table keyed by `child_run_id` plus a secondary index keyed by
-  `task_id`, and uses `CodingAgent.DurableTable` for indexed expiration with
-  deliberately nil DETS backing.
+  binding table keyed by `child_run_id`, a secondary index keyed by `task_id`,
+  and a private expiration index swept periodically in this owner's mailbox.
   """
 
-  use CodingAgent.DurableTable
+  use GenServer
+
+  alias CodingAgent.ExpiryIndex
 
   @binding_table :coding_agent_task_progress_bindings
   @task_index_table :coding_agent_task_progress_binding_task_index
   @default_ttl_seconds 86_400
+  @default_cleanup_interval_seconds 300
 
   def start_link(opts \\ []) do
     name = Keyword.get(opts, :name, __MODULE__)
@@ -63,49 +65,62 @@ defmodule CodingAgent.TaskProgressBindingServer do
   end
 
   @impl true
-  def init(opts) do
-    state =
-      DurableTable.open(%{}, opts,
-        table: @binding_table,
-        access: :protected,
-        row_arity: 2,
-        timestamp: &__MODULE__.expiry_timestamp/1,
-        ttl_key: :task_progress_binding_store_ttl_seconds,
-        interval_key: :task_progress_binding_store_cleanup_interval_seconds
-      )
+  def format_status(status) do
+    Map.new(status, fn
+      {:state, _} -> {:state, :redacted}
+      {:message, _} -> {:message, :redacted}
+      {:reason, _} -> {:reason, :redacted}
+      {:log, _} -> {:log, []}
+      pair -> pair
+    end)
+  end
 
-    :ets.new(@task_index_table, [:named_table, :protected, :set, read_concurrency: true])
-    {:ok, state}
+  @impl true
+  def init(opts) do
+    Process.flag(:trap_exit, true)
+    table = Keyword.get(opts, :table, @binding_table)
+
+    if :ets.whereis(table) == :undefined do
+      :ets.new(table, [:named_table, :protected, :set, read_concurrency: true])
+    end
+
+    if :ets.whereis(@task_index_table) == :undefined do
+      :ets.new(@task_index_table, [:named_table, :protected, :set, read_concurrency: true])
+    end
+
+    schedule_cleanup()
+
+    {:ok,
+     %{
+       table: table,
+       task_index_table: @task_index_table,
+       expiry_index: ExpiryIndex.new()
+     }}
   end
 
   @impl true
   def handle_call(:ensure_tables, _from, state) do
-    state = ensure_state_tables(state)
     {:reply, :ok, state}
   end
 
   def handle_call({:cleanup, ttl_seconds}, _from, state) do
-    state = ensure_state_tables(state)
-    {:reply, {:ok, DurableTable.cleanup(state, ttl_seconds, &delete_binding_row/1)}, state}
+    {:reply, {:ok, do_cleanup(state, ttl_seconds)}, state}
   end
 
   def handle_call({:put_binding, binding}, _from, state) do
-    state = ensure_state_tables(state)
-    :ok = upsert_binding(binding)
+    :ok = upsert_binding(state, binding)
     {:reply, :ok, state}
   end
 
   def handle_call({:mark_completed, child_run_id}, _from, state) do
-    state = ensure_state_tables(state)
-
-    case :ets.lookup(@binding_table, child_run_id) do
+    case :ets.lookup(state.table, child_run_id) do
       [{^child_run_id, binding}] ->
         updated_binding =
           binding
           |> Map.put(:status, :completed)
           |> Map.put(:completed_at_ms, System.system_time(:millisecond))
 
-        DurableTable.put(@binding_table, {child_run_id, updated_binding})
+        put_row(state, child_run_id, updated_binding)
         {:reply, :ok, state}
 
       [] ->
@@ -114,23 +129,20 @@ defmodule CodingAgent.TaskProgressBindingServer do
   end
 
   def handle_call({:delete_binding, child_run_id}, _from, state) do
-    state = ensure_state_tables(state)
-    {:reply, delete_binding_row(child_run_id), state}
+    {:reply, delete_binding_row(state, child_run_id), state}
   end
 
   def handle_call(:clear, _from, state) do
-    state = ensure_state_tables(state)
-    DurableTable.clear(state)
-    :ets.delete_all_objects(@task_index_table)
+    :ets.delete_all_objects(state.table)
+    :ets.delete_all_objects(state.task_index_table)
+    ExpiryIndex.clear(state.expiry_index)
     {:reply, :ok, state}
   end
 
   def handle_call({:get_by_task_id, task_id}, _from, state) do
-    state = ensure_state_tables(state)
-
     reply =
-      case :ets.lookup(@task_index_table, task_id) do
-        [{^task_id, child_run_id}] -> lookup_binding(child_run_id)
+      case :ets.lookup(state.task_index_table, task_id) do
+        [{^task_id, child_run_id}] -> lookup_binding(state, child_run_id)
         [] -> {:error, :not_found}
       end
 
@@ -138,15 +150,12 @@ defmodule CodingAgent.TaskProgressBindingServer do
   end
 
   def handle_call({:get_by_child_run_id, child_run_id}, _from, state) do
-    state = ensure_state_tables(state)
-    {:reply, lookup_binding(child_run_id), state}
+    {:reply, lookup_binding(state, child_run_id), state}
   end
 
   def handle_call(:list_all, _from, state) do
-    state = ensure_state_tables(state)
-
     bindings =
-      :ets.foldl(fn {_child_run_id, binding}, acc -> [binding | acc] end, [], @binding_table)
+      :ets.foldl(fn {_child_run_id, binding}, acc -> [binding | acc] end, [], state.table)
       |> Enum.sort_by(& &1.inserted_at_ms)
 
     {:reply, bindings, state}
@@ -154,15 +163,19 @@ defmodule CodingAgent.TaskProgressBindingServer do
 
   @impl true
   def handle_info(:cleanup, state) do
-    state = ensure_state_tables(state)
+    ttl =
+      Application.get_env(
+        :coding_agent,
+        :task_progress_binding_store_ttl_seconds,
+        @default_ttl_seconds
+      )
 
-    DurableTable.periodic_cleanup(state, &delete_binding_row/1)
+    _ = do_cleanup(state, ttl)
+    schedule_cleanup()
     {:noreply, state}
   end
 
   def handle_info({:EXIT, _pid, _reason}, state), do: {:noreply, state}
-
-  defp ensure_state_tables(state), do: DurableTable.ensure(state)
 
   @doc false
   def expiry_timestamp({_id, binding}) do
@@ -172,35 +185,59 @@ defmodule CodingAgent.TaskProgressBindingServer do
     end
   end
 
-  defp upsert_binding(%{child_run_id: child_run_id, task_id: task_id} = binding) do
-    :ok = delete_binding_row(child_run_id)
-
-    case :ets.lookup(@task_index_table, task_id) do
-      [{^task_id, existing_child_run_id}] -> delete_binding_row(existing_child_run_id)
-      [] -> :ok
-    end
-
-    DurableTable.put(@binding_table, {child_run_id, binding})
-    :ets.insert(@task_index_table, {task_id, child_run_id})
+  defp put_row(state, child_run_id, binding) do
+    :ets.insert(state.table, {child_run_id, binding})
+    ExpiryIndex.put(state.expiry_index, child_run_id, expiry_timestamp({child_run_id, binding}))
     :ok
   end
 
-  defp lookup_binding(child_run_id) do
-    case :ets.lookup(@binding_table, child_run_id) do
+  defp upsert_binding(state, %{child_run_id: child_run_id, task_id: task_id} = binding) do
+    :ok = delete_binding_row(state, child_run_id)
+
+    case :ets.lookup(state.task_index_table, task_id) do
+      [{^task_id, existing_child_run_id}] -> delete_binding_row(state, existing_child_run_id)
+      [] -> :ok
+    end
+
+    put_row(state, child_run_id, binding)
+    :ets.insert(state.task_index_table, {task_id, child_run_id})
+    :ok
+  end
+
+  defp lookup_binding(state, child_run_id) do
+    case :ets.lookup(state.table, child_run_id) do
       [{^child_run_id, binding}] -> {:ok, binding}
       [] -> {:error, :not_found}
     end
   end
 
-  defp delete_binding_row(child_run_id) do
-    case :ets.lookup(@binding_table, child_run_id) do
+  defp delete_binding_row(state, child_run_id) do
+    case :ets.lookup(state.table, child_run_id) do
       [{^child_run_id, binding}] ->
-        DurableTable.delete(@binding_table, child_run_id)
-        :ets.delete(@task_index_table, binding.task_id)
+        :ets.delete(state.table, child_run_id)
+        ExpiryIndex.delete(state.expiry_index, child_run_id)
+        :ets.delete(state.task_index_table, binding.task_id)
         :ok
 
       [] ->
         :ok
     end
+  end
+
+  defp do_cleanup(state, ttl_seconds) do
+    cutoff = System.system_time(:millisecond) - ttl_seconds * 1_000
+    ids = ExpiryIndex.expired_ids(state.expiry_index, cutoff)
+    Enum.count(ids, fn id -> delete_binding_row(state, id) == :ok end)
+  end
+
+  defp schedule_cleanup do
+    interval =
+      Application.get_env(
+        :coding_agent,
+        :task_progress_binding_store_cleanup_interval_seconds,
+        @default_cleanup_interval_seconds
+      )
+
+    Process.send_after(self(), :cleanup, interval * 1_000)
   end
 end

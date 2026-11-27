@@ -1,36 +1,65 @@
 defmodule CodingAgent.ProcessStoreServer do
   @moduledoc """
-  GenServer that owns the ProcessStore ETS table and manages DETS persistence.
+  GenServer that owns the ProcessStore ETS read mirror and manages SQLite
+  persistence (`coding_processes`).
 
   Serializes launch admission, lifetime capacity and artifact accounting with
   every record mutation. Requests carry data only; no caller closure runs in
   this owner. A storage failure replies `{:error, :store_unavailable}` and
   the owner keeps running.
 
-  ## Restart semantics
-
-  A crashed owner's restart reclaims the live mirror from its ETS heir; a boot
-  (first start, application restart or clean stop) reloads DETS. Both apply
-  the same live-owner reconciliation: surviving registered sessions are
-  preserved and re-monitored, unclaimed queued launches are cancelled and
-  missing live owners are marked :lost without treating their absence as
-  proof of external workload termination. A lost unmanaged row without a live
-  owner or a valid workload witness has no admission charge. Explicit managed
-  reservations remain charged until external termination is confirmed, even
-  when their BEAM owner has disappeared.
+  By default, rows persist to `LemonRuntime.DB` (`coding_processes`). When an
+  explicit private ledger path is configured (via `:db_path` option or
+  `:coding_agent, :process_store_path` for isolated paired eval cleanup), the
+  server opens a self-contained private SQLite file with `coding_processes`.
 
   `CodingAgent.ProcessManager` (and every `CodingAgent.ProcessSession`,
   including one-shot foreground commands) is started before this owner, so a
   store restart never restarts the sessions or stops their process groups.
   """
 
-  use CodingAgent.DurableTable
+  use GenServer
+
   require Logger
 
+  alias CodingAgent.{ExpiryIndex, StoreCodec}
+  alias LemonCore.{Durable, Sqlite}
+  alias LemonRuntime.DB
+
   @table :coding_agent_processes
-  @dets_table :coding_agent_processes_dets
   @default_ttl_seconds 86_400
+  @default_cleanup_interval_seconds 300
   @max_log_lines 1000
+
+  @private_schema_sql """
+  CREATE TABLE IF NOT EXISTS coding_processes (
+    process_id TEXT PRIMARY KEY,
+    owner_key TEXT,
+    status TEXT NOT NULL,
+    record_json TEXT NOT NULL,
+    logs_json TEXT NOT NULL DEFAULT '[]',
+    created_at_ms INTEGER NOT NULL,
+    updated_at_ms INTEGER NOT NULL,
+    expires_at_ms INTEGER
+  );
+  CREATE INDEX IF NOT EXISTS idx_coding_processes_owner   ON coding_processes (owner_key) WHERE owner_key IS NOT NULL;
+  CREATE INDEX IF NOT EXISTS idx_coding_processes_expires ON coding_processes (expires_at_ms) WHERE expires_at_ms IS NOT NULL;
+  """
+
+  @upsert_sql """
+  INSERT INTO coding_processes (
+    process_id, owner_key, status, record_json, logs_json,
+    created_at_ms, updated_at_ms, expires_at_ms
+  ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+  ON CONFLICT(process_id) DO UPDATE SET
+    owner_key = excluded.owner_key,
+    status = excluded.status,
+    record_json = excluded.record_json,
+    logs_json = excluded.logs_json,
+    created_at_ms = excluded.created_at_ms,
+    updated_at_ms = excluded.updated_at_ms,
+    expires_at_ms = excluded.expires_at_ms
+  """
 
   # Client API
 
@@ -43,37 +72,41 @@ defmodule CodingAgent.ProcessStoreServer do
     end
   end
 
-  @doc """
-  Returns the ETS table name for direct access by ProcessStore API.
-  """
+  @doc "Returns the ETS table name for direct access by ProcessStore API."
   def table_name, do: @table
 
-  @doc """
-  Ensure the table is initialized. Called by ProcessStore API functions.
-  """
+  @doc "Ensure the table is initialized. Called by ProcessStore API functions."
   def ensure_table(server \\ __MODULE__) do
     GenServer.call(server, :ensure_table, 5_000)
   end
 
-  @doc """
-  Trigger a cleanup of expired processes.
-  """
+  @doc "Trigger a cleanup of expired processes."
   def cleanup(server \\ __MODULE__, ttl_seconds \\ @default_ttl_seconds) do
     GenServer.call(server, {:cleanup, ttl_seconds}, 30_000)
   end
 
-  @doc """
-  Clear all processes from both ETS and DETS.
-  """
+  @doc "Clear all processes from both ETS and SQLite."
   def clear(server \\ __MODULE__) do
     GenServer.call(server, :clear, 5_000)
   end
 
-  @doc """
-  Get DETS table status for debugging.
-  """
-  def dets_status(server \\ __MODULE__) do
-    GenServer.call(server, :dets_status, 5_000)
+  @doc "Flush and sync durable process storage."
+  def sync(server \\ __MODULE__) do
+    GenServer.call(server, :sync, 10_000)
+  end
+
+  @doc "Get storage status for debugging and eval ledger verification."
+  def storage_status(server \\ __MODULE__) do
+    GenServer.call(server, :storage_status, 5_000)
+  end
+
+  @doc false
+  def dets_status(server \\ __MODULE__), do: storage_status(server)
+
+  @doc "Return whether durable SQLite storage is currently initialized and writable."
+  @spec storage_open?(GenServer.server()) :: boolean()
+  def storage_open?(server \\ __MODULE__) do
+    GenServer.call(server, :storage_open?, 5_000)
   end
 
   @doc """
@@ -89,7 +122,21 @@ defmodule CodingAgent.ProcessStoreServer do
     )
   end
 
+  @doc false
+  def private_schema_sql, do: @private_schema_sql
+
   # Server Callbacks
+
+  @impl true
+  def format_status(status) do
+    Map.new(status, fn
+      {:state, _} -> {:state, :redacted}
+      {:message, _} -> {:message, :redacted}
+      {:reason, _} -> {:reason, :redacted}
+      {:log, _} -> {:log, []}
+      pair -> pair
+    end)
+  end
 
   @impl true
   def init(opts) do
@@ -100,7 +147,25 @@ defmodule CodingAgent.ProcessStoreServer do
   end
 
   defp init_store(opts, limits) do
+    Process.flag(:trap_exit, true)
+    table = Keyword.get(opts, :table, @table)
+
+    if :ets.whereis(table) == :undefined do
+      :ets.new(table, [:named_table, :public, :set, read_concurrency: true])
+    end
+
+    private_path = resolve_private_path(opts)
+    db = if is_nil(private_path), do: Keyword.get(opts, :db, DB), else: nil
+
     state = %{
+      table: table,
+      db: db,
+      db_path: private_path,
+      private_conn: nil,
+      expiry_index: ExpiryIndex.new(),
+      ets_initialized: true,
+      storage_initialized: false,
+      loaded_from_storage: false,
       background_limit: limits.background_process_limit,
       occupied: 0,
       pending_limit: limits.background_pending_limit,
@@ -111,35 +176,30 @@ defmodule CodingAgent.ProcessStoreServer do
       capacity_subscribers: %{}
     }
 
-    state =
-      DurableTable.open(state, opts,
-        table: @table,
-        dets_table: @dets_table,
-        path: dets_path(opts),
-        normalize: &__MODULE__.normalize_row/2,
-        # Its normalization only resolves owners that are gone, so it also
-        # applies to a reclaimed mirror whose monitors died with the owner.
-        reclaim: &__MODULE__.normalize_row/2,
-        timestamp: &__MODULE__.expiry_timestamp/1,
-        after_load: &__MODULE__.restore_capacity/1,
-        reload_empty: true,
-        ttl_key: :process_store_ttl_seconds,
-        interval_key: :process_store_cleanup_interval_seconds
-      )
-
+    state = ensure_tables(state)
+    schedule_cleanup()
     {:ok, state}
+  end
+
+  @impl true
+  def terminate(_reason, state) do
+    close_private_conn(state.private_conn)
+    :ok
   end
 
   # Requests are data; no caller closure runs here. Storage failure is a
   # reply, never an owner exit: the owner keeps serving and restarts of it
   # cannot cascade into ProcessManager's sessions.
   @impl true
-  def handle_call(:dets_status, _from, state), do: {:reply, DurableTable.status(state), state}
+  def handle_call(:storage_status, _from, state), do: {:reply, build_status(state), state}
+
+  def handle_call(:storage_open?, _from, state),
+    do: {:reply, storage_open_state?(state), state}
 
   def handle_call(request, from, state) do
     state = ensure_tables(state)
 
-    if state.dets_initialized,
+    if state.storage_initialized,
       do: serve(request, from, state),
       else: {:reply, {:error, :store_unavailable}, state}
   rescue
@@ -152,23 +212,33 @@ defmodule CodingAgent.ProcessStoreServer do
 
   defp serve(:ensure_table, _from, state), do: {:reply, :ok, state}
 
+  defp serve(:sync, _from, state) do
+    reply =
+      case sync_storage(state) do
+        :ok -> :ok
+        _ -> {:error, :store_unavailable}
+      end
+
+    {:reply, reply, state}
+  end
+
   defp serve({:new_process, id, attachment, record}, _from, state),
-    do: {:reply, attach_process(id, attachment, record), state}
+    do: {:reply, attach_process(state, id, attachment, record), state}
 
   defp serve({:append_logs, id, lines, opts}, _from, state),
-    do: {:reply, append_logs(id, lines, opts), state}
+    do: {:reply, append_logs(state, id, lines, opts), state}
 
   defp serve({:update_record, id, changes, durable}, _from, state),
-    do: {:reply, update_record(id, changes, durable), state}
+    do: {:reply, update_record(state, id, changes, durable), state}
 
   defp serve({:insert_record, id, record, logs}, _from, state),
-    do: {:reply, insert_record(id, record, logs), state}
+    do: {:reply, insert_record(state, id, record, logs), state}
 
-  defp serve({:delete, id}, _from, state), do: {:reply, delete_process(id), state}
+  defp serve({:delete, id}, _from, state), do: {:reply, delete_process(state, id), state}
 
   defp serve({:register_launch, id, owner, fingerprint, deadline, owner_pid}, from, state) do
     reply =
-      case :ets.lookup(@table, id) do
+      case :ets.lookup(state.table, id) do
         [] ->
           now = System.system_time(:second)
 
@@ -193,15 +263,15 @@ defmodule CodingAgent.ProcessStoreServer do
                 launch_reason: :overloaded
               })
 
-            persist_launch(id, record, [])
+            persist_launch(state, id, record, [])
             {:existing, CodingAgent.ProcessStore.receipt(record)}
           else
-            persist_launch(id, record, [])
+            persist_launch(state, id, record, [])
             :new
           end
 
         [{^id, %{owner: ^owner, launch_fingerprint: ^fingerprint} = record, logs}] ->
-          record = reconcile_launch_record(id, record, logs)
+          record = reconcile_launch_record(state, id, record, logs)
           {:existing, CodingAgent.ProcessStore.receipt(record)}
 
         _ ->
@@ -214,7 +284,7 @@ defmodule CodingAgent.ProcessStoreServer do
 
   defp serve({:claim_launch, id, owner, fingerprint}, {session, _tag}, state) do
     reply =
-      case :ets.lookup(@table, id) do
+      case :ets.lookup(state.table, id) do
         [
           {^id,
            %{owner: ^owner, launch_fingerprint: ^fingerprint, launch_classification: :queued} =
@@ -229,13 +299,13 @@ defmodule CodingAgent.ProcessStoreServer do
                   launch_reason: :owner_abandoned
                 })
 
-              persist_launch(id, record, logs)
+              persist_launch(state, id, record, logs)
               notify_capacity(state, {:background_launch_canceled, id})
               {:error, :admission_canceled}
 
             System.system_time(:millisecond) >= Map.get(record, :admission_deadline_ms, :infinity) ->
               record = Map.merge(record, %{launch_classification: :expired, status: :expired})
-              persist_launch(id, record, logs)
+              persist_launch(state, id, record, logs)
               notify_capacity(state, {:background_launch_classified, id, :expired})
               {:error, :admission_expired}
 
@@ -252,7 +322,7 @@ defmodule CodingAgent.ProcessStoreServer do
                   termination_confirmed: false
                 })
 
-              persist_launch(id, record, logs)
+              persist_launch(state, id, record, logs)
               :ok
           end
 
@@ -286,13 +356,11 @@ defmodule CodingAgent.ProcessStoreServer do
 
   defp serve({:classify_launch, id, classification, reason}, _from, state) do
     state =
-      case :ets.lookup(@table, id) do
+      case :ets.lookup(state.table, id) do
         [{^id, %{status: :cleared}, _}] ->
           state
 
         [{^id, record, logs}] ->
-          # A lost queue reply must not downgrade an acknowledged process, and a
-          # confirmed rejection cannot overwrite a start that crossed the boundary.
           current = Map.get(record, :launch_classification)
 
           if current == :queued or classification == :accepted do
@@ -306,7 +374,7 @@ defmodule CodingAgent.ProcessStoreServer do
                   else: record
               end)
 
-            persist_launch(id, record, logs)
+            persist_launch(state, id, record, logs)
             notify_capacity(state, {:background_launch_classified, id, classification})
             forget_pending(state, id)
           else
@@ -332,7 +400,7 @@ defmodule CodingAgent.ProcessStoreServer do
   end
 
   defp serve({:yield_launch, id, owner}, _from, state) do
-    case {:ets.lookup(@table, id), Map.get(state.pending, id)} do
+    case {:ets.lookup(state.table, id), Map.get(state.pending, id)} do
       {[{^id, %{owner: ^owner, launch_classification: :queued}, _}], pending}
       when is_map(pending) ->
         if is_pid(pending.owner) and pending.owner != pending.caller and
@@ -366,7 +434,9 @@ defmodule CodingAgent.ProcessStoreServer do
   end
 
   defp serve(:background_counts, _from, state) do
-    counts = capacity_counts() |> Map.new(fn {key, count} -> {key, min(count, 1_000_000)} end)
+    counts =
+      capacity_counts(state.table) |> Map.new(fn {key, count} -> {key, min(count, 1_000_000)} end)
+
     {:reply, Map.put(counts, :limit, state.background_limit), state}
   end
 
@@ -376,10 +446,10 @@ defmodule CodingAgent.ProcessStoreServer do
 
   defp serve({:cancel_launch, id, owner}, _from, state) do
     reply =
-      case :ets.lookup(@table, id) do
+      case :ets.lookup(state.table, id) do
         [{^id, %{owner: ^owner, launch_classification: :queued} = record, logs}] ->
           record = Map.merge(record, %{launch_classification: :canceled, status: :canceled})
-          persist_launch(id, record, logs)
+          persist_launch(state, id, record, logs)
           notify_capacity(state, {:background_launch_canceled, id})
           :ok
 
@@ -399,7 +469,7 @@ defmodule CodingAgent.ProcessStoreServer do
 
   defp serve({:confirm_termination, id, cause}, _from, state) do
     state =
-      case :ets.lookup(@table, id) do
+      case :ets.lookup(state.table, id) do
         [{^id, %{status: :cleared}, _}] ->
           state
 
@@ -412,7 +482,7 @@ defmodule CodingAgent.ProcessStoreServer do
           else
             held = capacity_held?(record)
             record = confirmed_record(record, cause)
-            persist_launch(id, record, logs)
+            persist_launch(state, id, record, logs)
             notify_capacity(state, :background_capacity_changed)
             state = if held, do: %{state | occupied: state.occupied - 1}, else: state
             state |> forget_pending(id) |> forget_live(id)
@@ -427,10 +497,10 @@ defmodule CodingAgent.ProcessStoreServer do
 
   defp serve({:launch_receipt, id, owner}, _from, state) do
     reply =
-      case :ets.lookup(@table, id) do
+      case :ets.lookup(state.table, id) do
         [{^id, %{owner: ^owner, launch_fingerprint: fingerprint} = record, logs}]
         when is_binary(fingerprint) ->
-          record = reconcile_launch_record(id, record, logs)
+          record = reconcile_launch_record(state, id, record, logs)
           {:ok, CodingAgent.ProcessStore.receipt(record)}
 
         _ ->
@@ -441,7 +511,7 @@ defmodule CodingAgent.ProcessStoreServer do
   end
 
   defp serve({:cleanup, ttl_seconds}, _from, state) do
-    deleted_count = DurableTable.cleanup(state, ttl_seconds, &delete_process/1)
+    deleted_count = do_cleanup(state, ttl_seconds)
     {:reply, {:ok, deleted_count}, state}
   end
 
@@ -453,7 +523,7 @@ defmodule CodingAgent.ProcessStoreServer do
         fn {id, record, _logs}, failed? ->
           case CodingAgent.ProcessStore.remove_output(record) do
             :ok ->
-              DurableTable.delete(state.table, id)
+              delete_row(state, id)
               failed?
 
             _ ->
@@ -461,16 +531,16 @@ defmodule CodingAgent.ProcessStoreServer do
           end
         end,
         false,
-        @table
+        state.table
       )
 
-    DurableTable.sync(state.table)
+    _ = sync_storage(state)
 
     state = Enum.reduce(Map.keys(state.pending), state, &forget_pending(&2, &1))
     state = Enum.reduce(Map.keys(state.live_identity_index), state, &forget_live(&2, &1))
     reply = if failed?, do: {:error, :output_cleanup_failed}, else: :ok
 
-    {:reply, reply, %{state | occupied: capacity_counts().occupied}}
+    {:reply, reply, %{state | occupied: capacity_counts(state.table).occupied}}
   end
 
   defp serve(
@@ -478,7 +548,8 @@ defmodule CodingAgent.ProcessStoreServer do
          _from,
          state
        ) do
-    {:reply, do_reserve_artifact(process_id, requested, owner_budget, runtime_budget), state}
+    {:reply, do_reserve_artifact(state, process_id, requested, owner_budget, runtime_budget),
+     state}
   end
 
   @impl true
@@ -495,7 +566,12 @@ defmodule CodingAgent.ProcessStoreServer do
   defp serve_info(:cleanup, state) do
     state = ensure_tables(state)
 
-    DurableTable.periodic_cleanup(state, &delete_process/1)
+    if state.storage_initialized do
+      ttl = Application.get_env(:coding_agent, :process_store_ttl_seconds, @default_ttl_seconds)
+      _ = do_cleanup(state, ttl)
+    end
+
+    schedule_cleanup()
     {:noreply, state}
   end
 
@@ -524,8 +600,8 @@ defmodule CodingAgent.ProcessStoreServer do
   defp serve_info(_message, state), do: {:noreply, state}
 
   # Owner-side record operations. Each reads the current tuple in this mailbox.
-  defp attach_process(id, %{owner: owner, fingerprint: fingerprint} = attachment, record) do
-    case :ets.lookup(@table, id) do
+  defp attach_process(state, id, %{owner: owner, fingerprint: fingerprint} = attachment, record) do
+    case :ets.lookup(state.table, id) do
       [{^id, %{status: :cleared}, _}] ->
         {:error, "process identity cleared"}
 
@@ -536,7 +612,7 @@ defmodule CodingAgent.ProcessStoreServer do
           |> Enum.reduce(launch, fn {key, value}, acc -> Map.put_new(acc, key, value) end)
           |> Map.put(:updated_at, System.system_time(:second))
 
-        DurableTable.put(@table, {id, attached, logs}, :sync)
+        put_row(state, id, attached, logs, :sync)
 
       [{^id, %{launch_fingerprint: existing}, _}] when is_binary(existing) ->
         {:error, "process launch identity conflict"}
@@ -545,12 +621,12 @@ defmodule CodingAgent.ProcessStoreServer do
         {:error, "managed process launch missing"}
 
       _ ->
-        insert_record(id, record, [])
+        insert_record(state, id, record, [])
     end
   end
 
-  defp append_logs(id, lines, opts) do
-    case :ets.lookup(@table, id) do
+  defp append_logs(state, id, lines, opts) do
+    case :ets.lookup(state.table, id) do
       [{^id, %{status: :cleared}, _}] ->
         :ok
 
@@ -570,15 +646,15 @@ defmodule CodingAgent.ProcessStoreServer do
             Keyword.get(opts, :read_cursor, Map.get(record, :read_cursor, 0))
           )
 
-        insert_record(id, record, logs)
+        insert_record(state, id, record, logs)
 
       _ ->
         :ok
     end
   end
 
-  defp update_record(id, changes, durable) do
-    case :ets.lookup(@table, id) do
+  defp update_record(state, id, changes, durable) do
+    case :ets.lookup(state.table, id) do
       [{^id, %{status: :cleared}, _}] ->
         :ok
 
@@ -591,10 +667,10 @@ defmodule CodingAgent.ProcessStoreServer do
         if durable and is_binary(Map.get(updated, :launch_fingerprint)) do
           # Owned workload provenance must survive a crash before the command
           # is unblocked; do not publish a volatile identity before syncing it.
-          :ok = DurableTable.put(@table, {id, updated, logs}, :sync)
+          :ok = put_row(state, id, updated, logs, :sync)
           CodingAgent.ProcessStore.notify_change(id)
         else
-          insert_record(id, updated, logs)
+          insert_record(state, id, updated, logs)
         end
 
       _ ->
@@ -602,36 +678,36 @@ defmodule CodingAgent.ProcessStoreServer do
     end
   end
 
-  defp insert_record(id, record, logs) do
-    case :ets.lookup(@table, id) do
+  defp insert_record(state, id, record, logs) do
+    case :ets.lookup(state.table, id) do
       [{^id, %{status: :cleared}, _}] ->
         :ok
 
       _ ->
-        :ok = DurableTable.put(@table, {id, record, logs})
+        :ok = put_row(state, id, record, logs, :write)
         CodingAgent.ProcessStore.notify_change(id)
     end
   end
 
-  defp delete_process(id) do
-    case :ets.lookup(@table, id) do
+  defp delete_process(state, id) do
+    case :ets.lookup(state.table, id) do
       [{^id, %{status: :cleared}, _}] ->
         :ok
 
       [{^id, %{launch_fingerprint: fingerprint} = record, _}] when is_binary(fingerprint) ->
-        delete_record(id, record)
+        delete_record(state, id, record)
 
       [{^id, record, _}] ->
         if capture_open?(id, record),
           do: {:error, :process_alive},
-          else: delete_record(id, record)
+          else: delete_record(state, id, record)
 
       [] ->
         :ok
     end
   end
 
-  defp delete_record(id, %{launch_fingerprint: fingerprint} = record)
+  defp delete_record(state, id, %{launch_fingerprint: fingerprint} = record)
        when is_binary(fingerprint) do
     held =
       Map.get(
@@ -668,15 +744,15 @@ defmodule CodingAgent.ProcessStoreServer do
           |> Map.put(:launch_terminal_status, Map.get(record, :status))
           |> Map.put(:status, :cleared)
 
-        :ok = DurableTable.put(@table, {id, tombstone, []}, :sync)
+        :ok = put_row(state, id, tombstone, [], :sync)
         CodingAgent.ProcessStore.notify_change(id)
       end
     end
   end
 
-  defp delete_record(id, record) do
+  defp delete_record(state, id, record) do
     with :ok <- CodingAgent.ProcessStore.remove_output(record) do
-      :ok = DurableTable.delete(@table, id)
+      :ok = delete_row(state, id)
       CodingAgent.ProcessStore.notify_change(id)
     end
   end
@@ -687,20 +763,20 @@ defmodule CodingAgent.ProcessStoreServer do
 
   # No external start may be acknowledged with only volatile provenance. A
   # failed write is a `:store_unavailable` reply to the request that needed it.
-  defp persist_launch(id, record, logs) do
-    :ok = DurableTable.put(@table, {id, record, logs}, :sync)
+  defp persist_launch(state, id, record, logs) do
+    :ok = put_row(state, id, record, logs, :sync)
     CodingAgent.ProcessStore.notify_change(id)
   rescue
     _ -> throw(:store_unavailable)
   end
 
-  defp reconcile_launch_record(id, record, logs) do
+  defp reconcile_launch_record(state, id, record, logs) do
     if Map.get(record, :status) in [:running, :starting, :killing] and
          not session_alive?(id) do
       record =
         Map.merge(record, %{status: :lost, launch_classification: :outcome_unknown})
 
-      persist_launch(id, record, logs)
+      persist_launch(state, id, record, logs)
       record
     else
       record
@@ -711,7 +787,7 @@ defmodule CodingAgent.ProcessStoreServer do
     Enum.each(state.capacity_subscribers, fn {pid, _ref} -> send(pid, message) end)
   end
 
-  defp capacity_counts do
+  defp capacity_counts(table) do
     :ets.foldl(
       fn {_id, record, _logs}, counts ->
         classification = Map.get(record, :launch_classification)
@@ -736,7 +812,7 @@ defmodule CodingAgent.ProcessStoreServer do
         end
       end,
       %{active: 0, queued: 0, rejected: 0, expired: 0, canceled: 0, unknown: 0, occupied: 0},
-      @table
+      table
     )
   end
 
@@ -815,7 +891,7 @@ defmodule CodingAgent.ProcessStoreServer do
   end
 
   defp terminalize_pending(state, id, classification, reason) do
-    case :ets.lookup(@table, id) do
+    case :ets.lookup(state.table, id) do
       [{^id, %{launch_classification: :queued} = record, logs}] ->
         record =
           Map.merge(record, %{
@@ -824,7 +900,7 @@ defmodule CodingAgent.ProcessStoreServer do
             status: classification
           })
 
-        persist_launch(id, record, logs)
+        persist_launch(state, id, record, logs)
 
         message =
           if classification == :canceled,
@@ -889,11 +965,11 @@ defmodule CodingAgent.ProcessStoreServer do
 
   defp lose_live_owner(state, id) do
     state =
-      case :ets.lookup(@table, id) do
+      case :ets.lookup(state.table, id) do
         [{^id, record, logs}] ->
           if capacity_held?(record) do
             record = Map.merge(record, %{status: :lost, launch_classification: :outcome_unknown})
-            persist_launch(id, record, logs)
+            persist_launch(state, id, record, logs)
             notify_capacity(state, {:background_launch_classified, id, :outcome_unknown})
 
             if capacity_held?(record) do
@@ -928,7 +1004,7 @@ defmodule CodingAgent.ProcessStoreServer do
         end
       end,
       state,
-      @table
+      state.table
     )
   end
 
@@ -938,7 +1014,260 @@ defmodule CodingAgent.ProcessStoreServer do
     _ -> false
   end
 
-  defp ensure_tables(state), do: DurableTable.ensure(state)
+  # Storage lifecycle (shared LemonRuntime.DB or private SQLite file)
+
+  defp ensure_tables(state) do
+    state = open_storage(state)
+
+    reload? =
+      state.loaded_from_storage and state.storage_initialized and
+        :ets.info(state.table, :size) == 0 and storage_row_count(state) > 0
+
+    state = if reload?, do: %{state | loaded_from_storage: false}, else: state
+
+    if state.storage_initialized and not state.loaded_from_storage do
+      load_from_storage(state)
+    else
+      state
+    end
+  end
+
+  defp open_storage(%{db_path: path} = state) when is_binary(path) do
+    if not is_nil(state.private_conn) do
+      %{state | storage_initialized: true}
+    else
+      case open_private_sqlite(path) do
+        {:ok, conn} ->
+          %{state | private_conn: conn, storage_initialized: true, loaded_from_storage: false}
+
+        {:error, _reason} ->
+          Logger.warning("Process store SQLite storage unavailable")
+          %{state | private_conn: nil, storage_initialized: false, loaded_from_storage: false}
+      end
+    end
+  end
+
+  defp open_storage(state) do
+    if db_writable?(state.db) do
+      %{state | storage_initialized: true}
+    else
+      %{state | storage_initialized: false}
+    end
+  end
+
+  defp open_private_sqlite(path) do
+    with {:ok, conn} <- Sqlite.open(path),
+         :ok <- init_private_conn(conn) do
+      {:ok, conn}
+    end
+  end
+
+  defp init_private_conn(conn) do
+    with :ok <- Sqlite.exec(conn, "PRAGMA journal_mode=DELETE"),
+         :ok <- Sqlite.exec(conn, @private_schema_sql),
+         :ok <- Sqlite.transaction(conn, fn _ -> :ok end) do
+      :ok
+    else
+      {:error, reason} ->
+        _ = Sqlite.close(conn)
+        {:error, reason}
+    end
+  end
+
+  defp close_private_conn(nil), do: :ok
+
+  defp close_private_conn(conn) do
+    _ = Sqlite.close(conn)
+    :ok
+  end
+
+  defp load_from_storage(state) do
+    case query_all_rows(state) do
+      {:ok, rows} ->
+        Enum.each(rows, fn [process_id, record_json, logs_json] ->
+          with {:ok, record} <- StoreCodec.decode(record_json),
+               {:ok, logs} <- StoreCodec.decode(logs_json),
+               true <- is_map(record) and is_list(logs) do
+            {^process_id, normalized, normalized_logs} =
+              normalize_row({process_id, record, logs}, state)
+
+            put_mirror(state, process_id, normalized, normalized_logs)
+          end
+        end)
+
+        state
+        |> Map.put(:loaded_from_storage, true)
+        |> restore_capacity()
+
+      {:error, reason} ->
+        Logger.warning("ProcessStoreServer load failed: #{inspect(reason)}")
+        %{state | storage_initialized: false, loaded_from_storage: false}
+    end
+  end
+
+  defp query_all_rows(%{private_conn: conn}) when not is_nil(conn) do
+    Sqlite.query_all(conn, "SELECT process_id, record_json, logs_json FROM coding_processes")
+  end
+
+  defp query_all_rows(%{db: db}) when not is_nil(db) do
+    DB.query_all(db, "SELECT process_id, record_json, logs_json FROM coding_processes", [])
+  end
+
+  defp query_all_rows(_), do: {:error, :store_unavailable}
+
+  defp storage_row_count(%{private_conn: conn}) when not is_nil(conn) do
+    case Sqlite.query_one(conn, "SELECT COUNT(*) FROM coding_processes") do
+      {:ok, [count]} when is_integer(count) -> count
+      _ -> 0
+    end
+  end
+
+  defp storage_row_count(%{db: db}) when not is_nil(db) do
+    case DB.query_one(db, "SELECT COUNT(*) FROM coding_processes", []) do
+      {:ok, [count]} when is_integer(count) -> count
+      _ -> 0
+    end
+  end
+
+  defp storage_row_count(_), do: 0
+
+  defp put_row(state, id, record, logs, :sync) do
+    case persist_durable(state, id, record, logs) do
+      :ok ->
+        put_mirror(state, id, record, logs)
+        :ok
+
+      {:error, _} ->
+        throw(:store_unavailable)
+    end
+  end
+
+  defp put_row(state, id, record, logs, :write) do
+    put_mirror(state, id, record, logs)
+
+    case persist_write(state, id, record, logs) do
+      :ok -> :ok
+      {:error, _} -> throw(:store_unavailable)
+    end
+  end
+
+  defp put_mirror(state, id, record, logs) do
+    :ets.insert(state.table, {id, record, logs})
+    ExpiryIndex.put(state.expiry_index, id, expiry_timestamp({id, record, logs}))
+    :ok
+  end
+
+  defp persist_durable(%{private_conn: conn, db_path: path}, id, record, logs)
+       when not is_nil(conn) do
+    params = row_params(id, record, logs)
+
+    with :ok <-
+           Sqlite.with_durability(conn, fn c ->
+             Sqlite.transaction(c, fn tx -> Sqlite.exec(tx, @upsert_sql, params) end)
+           end),
+         :ok <- Durable.sync_file(path) do
+      :ok
+    end
+  end
+
+  defp persist_durable(%{db: db}, id, record, logs) when not is_nil(db) do
+    params = row_params(id, record, logs)
+    DB.write_durable(db, fn conn -> Sqlite.exec(conn, @upsert_sql, params) end)
+  end
+
+  defp persist_durable(_state, _id, _record, _logs), do: {:error, :store_unavailable}
+
+  defp persist_write(%{private_conn: conn}, id, record, logs) when not is_nil(conn) do
+    Sqlite.exec(conn, @upsert_sql, row_params(id, record, logs))
+  end
+
+  defp persist_write(%{db: db}, id, record, logs) when not is_nil(db) do
+    DB.exec(db, @upsert_sql, row_params(id, record, logs))
+  end
+
+  defp persist_write(_state, _id, _record, _logs), do: {:error, :store_unavailable}
+
+  defp delete_row(state, id) do
+    :ets.delete(state.table, id)
+    ExpiryIndex.delete(state.expiry_index, id)
+
+    case delete_storage_row(state, id) do
+      :ok -> :ok
+      {:error, _} -> throw(:store_unavailable)
+    end
+  end
+
+  defp delete_storage_row(%{private_conn: conn}, id) when not is_nil(conn) do
+    Sqlite.exec(conn, "DELETE FROM coding_processes WHERE process_id = ?1", [id])
+  end
+
+  defp delete_storage_row(%{db: db}, id) when not is_nil(db) do
+    DB.exec(db, "DELETE FROM coding_processes WHERE process_id = ?1", [id])
+  end
+
+  defp delete_storage_row(_state, _id), do: {:error, :store_unavailable}
+
+  defp sync_storage(%{private_conn: conn, db_path: path}) when not is_nil(conn) do
+    with :ok <-
+           Sqlite.with_durability(conn, fn c ->
+             Sqlite.transaction(c, fn _ -> :ok end)
+           end),
+         :ok <- Durable.sync_file(path) do
+      :ok
+    end
+  end
+
+  defp sync_storage(%{db: db}) when not is_nil(db), do: DB.sync(db)
+  defp sync_storage(_state), do: {:error, :store_unavailable}
+
+  defp row_params(process_id, record, logs) do
+    now_ms = System.system_time(:millisecond)
+
+    ttl_seconds =
+      Application.get_env(:coding_agent, :process_store_ttl_seconds, @default_ttl_seconds)
+
+    expires_at_ms =
+      case expiry_timestamp({process_id, record, logs}) do
+        ts when is_integer(ts) -> ts + ttl_seconds * 1_000
+        nil -> nil
+      end
+
+    owner_key =
+      case record[:owner] do
+        owner when is_binary(owner) -> owner
+        _ -> nil
+      end
+
+    [
+      process_id,
+      owner_key,
+      StoreCodec.status_string(record[:status], "queued"),
+      StoreCodec.encode!(record),
+      StoreCodec.encode!(logs),
+      StoreCodec.seconds_to_ms(record[:inserted_at], now_ms),
+      StoreCodec.seconds_to_ms(record[:updated_at], now_ms),
+      expires_at_ms
+    ]
+  end
+
+  defp do_cleanup(state, ttl_seconds) do
+    cutoff = System.system_time(:millisecond) - ttl_seconds * 1_000
+    ids = ExpiryIndex.expired_ids(state.expiry_index, cutoff)
+    count = Enum.count(ids, fn id -> delete_process(state, id) == :ok end)
+    if ids != [] and state.storage_initialized, do: _ = sync_storage(state)
+    count
+  end
+
+  defp schedule_cleanup do
+    interval =
+      Application.get_env(
+        :coding_agent,
+        :process_store_cleanup_interval_seconds,
+        @default_cleanup_interval_seconds
+      )
+
+    Process.send_after(self(), :cleanup, interval * 1_000)
+  end
 
   @doc false
   def normalize_row({process_id, record, logs}, state) do
@@ -993,7 +1322,7 @@ defmodule CodingAgent.ProcessStoreServer do
   def restore_capacity(state) do
     # Late opens and reopens restore capacity/owner monitors before admission.
     state
-    |> Map.put(:occupied, capacity_counts().occupied)
+    |> Map.put(:occupied, capacity_counts(state.table).occupied)
     |> reconcile_live_owners()
   end
 
@@ -1001,11 +1330,11 @@ defmodule CodingAgent.ProcessStoreServer do
   def expiry_timestamp({_id, record, _logs}) do
     if record[:status] in [:completed, :error, :killed, :lost, :rejected, :expired, :canceled] and
          record[:launch_classification] != :outcome_unknown and not capacity_held?(record),
-       do: DurableTable.terminal_timestamp(record)
+       do: StoreCodec.terminal_timestamp_ms(record)
   end
 
-  defp do_reserve_artifact(process_id, requested, owner_budget, runtime_budget) do
-    case :ets.lookup(@table, process_id) do
+  defp do_reserve_artifact(state, process_id, requested, owner_budget, runtime_budget) do
+    case :ets.lookup(state.table, process_id) do
       [{^process_id, %{status: :cleared}, _}] ->
         {:error, :not_found}
 
@@ -1014,9 +1343,9 @@ defmodule CodingAgent.ProcessStoreServer do
 
         # Project records, not log buffers: aggregate accounting must not copy
         # every process's retained output into the store server's heap.
-        records = :ets.select(@table, [{{:"$1", :"$2", :_}, [], [{{:"$1", :"$2"}}]}])
+        records = :ets.select(state.table, [{{:"$1", :"$2", :_}, [], [{{:"$1", :"$2"}}]}])
 
-        with true <- dets_open?(),
+        with true <- storage_open_state?(state),
              {:ok, {owner_usage, runtime_usage, reclaimable}} <-
                artifact_usage(records, process_id, owner) do
           candidates = Enum.sort_by(reclaimable, fn {id, other} -> {finished_at(other), id} end)
@@ -1024,6 +1353,7 @@ defmodule CodingAgent.ProcessStoreServer do
 
           {owner_usage, runtime_usage} =
             reclaim_artifacts(
+              state,
               owned,
               owner_usage,
               runtime_usage,
@@ -1035,6 +1365,7 @@ defmodule CodingAgent.ProcessStoreServer do
 
           {owner_usage, runtime_usage} =
             reclaim_artifacts(
+              state,
               candidates,
               owner_usage,
               runtime_usage,
@@ -1051,12 +1382,12 @@ defmodule CodingAgent.ProcessStoreServer do
             |> max(0)
 
           output = Map.put(Map.get(record, :output) || %{}, :artifact_capacity, granted)
-          entry = {process_id, Map.put(record, :output, output), logs}
-          DurableTable.put(@table, entry, :mirror)
+          updated = Map.put(record, :output, output)
+          put_mirror(state, process_id, updated, logs)
 
           # Do not launch a writer with a reservation that restart cannot recover.
           # On failure the ETS charge stays conservative until startup cleanup.
-          case DurableTable.persist(@table, entry, true) do
+          case persist_durable(state, process_id, updated, logs) do
             :ok -> {:ok, granted}
             _ -> {:error, :artifact_accounting_unavailable}
           end
@@ -1092,22 +1423,26 @@ defmodule CodingAgent.ProcessStoreServer do
     end)
   end
 
-  # Deletes the oldest artifacts of stopped sessions until the reservation
-  # fits. Records stay readable; they report the reclamation instead of a
-  # dangling path.
-  defp reclaim_artifacts([], owned, total, _requested, _budget, _scope, _owner),
+  defp reclaim_artifacts(_state, [], owned, total, _requested, _budget, _scope, _owner),
     do: {owned, total}
 
-  defp reclaim_artifacts([{id, _snapshot} | older], owned, total, requested, budget, scope, owner) do
+  defp reclaim_artifacts(
+         state,
+         [{id, _snapshot} | older],
+         owned,
+         total,
+         requested,
+         budget,
+         scope,
+         owner
+       ) do
     usage = if scope == :owner, do: owned, else: total
 
     if usage + requested <= budget do
       {owned, total}
     else
-      # A previous pass may already have reclaimed this file. Re-read its
-      # charge, and keep accounting unchanged when deletion fails.
       {owned, total} =
-        case :ets.lookup(@table, id) do
+        case :ets.lookup(state.table, id) do
           [{^id, record, logs}] ->
             charge = artifact_charge(record)
 
@@ -1118,7 +1453,7 @@ defmodule CodingAgent.ProcessStoreServer do
                 |> Map.merge(%{artifact_capacity: 0, artifact_reclaimed: true})
 
               reclaimed = record |> Map.put(:full_output_path, nil) |> Map.put(:output, output)
-              insert_record(id, reclaimed, logs)
+              insert_record(state, id, reclaimed, logs)
               {owned - if(Map.get(record, :owner) == owner, do: charge, else: 0), total - charge}
             else
               {owned, total}
@@ -1128,20 +1463,16 @@ defmodule CodingAgent.ProcessStoreServer do
             {owned, total}
         end
 
-      reclaim_artifacts(older, owned, total, requested, budget, scope, owner)
+      reclaim_artifacts(state, older, owned, total, requested, budget, scope, owner)
     end
   end
 
-  # A running process is charged its reserved capacity; a finished one the
-  # bytes it wrote (its session shrinks the reservation when it finalizes).
   defp artifact_charge(record) do
     case Map.get(record, :output) do
       %{artifact_capacity: capacity} when is_integer(capacity) and capacity > 0 ->
         capacity
 
       _ ->
-        # Pre-quota persisted records still occupy disk and must count toward
-        # aggregate reclamation after upgrading.
         case Map.get(record, :full_output_path) do
           path when is_binary(path) ->
             case File.stat(path) do
@@ -1156,18 +1487,46 @@ defmodule CodingAgent.ProcessStoreServer do
     end
   end
 
-  # Only a stopped session's file is safe to delete: a live session may still
-  # write to it. Stopped covers finished, lost and orphaned running records.
   defp reclaimable?(process_id), do: not CodingAgent.ProcessSession.alive?(process_id)
 
   defp finished_at(record),
     do: Map.get(record, :completed_at) || Map.get(record, :inserted_at) || 0
 
-  defp dets_open?, do: DurableTable.open?(@dets_table)
+  defp build_status(state) do
+    info =
+      cond do
+        is_binary(state.db_path) and not is_nil(state.private_conn) ->
+          %{backend: :sqlite, status: :open, path: state.db_path}
 
-  defp dets_path(opts) do
-    Keyword.get(opts, :dets_path) ||
-      Application.get_env(:coding_agent, :process_store_path) ||
-      CodingAgent.StatePaths.dets_path("processes.dets")
+        is_nil(state.db_path) and db_writable?(state.db) ->
+          %{backend: :sqlite, status: :open, path: DB.location(state.db)}
+
+        true ->
+          %{status: :not_initialized}
+      end
+
+    %{info: info, state: Map.drop(state, [:table, :private_conn, :expiry_index])}
+  end
+
+  defp storage_open_state?(%{db_path: path, private_conn: conn}) when is_binary(path),
+    do: not is_nil(conn)
+
+  defp storage_open_state?(%{db: db}) when not is_nil(db), do: db_writable?(db)
+  defp storage_open_state?(_), do: false
+
+  defp db_writable?(db) do
+    not is_nil(GenServer.whereis(db)) and DB.write_access(db) == :ok
+  rescue
+    _ -> false
+  catch
+    :exit, _ -> false
+  end
+
+  defp resolve_private_path(opts) do
+    case Keyword.get(opts, :db_path) ||
+           Application.get_env(:coding_agent, :process_store_path) do
+      path when is_binary(path) and path != "" -> path
+      _ -> nil
+    end
   end
 end

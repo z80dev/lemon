@@ -1,4 +1,3 @@
-
 defmodule CodingAgent.ExecutionNode.ProcessServiceTest do
   use CodingAgent.ExecutionNode.ProcessServiceCase, async: true
 
@@ -27,7 +26,7 @@ defmodule CodingAgent.ExecutionNode.ProcessServiceTest do
              run(Map.put(args, "stdinBase64", Base.encode64("different")), ctx.opts)
 
     assert {:ok, metadata} =
-             Store.fetch(ctx.store, :node_process_receipts, {"process-node", "literal"})
+             ProcessService.fetch_stored_receipt(ctx.db, {"process-node", "literal"})
 
     refute Map.has_key?(metadata, :argv)
     refute Map.has_key?(metadata, :stdin)
@@ -193,7 +192,7 @@ defmodule CodingAgent.ExecutionNode.ProcessServiceTest do
     end
 
     assert {:ok, %{state: "failed", exit_code: nil}} =
-             Store.fetch(ctx.store, :node_process_receipts, {"process-node", "no-exe-1"})
+             ProcessService.fetch_stored_receipt(ctx.db, {"process-node", "no-exe-1"})
 
     # 999 unresolved receipts plus three failures still leave one slot.
     assert {:ok, %{"state" => "completed"}} = run(args(ctx, "still-room", ["report"]), ctx.opts)
@@ -242,19 +241,19 @@ defmodule CodingAgent.ExecutionNode.ProcessServiceTest do
 
     old = System.system_time(:millisecond) - 86_400_001
     key = {"process-node", "cached-17"}
-    assert {:ok, receipt} = Store.fetch(ctx.store, :node_process_receipts, key)
+    assert {:ok, receipt} = ProcessService.fetch_stored_receipt(ctx.db, key)
 
     # Age alone does not retire: a completed fence counts from when it finished.
-    assert :ok = Store.put(ctx.store, :node_process_receipts, key, %{receipt | created_at: old})
+    assert :ok = ProcessService.put_stored_receipt(ctx.db, key, %{receipt | created_at: old})
     stop_supervised!(ProcessService)
     start_service(ctx)
     assert {:ok, %{"state" => "completed", "exitCode" => 17}} = get("cached-17", ctx.opts)
 
     seed_unknown(ctx, 1..1)
-    assert {:ok, _} = Store.fetch(ctx.store, :node_process_receipts, key)
+    assert {:ok, _} = ProcessService.fetch_stored_receipt(ctx.db, key)
 
     assert :ok =
-             Store.put(ctx.store, :node_process_receipts, key, %{
+             ProcessService.put_stored_receipt(ctx.db, key, %{
                receipt
                | created_at: old,
                  finished_at: old
@@ -263,13 +262,13 @@ defmodule CodingAgent.ExecutionNode.ProcessServiceTest do
     start_service(ctx)
     assert {:ok, tombstone} = cancel("old-tombstone", ctx.opts)
     tombstone_key = {"process-node", "old-tombstone"}
-    assert {:ok, cancelled} = Store.fetch(ctx.store, :node_process_receipts, tombstone_key)
+    assert {:ok, cancelled} = ProcessService.fetch_stored_receipt(ctx.db, tombstone_key)
     marker = Path.join(ctx.root, "must-not-run-fresh-tombstone")
     assert {:ok, ^tombstone} = run(args(ctx, "old-tombstone", ["touch", marker]), ctx.opts)
     refute File.exists?(marker)
 
     assert :ok =
-             Store.put(ctx.store, :node_process_receipts, tombstone_key, %{
+             ProcessService.put_stored_receipt(ctx.db, tombstone_key, %{
                cancelled
                | created_at: old
              })
@@ -278,10 +277,10 @@ defmodule CodingAgent.ExecutionNode.ProcessServiceTest do
     newer = Keyword.put(ctx.opts, :session_generation, 12)
     assert {:ok, _} = cancel("newer-generation", newer)
     newer_key = {"process-node", "newer-generation"}
-    assert {:ok, newer_receipt} = Store.fetch(ctx.store, :node_process_receipts, newer_key)
+    assert {:ok, newer_receipt} = ProcessService.fetch_stored_receipt(ctx.db, newer_key)
 
     assert :ok =
-             Store.put(ctx.store, :node_process_receipts, newer_key, %{
+             ProcessService.put_stored_receipt(ctx.db, newer_key, %{
                newer_receipt
                | created_at: old
              })
@@ -289,9 +288,9 @@ defmodule CodingAgent.ExecutionNode.ProcessServiceTest do
     stop_supervised!(ProcessService)
     start_service(ctx)
 
-    # Retired terminal fences are gone from memory and the Store...
+    # Retired terminal fences are gone from memory and SQLite...
     assert {:ok, %{"state" => "not_found"}} = get("cached-17", ctx.opts)
-    assert {:ok, nil} = Store.fetch(ctx.store, :node_process_receipts, key)
+    assert {:ok, nil} = ProcessService.fetch_stored_receipt(ctx.db, key)
     assert {:ok, %{"state" => "not_found"}} = get("old-tombstone", newer)
     assert {:ok, %{"state" => "not_found"}} = get("newer-generation", newer)
     # ...while an equally old unresolved receipt is never retired automatically.
@@ -348,7 +347,7 @@ defmodule CodingAgent.ExecutionNode.ProcessServiceTest do
     end
 
     assert {:ok, _} =
-             Store.fetch(ctx.store, :node_process_receipts, {"process-node", "reserved-1"})
+             ProcessService.fetch_stored_receipt(ctx.db, {"process-node", "reserved-1"})
 
     assert {:error, :confirmation_mismatch} =
              ProcessService.prune(
@@ -374,7 +373,7 @@ defmodule CodingAgent.ExecutionNode.ProcessServiceTest do
     assert {:ok, %{"state" => "not_found"}} = get("reserved-1", ctx.opts)
 
     assert {:ok, nil} =
-             Store.fetch(ctx.store, :node_process_receipts, {"process-node", "reserved-1"})
+             ProcessService.fetch_stored_receipt(ctx.db, {"process-node", "reserved-1"})
 
     assert {:ok, %{"state" => "outcome_unknown"}} = get("reserved-3", ctx.opts)
     assert {:ok, %{"state" => "cancelled"}} = get("recent-tombstone", ctx.opts)
@@ -388,22 +387,19 @@ defmodule CodingAgent.ExecutionNode.ProcessServiceTest do
 
   test "real SQLite backend reload preserves intent, terminal exit and missing-cancel fences",
        ctx do
-    store = scoped_name(ctx.test, :sqlite_store)
+    db = scoped_name(ctx.test, :sqlite_db)
     service = scoped_name(ctx.test, :sqlite_service)
 
-    store_spec =
+    db_spec =
       Supervisor.child_spec(
-        {Store,
-         name: store,
-         backend: LemonCore.Store.SqliteBackend,
-         backend_opts: [path: Path.join(ctx.root, "receipts.sqlite3")]},
-        id: store
+        {DB, name: db, path: Path.join(ctx.root, "reload-receipts.sqlite3"), sweep: false},
+        id: db
       )
 
     service_spec =
-      Supervisor.child_spec({ProcessService, name: service, store: store}, id: service)
+      Supervisor.child_spec({ProcessService, name: service, db: db}, id: service)
 
-    start_supervised!(store_spec)
+    start_supervised!(db_spec)
     start_supervised!(service_spec)
 
     try do
@@ -412,9 +408,8 @@ defmodule CodingAgent.ExecutionNode.ProcessServiceTest do
       assert {:ok, %{"exitCode" => 17}} = run(literal, opts)
       assert {:ok, tombstone} = cancel("sqlite-tombstone", opts)
       stop_supervised!(service)
-      assert :ok = LemonCore.Store.SqliteBackend.close(:sys.get_state(store).backend_state)
-      stop_supervised!(store)
-      start_supervised!(store_spec)
+      stop_supervised!(db)
+      start_supervised!(db_spec)
       start_supervised!(service_spec)
       assert {:ok, restored} = run(literal, opts)
       assert restored == Map.put(unavailable("sqlite-run", "completed"), "exitCode", 17)
@@ -427,11 +422,7 @@ defmodule CodingAgent.ExecutionNode.ProcessServiceTest do
       refute File.exists?(marker)
     after
       stop_supervised(service)
-
-      if pid = Process.whereis(store) do
-        :ok = LemonCore.Store.SqliteBackend.close(:sys.get_state(pid).backend_state)
-        stop_supervised!(store)
-      end
+      stop_supervised(db)
     end
   end
 
@@ -439,15 +430,15 @@ defmodule CodingAgent.ExecutionNode.ProcessServiceTest do
        ctx do
     assert {:ok, tombstone} = cancel("string-map", ctx.opts)
     key = {"process-node", "string-map"}
-    assert {:ok, receipt} = Store.fetch(ctx.store, :node_process_receipts, key)
+    assert {:ok, receipt} = ProcessService.fetch_stored_receipt(ctx.db, key)
     strings = Map.new(receipt, fn {key, value} -> {Atom.to_string(key), value} end)
-    assert :ok = Store.put(ctx.store, :node_process_receipts, key, strings)
+    assert :ok = ProcessService.put_stored_receipt(ctx.db, key, strings)
     stop_supervised!(ProcessService)
     start_service(ctx)
     assert {:ok, ^tombstone} = get("string-map", ctx.opts)
     assert {:ok, ^tombstone} = run(args(ctx, "string-map", ["report"]), ctx.opts)
     invalid = Map.put(strings, "state", "completed")
-    assert :ok = Store.put(ctx.store, :node_process_receipts, key, invalid)
+    assert :ok = ProcessService.put_stored_receipt(ctx.db, key, invalid)
     assert {:error, :store_unavailable} = get("string-map", ctx.opts)
     assert {:error, :store_unavailable} = run(args(ctx, "string-map", ["report"]), ctx.opts)
     assert Process.alive?(Process.whereis(ctx.server))
@@ -457,7 +448,7 @@ defmodule CodingAgent.ExecutionNode.ProcessServiceTest do
     assert {:error, :store_unavailable} =
              run(args(ctx, "new-untrusted-store", ["report"]), ctx.opts)
 
-    assert {:ok, ^invalid} = Store.fetch(ctx.store, :node_process_receipts, key)
+    assert {:ok, ^invalid} = ProcessService.fetch_stored_receipt(ctx.db, key)
   end
 
   test "completed helper packets without an observed OS exit are never accepted", ctx do
@@ -492,9 +483,8 @@ defmodule CodingAgent.ExecutionNode.ProcessServiceTest do
       }
 
       assert :ok =
-               Store.put(
-                 ctx.store,
-                 :node_process_receipts,
+               ProcessService.put_stored_receipt(
+                 ctx.db,
                  {"process-node", receipt.process_id},
                  receipt
                )

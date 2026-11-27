@@ -3,7 +3,7 @@ defmodule CodingAgent.RunGraph do
   ETS-backed run graph for tracking parent/child relationships and join state.
 
   The actual ETS table is owned by RunGraphServer to ensure proper
-  lifecycle management and DETS persistence.
+  lifecycle management and `LemonRuntime.DB` (`coding_run_graph`) persistence.
 
   ## Concurrency Model
 
@@ -211,7 +211,7 @@ defmodule CodingAgent.RunGraph do
   end
 
   @doc """
-  Delete a run from both ETS and DETS.
+  Delete a run from both ETS and SQLite.
   """
   @spec delete_run(run_id()) :: :ok
   def delete_run(run_id) do
@@ -219,12 +219,16 @@ defmodule CodingAgent.RunGraph do
   end
 
   @doc """
-  Check if DETS is available.
+  Check if durable SQLite storage is available.
   """
-  @spec dets_open?() :: boolean()
-  def dets_open? do
-    RunGraphServer.dets_open?()
+  @spec storage_open?() :: boolean()
+  def storage_open? do
+    RunGraphServer.storage_open?()
   end
+
+  @doc false
+  @spec dets_open?() :: boolean()
+  def dets_open?, do: storage_open?()
 
   @doc """
   Check whether a state transition is valid (monotonically forward).

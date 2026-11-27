@@ -24,7 +24,7 @@ defmodule CodingAgent.SessionRewindTest do
 
     on_exit(fn ->
       Application.put_env(:lemon_core, :paths, paths)
-      LemonCore.Store.delete(:session_rewinds, session.header.id)
+      Rewind.clear_session(session.header.id)
       File.rm_rf!(dir)
     end)
 

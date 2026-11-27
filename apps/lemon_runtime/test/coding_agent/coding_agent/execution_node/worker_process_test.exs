@@ -2,7 +2,6 @@ defmodule CodingAgent.ExecutionNode.WorkerProcessTest do
   use ExUnit.Case, async: false
 
   alias CodingAgent.ExecutionNode.{ProcessService, Worker}
-  alias LemonCore.Store
 
   defmodule Socket do
     use GenServer
@@ -55,13 +54,7 @@ defmodule CodingAgent.ExecutionNode.WorkerProcessTest do
     assert_receive {:execution_node_worker, ^worker, {:status, :online, ^node}}
 
     on_exit(fn ->
-      case Store.fetch_all(:node_process_receipts) do
-        {:ok, receipts} ->
-          for {{^node, _} = key, _} <- receipts, do: Store.delete(:node_process_receipts, key)
-
-        _ ->
-          :ok
-      end
+      ProcessService.delete_node_receipts(node)
     end)
 
     python = System.find_executable("python3")

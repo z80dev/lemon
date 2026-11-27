@@ -1,32 +1,55 @@
 defmodule CodingAgent.TaskStoreServer do
   @moduledoc """
-  GenServer that owns the TaskStore ETS table and manages DETS persistence.
+  GenServer that owns the TaskStore ETS read mirror and persists tasks to
+  `LemonRuntime.DB` (`coding_tasks`).
 
   All record, event, lifecycle, and followup-suppression mutations pass
   through the server mailbox, so a mutation always reads the latest tuple and
-  writes one coherent ETS/DETS snapshot.
+  writes one coherent ETS + SQLite snapshot.
 
   ## Restart semantics
 
-  `CodingAgent.DurableTable` gives the mirror an ETS heir. A crashed owner's
-  restart reclaims the live table: queued and running tasks keep their status
-  and their workers' later finishes are accepted. Followup join reservations
-  are owner state, so reclaim drops their tokens; a join that observed the
-  owner going down returns an error and its completions follow up normally.
+  On an unexpected crash restart within a live runtime, the restarted owner
+  reloads rows from `coding_tasks` without applying boot normalization: queued
+  and running tasks keep their status and their workers' later finishes are
+  accepted. Followup join reservations are owner-local state, so reclaim drops
+  their tokens.
 
-  Only a boot (first start, application restart or a clean owner stop) loads
-  from DETS and normalizes: queued, running, tracking-lost and interrupted
-  tasks become `:lost` (or `:interrupted` when crash resume can continue
-  them), and that outcome is persisted.
+  On a boot (first start, application restart, or a clean owner stop), loaded
+  non-terminal tasks (`:queued`, `:running`, `:tracking_lost`, `:interrupted`)
+  become `:lost` (or `:interrupted` when crash resume can continue them), and
+  that outcome is durably persisted.
   """
 
-  use CodingAgent.DurableTable
+  use GenServer
+
+  require Logger
+
+  alias CodingAgent.{ExpiryIndex, RuntimeTables, StoreCodec}
+  alias LemonCore.Sqlite
+  alias LemonRuntime.DB
 
   @table :coding_agent_tasks
-  @dets_table :coding_agent_tasks_dets
   @default_ttl_seconds 86_400
+  @default_cleanup_interval_seconds 300
   @max_events 100
   @terminal_statuses [:completed, :error, :lost, :killed, :cancelled]
+
+  @upsert_sql """
+  INSERT INTO coding_tasks (
+    task_id, session_key, parent_run_id, status, record_json, events_json,
+    created_at_ms, updated_at_ms, expires_at_ms
+  ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+  ON CONFLICT(task_id) DO UPDATE SET
+    session_key = excluded.session_key,
+    parent_run_id = excluded.parent_run_id,
+    status = excluded.status,
+    record_json = excluded.record_json,
+    events_json = excluded.events_json,
+    created_at_ms = excluded.created_at_ms,
+    updated_at_ms = excluded.updated_at_ms,
+    expires_at_ms = excluded.expires_at_ms
+  """
 
   # Client API
 
@@ -39,14 +62,10 @@ defmodule CodingAgent.TaskStoreServer do
     end
   end
 
-  @doc """
-  Returns the ETS table name for direct access by TaskStore API.
-  """
+  @doc "Returns the ETS table name for direct access by TaskStore API."
   def table_name, do: @table
 
-  @doc """
-  Ensure the table is initialized. Called by TaskStore API functions.
-  """
+  @doc "Ensure the table is initialized. Called by TaskStore API functions."
   def ensure_table(server \\ __MODULE__) do
     GenServer.call(server, :ensure_table, 5_000)
   end
@@ -111,7 +130,7 @@ defmodule CodingAgent.TaskStoreServer do
     )
   end
 
-  @doc "Delete a task from ETS and DETS through the serialized owner."
+  @doc "Delete a task from ETS and SQLite through the serialized owner."
   @spec delete_task(String.t(), GenServer.server()) :: :ok
   def delete_task(task_id, server \\ __MODULE__) do
     GenServer.call(server, {:delete_task, task_id}, 10_000)
@@ -131,51 +150,85 @@ defmodule CodingAgent.TaskStoreServer do
     GenServer.call(__MODULE__, {:restore_session, session_key, snapshot}, 10_000)
   end
 
-  @doc """
-  Trigger a cleanup of expired tasks.
-  """
+  @doc "Trigger a cleanup of expired tasks."
   def cleanup(server \\ __MODULE__, ttl_seconds \\ @default_ttl_seconds) do
     GenServer.call(server, {:cleanup, ttl_seconds}, 30_000)
   end
 
-  @doc """
-  Clear all tasks from both ETS and DETS.
-  """
+  @doc "Clear all tasks from both ETS and SQLite."
   def clear(server \\ __MODULE__) do
     GenServer.call(server, :clear, 5_000)
   end
 
-  @doc """
-  Get DETS table status for debugging.
-  """
-  def dets_status(server \\ __MODULE__) do
-    GenServer.call(server, :dets_status, 5_000)
+  @doc "Get storage status for debugging."
+  def storage_status(server \\ __MODULE__) do
+    GenServer.call(server, :storage_status, 5_000)
   end
 
-  @doc "Return whether the owned DETS table is open."
-  @spec dets_open?(GenServer.server()) :: boolean()
-  def dets_open?(server \\ __MODULE__) do
-    GenServer.call(server, :dets_open?, 5_000)
+  @doc false
+  def dets_status(server \\ __MODULE__), do: storage_status(server)
+
+  @doc "Return whether durable SQLite storage is available."
+  @spec storage_open?(GenServer.server()) :: boolean()
+  def storage_open?(server \\ __MODULE__) do
+    GenServer.call(server, :storage_open?, 5_000)
   end
+
+  @doc false
+  @spec dets_open?(GenServer.server()) :: boolean()
+  def dets_open?(server \\ __MODULE__), do: storage_open?(server)
 
   # Server Callbacks
 
   @impl true
-  def init(opts) do
-    state =
-      DurableTable.open(%{join_reservations: %{}, join_monitor_refs: %{}}, opts,
-        table: @table,
-        dets_table: @dets_table,
-        path: dets_path(opts),
-        normalize: &__MODULE__.normalize_row/2,
-        reclaim: &__MODULE__.reclaim_row/2,
-        after_load: &__MODULE__.persist_restored_rows/1,
-        timestamp: &__MODULE__.expiry_timestamp/1,
-        ttl_key: :task_store_ttl_seconds,
-        interval_key: :task_store_cleanup_interval_seconds
-      )
+  def format_status(status) do
+    Map.new(status, fn
+      {:state, _} -> {:state, :redacted}
+      {:message, _} -> {:message, :redacted}
+      {:reason, _} -> {:reason, :redacted}
+      {:log, _} -> {:log, []}
+      pair -> pair
+    end)
+  end
 
+  @impl true
+  def init(opts) do
+    Process.flag(:trap_exit, true)
+    table = Keyword.get(opts, :table, @table)
+    db = Keyword.get(opts, :db, DB)
+    before_load = Keyword.get(opts, :before_load)
+    reclaimed? = crash_restarted?(table)
+
+    if :ets.whereis(table) == :undefined do
+      :ets.new(table, [:named_table, :public, :set, read_concurrency: true])
+    end
+
+    state = %{
+      table: table,
+      db: db,
+      before_load: before_load,
+      expiry_index: ExpiryIndex.new(),
+      ets_initialized: true,
+      storage_initialized: false,
+      loaded_from_storage: false,
+      reclaimed: reclaimed?,
+      join_reservations: %{},
+      join_monitor_refs: %{}
+    }
+
+    state = ensure_tables(state)
+    mark_store_alive(table)
+    schedule_cleanup()
     {:ok, state}
+  end
+
+  @impl true
+  def terminate(reason, state) do
+    if clean_stop?(reason) do
+      clear_store_alive(state.table)
+    end
+
+    :ok
   end
 
   @impl true
@@ -186,21 +239,21 @@ defmodule CodingAgent.TaskStoreServer do
 
   def handle_call({:insert_record, task_id, record, events}, _from, state) do
     state = ensure_tables(state)
-    do_insert_record(task_id, record, events)
+    do_insert_record(state, task_id, record, events)
     {:reply, :ok, state}
   end
 
   def handle_call({:update_record, task_id, update_fn}, _from, state) do
     state = ensure_tables(state)
 
-    case :ets.lookup(@table, task_id) do
+    case :ets.lookup(state.table, task_id) do
       [{^task_id, record, events}] ->
         updated =
           record
           |> update_fn.()
           |> Map.put(:updated_at, System.system_time(:second))
 
-        do_insert_record(task_id, updated, events)
+        do_insert_record(state, task_id, updated, events)
         {:reply, :ok, state}
 
       _ ->
@@ -211,11 +264,11 @@ defmodule CodingAgent.TaskStoreServer do
   def handle_call({:append_event, task_id, event}, _from, state) do
     state = ensure_tables(state)
 
-    case :ets.lookup(@table, task_id) do
+    case :ets.lookup(state.table, task_id) do
       [{^task_id, record, events}] ->
         updated_events = [event | events] |> Enum.take(@max_events)
         updated_record = Map.put(record, :updated_at, System.system_time(:second))
-        do_insert_record(task_id, updated_record, updated_events)
+        do_insert_record(state, task_id, updated_record, updated_events)
         {:reply, :ok, state}
 
       _ ->
@@ -226,7 +279,7 @@ defmodule CodingAgent.TaskStoreServer do
   def handle_call({:transition, task_id, target_status, update_fn}, _from, state) do
     state = ensure_tables(state)
 
-    case :ets.lookup(@table, task_id) do
+    case :ets.lookup(state.table, task_id) do
       [{^task_id, record, events}] ->
         if transition_allowed?(Map.get(record, :status, :queued), target_status) do
           updated =
@@ -242,7 +295,7 @@ defmodule CodingAgent.TaskStoreServer do
                do: durable_mode(state),
                else: :write
 
-          do_insert_record(task_id, updated, events, mode)
+          do_insert_record(state, task_id, updated, events, mode)
         end
 
         {:reply, :ok, state}
@@ -255,7 +308,7 @@ defmodule CodingAgent.TaskStoreServer do
   def handle_call({:checkpoint_launch, task_id, session_id, descriptor}, _from, state) do
     state = ensure_tables(state)
 
-    case :ets.lookup(@table, task_id) do
+    case :ets.lookup(state.table, task_id) do
       [{^task_id, %{status: :running} = record, events}] ->
         record =
           record
@@ -263,7 +316,7 @@ defmodule CodingAgent.TaskStoreServer do
           |> Map.put(:launch_descriptor, descriptor)
           |> Map.put(:session_file, descriptor && descriptor.start_opts[:session_file])
 
-        do_insert_record(task_id, record, events, durable_mode(state))
+        do_insert_record(state, task_id, record, events, durable_mode(state))
 
       _ ->
         :ok
@@ -276,14 +329,14 @@ defmodule CodingAgent.TaskStoreServer do
     state = ensure_tables(state)
 
     reply =
-      case :ets.lookup(@table, task_id) do
+      case :ets.lookup(state.table, task_id) do
         [{^task_id, %{status: :interrupted, parent_run_id: ^parent_run_id} = record, events}] ->
           attempts = Map.get(record, :restart_attempt, 0)
 
           if CodingAgent.TaskRuntime.Restore.enabled?() and
                CodingAgent.TaskRuntime.Restore.resumable?(record[:launch_descriptor]) and
                attempts < CodingAgent.TaskRuntime.Restore.max_attempts() and
-               DurableTable.open?(state.dets_table) do
+               db_writable?(state.db) do
             updated =
               record
               |> Map.drop([:error, :completed_at])
@@ -297,7 +350,7 @@ defmodule CodingAgent.TaskStoreServer do
               })
               |> Map.update(:agent_turn, 1, &(&1 + 1))
 
-            do_insert_record(task_id, updated, events, :sync)
+            do_insert_record(state, task_id, updated, events, :sync)
             {:ok, updated}
           else
             {:error, :not_resumable}
@@ -313,7 +366,7 @@ defmodule CodingAgent.TaskStoreServer do
   def handle_call({:begin_agent_turn, task_id}, _from, state) do
     state = ensure_tables(state)
 
-    case :ets.lookup(@table, task_id) do
+    case :ets.lookup(state.table, task_id) do
       [{^task_id, %{status: :completed, agent_state: phase} = record, events}]
       when phase in [:idle, :parked] ->
         now = System.system_time(:second)
@@ -336,7 +389,7 @@ defmodule CodingAgent.TaskStoreServer do
           })
           |> Map.update(:agent_turn, 1, &(&1 + 1))
 
-        do_insert_record(task_id, record, events)
+        do_insert_record(state, task_id, record, events)
         {:reply, :ok, state}
 
       _ ->
@@ -349,7 +402,7 @@ defmodule CodingAgent.TaskStoreServer do
     task_ids = Enum.uniq(task_ids)
 
     Enum.each(task_ids, fn task_id ->
-      update_task_record(task_id, fn record ->
+      update_task_record(state, task_id, fn record ->
         tokens = Map.get(record, :auto_followup_join_tokens, [])
         Map.put(record, :auto_followup_join_tokens, Enum.uniq([join_token | tokens]))
       end)
@@ -368,7 +421,7 @@ defmodule CodingAgent.TaskStoreServer do
     suppressed = MapSet.new(suppressed_task_ids)
 
     Enum.each(Enum.uniq(task_ids), fn task_id ->
-      update_task_record(task_id, fn record ->
+      update_task_record(state, task_id, fn record ->
         current_turn? = join_token in Map.get(record, :auto_followup_join_tokens, [])
         record = remove_join_token(record, join_token)
 
@@ -386,10 +439,8 @@ defmodule CodingAgent.TaskStoreServer do
   def handle_call({:delete_task, task_id}, _from, state) do
     state = ensure_tables(state)
     record = :ets.lookup_element(state.table, task_id, 2, %{})
-    DurableTable.delete(state.table, task_id)
-
+    delete_row(state, task_id)
     notify_change(task_id, record)
-
     {:reply, :ok, state}
   end
 
@@ -409,12 +460,29 @@ defmodule CodingAgent.TaskStoreServer do
         current = session_rows(state.table, session_key)
 
         if Enum.all?(current, &(elem(&1, 0) in ids)) do
-          Enum.each(current, fn {id, record, _events} ->
-            :ok = DurableTable.delete(state.table, id)
-            notify_change(id, record)
-          end)
+          result =
+            DB.write_durable(state.db, fn conn ->
+              Enum.reduce_while(current, :ok, fn {id, _record, _events}, :ok ->
+                case Sqlite.exec(conn, "DELETE FROM coding_tasks WHERE task_id = ?1", [id]) do
+                  :ok -> {:cont, :ok}
+                  {:error, _} = err -> {:halt, err}
+                end
+              end)
+            end)
 
-          DurableTable.sync(state.table)
+          case result do
+            :ok ->
+              Enum.each(current, fn {id, record, _events} ->
+                :ets.delete(state.table, id)
+                ExpiryIndex.delete(state.expiry_index, id)
+                notify_change(id, record)
+              end)
+
+              :ok
+
+            {:error, _} ->
+              {:error, :task_store_unavailable}
+          end
         else
           {:error, :task_rows_changed}
         end
@@ -435,11 +503,30 @@ defmodule CodingAgent.TaskStoreServer do
                _ -> false
              end
            end) do
-          Enum.each(snapshot, fn {id, record, events} ->
-            unless :ets.member(state.table, id), do: do_insert_record(id, record, events)
-          end)
+          to_restore = Enum.reject(snapshot, fn {id, _, _} -> :ets.member(state.table, id) end)
 
-          DurableTable.sync(state.table)
+          result =
+            DB.write_durable(state.db, fn conn ->
+              Enum.reduce_while(to_restore, :ok, fn {id, record, events}, :ok ->
+                case upsert_in_conn(conn, id, record, events) do
+                  :ok -> {:cont, :ok}
+                  {:error, _} = err -> {:halt, err}
+                end
+              end)
+            end)
+
+          case result do
+            :ok ->
+              Enum.each(to_restore, fn {id, record, events} ->
+                put_mirror(state, id, record, events)
+                notify_change(id, record)
+              end)
+
+              :ok
+
+            {:error, _} ->
+              {:error, :task_store_unavailable}
+          end
         else
           {:error, :task_restore_conflict}
         end
@@ -450,30 +537,33 @@ defmodule CodingAgent.TaskStoreServer do
 
   def handle_call({:cleanup, ttl_seconds}, _from, state) do
     state = ensure_tables(state)
-    deleted_count = DurableTable.cleanup(state, ttl_seconds, &delete_expired_task/1)
+    deleted_count = do_cleanup(state, ttl_seconds)
     {:reply, {:ok, deleted_count}, state}
   end
 
   def handle_call(:clear, _from, state) do
     state = ensure_tables(state)
     state = release_all_join_reservations(state)
-
-    DurableTable.clear(state)
+    :ets.delete_all_objects(state.table)
+    ExpiryIndex.clear(state.expiry_index)
+    if db_writable?(state.db), do: _ = DB.exec(state.db, "DELETE FROM coding_tasks", [])
     {:reply, :ok, state}
   end
 
-  def handle_call(:dets_status, _from, state) do
-    {:reply, DurableTable.status(state), state}
+  def handle_call(:storage_status, _from, state) do
+    {:reply, build_status(state), state}
   end
 
-  def handle_call(:dets_open?, _from, state) do
-    {:reply, DurableTable.open?(state.dets_table), state}
+  def handle_call(:storage_open?, _from, state) do
+    {:reply, db_writable?(state.db), state}
   end
 
   @impl true
   def handle_info(:cleanup, state) do
     state = ensure_tables(state)
-    DurableTable.periodic_cleanup(state, &delete_expired_task/1)
+    ttl = Application.get_env(:coding_agent, :task_store_ttl_seconds, @default_ttl_seconds)
+    _ = do_cleanup(state, ttl)
+    schedule_cleanup()
     {:noreply, state}
   end
 
@@ -486,7 +576,7 @@ defmodule CodingAgent.TaskStoreServer do
         {reservation, join_reservations} = Map.pop(state.join_reservations, join_token)
 
         Enum.each(reservation.task_ids, fn task_id ->
-          update_task_record(task_id, &remove_join_token(&1, join_token))
+          update_task_record(state, task_id, &remove_join_token(&1, join_token))
         end)
 
         {:noreply,
@@ -495,15 +585,75 @@ defmodule CodingAgent.TaskStoreServer do
   end
 
   def handle_info({:EXIT, _pid, _reason}, state) do
-    # Handle linked process exits if needed
     {:noreply, state}
   end
 
   # Private Functions
 
-  defp ensure_tables(state), do: DurableTable.ensure(state)
+  defp ensure_tables(state) do
+    available? = db_available?(state.db)
 
-  # Owner restart only: live task state stands; join reservations died with
+    if available? and not state.loaded_from_storage do
+      load_from_storage(%{state | storage_initialized: true})
+    else
+      %{state | storage_initialized: available?}
+    end
+  end
+
+  defp load_from_storage(state) do
+    if is_function(state.before_load, 0), do: state.before_load.()
+
+    case DB.query_all(
+           state.db,
+           "SELECT task_id, record_json, events_json FROM coding_tasks",
+           []
+         ) do
+      {:ok, rows} ->
+        normalized_for_persist =
+          Enum.reduce(rows, [], fn [task_id, record_json, events_json], persist_acc ->
+            with {:ok, record} <- StoreCodec.decode(record_json),
+                 {:ok, events} <- StoreCodec.decode(events_json),
+                 true <- is_map(record) and is_list(events) do
+              row = {task_id, record, events}
+
+              {^task_id, final_record, final_events} =
+                if state.reclaimed,
+                  do: reclaim_row(row, state),
+                  else: normalize_row(row, state)
+
+              put_mirror(state, task_id, final_record, final_events)
+
+              if not state.reclaimed and final_record[:status] in [:lost, :interrupted] do
+                [{task_id, final_record, final_events} | persist_acc]
+              else
+                persist_acc
+              end
+            else
+              _ -> persist_acc
+            end
+          end)
+
+        if normalized_for_persist != [] and db_writable?(state.db) do
+          _ =
+            DB.write_durable(state.db, fn conn ->
+              Enum.reduce_while(normalized_for_persist, :ok, fn {id, rec, evs}, :ok ->
+                case upsert_in_conn(conn, id, rec, evs) do
+                  :ok -> {:cont, :ok}
+                  {:error, _} = err -> {:halt, err}
+                end
+              end)
+            end)
+        end
+
+        %{state | storage_initialized: true, loaded_from_storage: true}
+
+      {:error, reason} ->
+        Logger.warning("TaskStoreServer load failed: #{inspect(reason)}")
+        %{state | storage_initialized: false, loaded_from_storage: false}
+    end
+  end
+
+  # Owner crash restart only: live task state stands; join reservations died with
   # the previous owner.
   @doc false
   def reclaim_row({task_id, record, events}, _state) do
@@ -546,44 +696,102 @@ defmodule CodingAgent.TaskStoreServer do
     {task_id, record, events}
   end
 
-  @doc false
-  def persist_restored_rows(state) do
-    :ets.foldl(
-      fn
-        {_, %{status: status}, _} = row, :ok when status in [:lost, :interrupted] ->
-          DurableTable.persist(state.table, row)
-
-        _row, :ok ->
-          :ok
-      end,
-      :ok,
-      state.table
-    )
-
-    :ok = DurableTable.sync(state.table)
-    state
-  end
-
   defp with_task_storage(state, fun) do
-    if DurableTable.open?(state.dets_table), do: fun.(), else: {:error, :task_store_unavailable}
+    if db_writable?(state.db), do: fun.(), else: {:error, :task_store_unavailable}
   end
 
   defp session_rows(table, key) do
     :ets.select(table, [{{:_, %{session_key: key}, :_}, [], [:"$_"]}])
   end
 
-  defp do_insert_record(task_id, record, events, mode \\ :write) do
-    :ok = DurableTable.put(@table, {task_id, record, events}, mode)
+  defp do_insert_record(state, task_id, record, events, mode \\ :write) do
+    if mode == :sync do
+      :ok =
+        DB.write_durable(state.db, fn conn ->
+          upsert_in_conn(conn, task_id, record, events)
+        end)
+    end
+
+    put_mirror(state, task_id, record, events)
+
+    if mode == :write and db_writable?(state.db) do
+      :ok = DB.exec(state.db, @upsert_sql, row_params(task_id, record, events))
+    end
+
     notify_change(task_id, record)
   end
 
-  defp durable_mode(state), do: if(DurableTable.open?(state.dets_table), do: :sync, else: :write)
-
-  defp delete_expired_task(task_id) do
-    record = :ets.lookup_element(@table, task_id, 2, %{})
-    :ok = DurableTable.delete(@table, task_id)
-    notify_change(task_id, record)
+  defp put_mirror(state, task_id, record, events) do
+    :ets.insert(state.table, {task_id, record, events})
+    ExpiryIndex.put(state.expiry_index, task_id, expiry_timestamp({task_id, record, events}))
+    :ok
   end
+
+  defp upsert_in_conn(conn, task_id, record, events) do
+    Sqlite.exec(conn, @upsert_sql, row_params(task_id, record, events))
+  end
+
+  defp row_params(task_id, record, events) do
+    now_ms = System.system_time(:millisecond)
+    persisted_record = Map.delete(record, :auto_followup_join_tokens)
+
+    ttl_seconds =
+      Application.get_env(:coding_agent, :task_store_ttl_seconds, @default_ttl_seconds)
+
+    expires_at_ms =
+      case expiry_timestamp({task_id, persisted_record, events}) do
+        ts when is_integer(ts) -> ts + ttl_seconds * 1_000
+        nil -> nil
+      end
+
+    [
+      task_id,
+      record[:session_key],
+      record[:parent_run_id],
+      StoreCodec.status_string(record[:status], "queued"),
+      StoreCodec.encode!(persisted_record),
+      StoreCodec.encode!(events),
+      StoreCodec.seconds_to_ms(record[:inserted_at], now_ms),
+      StoreCodec.seconds_to_ms(record[:updated_at], now_ms),
+      expires_at_ms
+    ]
+  end
+
+  defp delete_row(state, task_id) do
+    :ets.delete(state.table, task_id)
+    ExpiryIndex.delete(state.expiry_index, task_id)
+
+    if db_writable?(state.db) do
+      :ok = DB.exec(state.db, "DELETE FROM coding_tasks WHERE task_id = ?1", [task_id])
+    end
+
+    :ok
+  end
+
+  defp do_cleanup(state, ttl_seconds) do
+    cutoff = System.system_time(:millisecond) - ttl_seconds * 1_000
+    ids = ExpiryIndex.expired_ids(state.expiry_index, cutoff)
+
+    Enum.count(ids, fn task_id ->
+      record = :ets.lookup_element(state.table, task_id, 2, %{})
+      :ok = delete_row(state, task_id)
+      notify_change(task_id, record)
+      true
+    end)
+  end
+
+  defp schedule_cleanup do
+    interval =
+      Application.get_env(
+        :coding_agent,
+        :task_store_cleanup_interval_seconds,
+        @default_cleanup_interval_seconds
+      )
+
+    Process.send_after(self(), :cleanup, interval * 1_000)
+  end
+
+  defp durable_mode(state), do: if(db_writable?(state.db), do: :sync, else: :write)
 
   defp notify_change(task_id, record) do
     LemonCore.Bus.broadcast("task_state:#{task_id}", {:task_state, :changed, task_id})
@@ -598,15 +806,15 @@ defmodule CodingAgent.TaskStoreServer do
     :ok
   end
 
-  defp update_task_record(task_id, update_fn) do
-    case :ets.lookup(@table, task_id) do
+  defp update_task_record(state, task_id, update_fn) do
+    case :ets.lookup(state.table, task_id) do
       [{^task_id, record, events}] ->
         updated =
           record
           |> update_fn.()
           |> Map.put(:updated_at, System.system_time(:second))
 
-        do_insert_record(task_id, updated, events)
+        do_insert_record(state, task_id, updated, events)
 
       _ ->
         :ok
@@ -684,12 +892,59 @@ defmodule CodingAgent.TaskStoreServer do
   @doc false
   def expiry_timestamp({_id, record, _events}) do
     if record[:status] in [:interrupted | @terminal_statuses] and record[:agent_state] != :idle,
-      do: DurableTable.terminal_timestamp(record)
+      do: StoreCodec.terminal_timestamp_ms(record)
   end
 
-  defp dets_path(opts) do
-    Keyword.get(opts, :dets_path) ||
-      Application.get_env(:coding_agent, :task_store_path) ||
-      CodingAgent.StatePaths.dets_path("tasks.dets")
+  defp build_status(state) do
+    info =
+      if db_available?(state.db) do
+        %{backend: :sqlite, status: :open, path: DB.location(state.db)}
+      else
+        %{status: :not_initialized}
+      end
+
+    %{info: info, state: Map.drop(state, [:table, :expiry_index, :before_load])}
   end
+
+  defp db_available?(db) do
+    not is_nil(GenServer.whereis(db))
+  rescue
+    _ -> false
+  end
+
+  defp db_writable?(db) do
+    db_available?(db) and DB.write_access(db) == :ok
+  catch
+    :exit, _ -> false
+  end
+
+  defp crash_restarted?(table) do
+    RuntimeTables.available?() and
+      :ets.member(:coding_agent_runtime_cache, {:store_alive, table})
+  rescue
+    ArgumentError -> false
+  end
+
+  defp mark_store_alive(table) do
+    if RuntimeTables.available?() do
+      RuntimeTables.fetch({:store_alive, table}, fn -> true end)
+    end
+
+    :ok
+  catch
+    :exit, _ -> :ok
+  end
+
+  defp clear_store_alive(table) do
+    if RuntimeTables.available?() do
+      RuntimeTables.delete({:store_alive, table})
+    end
+
+    :ok
+  catch
+    :exit, _ -> :ok
+  end
+
+  defp clean_stop?(reason),
+    do: reason in [:normal, :shutdown] or match?({:shutdown, _}, reason)
 end

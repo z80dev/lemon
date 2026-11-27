@@ -3,8 +3,6 @@ defmodule LemonCore.NativeProcessTest do
 
   alias LemonCore.{NativeProcess, ProcessGroup}
 
-  @table :lemon_native_processes_dets
-
   setup do
     original = Application.fetch_env(:lemon_core, :native_process_ledger)
     Application.delete_env(:lemon_core, :native_process_ledger)
@@ -25,8 +23,6 @@ defmodule LemonCore.NativeProcessTest do
         GenServer.stop(pid)
       end
 
-      if :dets.info(@table) != :undefined, do: :dets.close(@table)
-
       case original do
         {:ok, value} -> Application.put_env(:lemon_core, :native_process_ledger, value)
         :error -> Application.delete_env(:lemon_core, :native_process_ledger)
@@ -35,7 +31,7 @@ defmodule LemonCore.NativeProcessTest do
       File.rm_rf!(directory)
     end)
 
-    %{directory: directory, ledger: Path.join(directory, "processes.dets")}
+    %{directory: directory, ledger: Path.join(directory, "processes.sqlite3")}
   end
 
   test "unconfigured commands preserve System.cmd output, status, arguments and environment" do
@@ -248,10 +244,10 @@ defmodule LemonCore.NativeProcessTest do
   end
 
   test "existing ledgers are refused without repair or modification", context do
-    File.write!(context.ledger, "not a DETS file")
+    File.write!(context.ledger, "not a SQLite ledger")
     assert catch_error(NativeProcess.configure!(context.ledger))
-    assert File.read!(context.ledger) == "not a DETS file"
-    assert :dets.info(@table) == :undefined
+    assert File.read!(context.ledger) == "not a SQLite ledger"
+    refute Process.whereis(NativeProcess)
   end
 
   test "directory barrier failure prevents successful configuration", context do
@@ -263,7 +259,6 @@ defmodule LemonCore.NativeProcessTest do
       assert catch_error(NativeProcess.configure!(context.ledger))
       assert File.regular?(context.ledger)
       refute Process.whereis(NativeProcess)
-      assert :dets.info(@table) == :undefined
     after
       File.chmod!(context.directory, 0o700)
     end
@@ -301,17 +296,9 @@ defmodule LemonCore.NativeProcessTest do
   end
 
   defp persisted_rows(context, id, suffix) do
-    copy = Path.join(context.directory, suffix <> ".dets")
+    copy = Path.join(context.directory, suffix <> ".sqlite3")
     File.cp!(context.ledger, copy)
-
-    {:ok, table} =
-      :dets.open_file(:native_process_test_copy, file: String.to_charlist(copy), repair: false)
-
-    try do
-      :dets.lookup(table, id)
-    after
-      :dets.close(table)
-    end
+    NativeProcess.lookup_ledger(copy, id)
   end
 
   defp eventually(predicate, attempts \\ 100)

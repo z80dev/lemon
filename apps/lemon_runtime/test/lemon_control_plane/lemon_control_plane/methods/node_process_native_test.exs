@@ -3,28 +3,26 @@ defmodule LemonControlPlane.Methods.NodeProcessNativeTest do
   import ExUnit.CaptureLog
 
   alias CodingAgent.ExecutionNode.ProcessService
+  alias LemonAgent.NodeRegistry
   alias LemonControlPlane.{NodeStore, Methods.Registry}
   alias LemonCore.Store
-  alias LemonAgent.NodeRegistry
+  alias LemonRuntime.DB
 
   @moduletag :tmp_dir
-  @store __MODULE__.Store
+  @db __MODULE__.DB
   @service __MODULE__.Service
 
   setup %{tmp_dir: root} do
-    store =
+    db =
       start_supervised!(
         Supervisor.child_spec(
-          {Store,
-           name: @store,
-           backend: LemonCore.Store.SqliteBackend,
-           backend_opts: [path: Path.join(root, "process.sqlite3"), ephemeral_tables: []]},
-          id: @store
+          {DB, name: @db, path: Path.join(root, "process.sqlite3"), sweep: false},
+          id: @db
         )
       )
 
     start_supervised!(
-      Supervisor.child_spec({ProcessService, name: @service, store: store}, id: @service)
+      Supervisor.child_spec({ProcessService, name: @service, db: db}, id: @service)
     )
 
     node_id = LemonCore.Id.uuid()
@@ -53,7 +51,7 @@ defmodule LemonControlPlane.Methods.NodeProcessNativeTest do
     %{
       node_id: node_id,
       root: root,
-      store: store,
+      db: db,
       destination: destination,
       rpc: %{auth: %{role: :operator, scopes: [:admin]}, conn_pid: observer}
     }
@@ -99,7 +97,7 @@ defmodule LemonControlPlane.Methods.NodeProcessNativeTest do
                  Registry.dispatch("node.process.get", identity(ctx, "literal:1"), ctx.rpc)
 
         assert {:ok, metadata} =
-                 Store.fetch(ctx.store, :node_process_receipts, {ctx.node_id, "literal:1"})
+                 ProcessService.fetch_stored_receipt(ctx.db, {ctx.node_id, "literal:1"})
 
         refute Map.has_key?(metadata, :argv)
         refute Map.has_key?(metadata, :stdin)
@@ -133,7 +131,7 @@ defmodule LemonControlPlane.Methods.NodeProcessNativeTest do
     assert cancelled == receipt(ctx, id, "cancelled")
 
     assert {:ok, %{state: "cancelled"}} =
-             Store.fetch(ctx.store, :node_process_receipts, {ctx.node_id, id})
+             ProcessService.fetch_stored_receipt(ctx.db, {ctx.node_id, id})
 
     params =
       run(ctx, id, [
