@@ -2,19 +2,19 @@ defmodule LemonAutomation.CronStoreTest do
   use ExUnit.Case, async: false
 
   alias LemonAutomation.{CronJob, CronRun, CronStore}
-  alias LemonCore.Store
+  alias LemonRuntime.DB
 
-  @jobs_table :cron_jobs
-  @runs_table :cron_runs
-  @audit_table :cron_audit_events
-  @monitor_table :cron_monitor_state
   @future_ms 4_102_444_800_000
 
   setup do
-    clear_table(@jobs_table)
-    clear_table(@runs_table)
-    clear_table(@audit_table)
-    clear_table(@monitor_table)
+    DB.truncate_tables!([
+      "cron_jobs",
+      "cron_runs",
+      "cron_audit_events",
+      "cron_job_states",
+      "cron_failure_notices",
+      "cron_settings"
+    ])
 
     {:ok, token: System.unique_integer([:positive, :monotonic])}
   end
@@ -111,12 +111,12 @@ defmodule LemonAutomation.CronStoreTest do
         for index <- 1..12 do
           event = CronStore.record_audit(:retention_probe, %{job_id: "audit_retention"})
           event = %{event | ts_ms: index}
-          :ok = Store.put(@audit_table, event.id, event)
+          :ok = CronStore.put_audit_event(event)
           event
         end
 
       assert :ok = CronStore.cleanup_audit_events(5)
-      assert {:ok, rows} = Store.fetch_all(@audit_table)
+      assert {:ok, rows} = DB.query_all("SELECT event_id FROM cron_audit_events")
       assert length(rows) == 5
 
       assert Enum.map(CronStore.list_audit_events(limit: 100), & &1.ts_ms) == [12, 11, 10, 9, 8]
@@ -431,12 +431,22 @@ defmodule LemonAutomation.CronStoreTest do
       id = job_id(token, "monitor_strings")
 
       :ok =
-        Store.put(@monitor_table, id, %{
-          "last_hash" => "deadbeef",
-          "last_run_id" => "run_string",
-          "last_changed_at_ms" => 42,
-          "updated_at_ms" => 43
-        })
+        DB.exec(
+          """
+          INSERT INTO cron_job_states (job_id, kind, state_json, updated_at_ms)
+          VALUES (?1, 'monitor', ?2, 43)
+          ON CONFLICT(job_id, kind) DO UPDATE SET state_json = excluded.state_json
+          """,
+          [
+            id,
+            DB.encode_json!(%{
+              "last_hash" => "deadbeef",
+              "last_run_id" => "run_string",
+              "last_changed_at_ms" => 42,
+              "updated_at_ms" => 43
+            })
+          ]
+        )
 
       assert %{
                last_hash: "deadbeef",
@@ -466,12 +476,6 @@ defmodule LemonAutomation.CronStoreTest do
     test "delete of an absent job is a no-op", %{token: token} do
       assert :ok = CronStore.delete_monitor_state(job_id(token, "monitor_absent"))
     end
-  end
-
-  defp clear_table(table) do
-    Enum.each(Store.list(table), fn {key, _value} ->
-      :ok = Store.delete(table, key)
-    end)
   end
 
   defp job_id(token, suffix), do: "cron_store_#{token}_#{suffix}"

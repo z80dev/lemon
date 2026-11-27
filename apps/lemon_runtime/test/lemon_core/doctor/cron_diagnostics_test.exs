@@ -1,21 +1,23 @@
 defmodule LemonCore.Doctor.CronDiagnosticsTest do
   use ExUnit.Case, async: false
 
+  alias LemonAutomation.CronStore
   alias LemonCore.Doctor.CronDiagnostics
-  alias LemonCore.Store
+  alias LemonRuntime.DB
 
   test "unread failures include retired one-shot jobs without exposing notice content" do
     id = "cron_unread_#{System.unique_integer([:positive, :monotonic])}"
-    on_exit(fn -> Store.delete(:cron_failure_notices, id) end)
+    on_exit(fn -> CronStore.clear_failure_notice(id) end)
 
-    Store.put(:cron_failure_notices, id, %{
-      job_id: id,
-      failure_streak: 3,
-      last_status: :timeout,
-      summary: "private name and error",
-      reason: :no_route,
-      ts_ms: 1
-    })
+    :ok =
+      CronStore.record_failure_notice(id, %{
+        job_id: id,
+        failure_streak: 3,
+        last_status: :timeout,
+        summary: "private name and error",
+        reason: :no_route,
+        ts_ms: 1
+      })
 
     status = CronDiagnostics.status(limit: 100)
     assert status.unread_failing_job_count >= 1
@@ -42,69 +44,91 @@ defmodule LemonCore.Doctor.CronDiagnosticsTest do
     private_memory_path = "/private/cron-memory-#{token}.md"
 
     on_exit(fn ->
-      Store.delete(:cron_jobs, job_id)
-      Store.delete(:cron_runs, run_id)
-      Store.delete(:cron_audit_events, audit_id)
+      CronStore.delete_job(job_id)
+      CronStore.delete_run(run_id)
+      CronStore.delete_audit_event(audit_id)
     end)
 
-    Store.put(:cron_jobs, job_id, %{
-      id: job_id,
-      name: "private cron job #{token}",
-      schedule: "*/5 * * * *",
-      enabled: true,
-      agent_id: "agent-private-#{token}",
-      session_key: private_session,
-      prompt: private_prompt,
-      command: private_command,
-      cwd: "/private/cron-cwd-#{token}",
-      env: %{"PRIVATE_TOKEN" => "secret #{token}"},
-      memory_file: private_memory_path,
-      timezone: "UTC",
-      jitter_sec: 3,
-      timeout_ms: 123_000,
-      max_retries: 2,
-      retry_backoff_ms: 5_000,
-      created_at_ms: 1_000,
-      updated_at_ms: 2_000,
-      last_run_at_ms: 3_000,
-      next_run_at_ms: 4_000,
-      meta: %{private_key: "private meta value"}
-    })
+    :ok =
+      DB.exec(
+        """
+        INSERT INTO cron_jobs (job_id, enabled, next_run_at_ms, job_json, updated_at_ms)
+        VALUES (?1, 1, 4000, ?2, 2000)
+        """,
+        [
+          job_id,
+          DB.encode_json!(%{
+            id: job_id,
+            name: "private cron job #{token}",
+            schedule: "*/5 * * * *",
+            enabled: true,
+            agent_id: "agent-private-#{token}",
+            session_key: private_session,
+            prompt: private_prompt,
+            command: private_command,
+            cwd: "/private/cron-cwd-#{token}",
+            env: %{"PRIVATE_TOKEN" => "secret #{token}"},
+            memory_file: private_memory_path,
+            timezone: "UTC",
+            jitter_sec: 3,
+            timeout_ms: 123_000,
+            max_retries: 2,
+            retry_backoff_ms: 5_000,
+            created_at_ms: 1_000,
+            updated_at_ms: 2_000,
+            last_run_at_ms: 3_000,
+            next_run_at_ms: 4_000,
+            meta: %{private_key: "private meta value"}
+          })
+        ]
+      )
 
-    Store.put(:cron_runs, run_id, %{
-      id: run_id,
-      job_id: job_id,
-      run_id: router_run_id,
-      status: :failed,
-      started_at_ms: 5_000,
-      completed_at_ms: 6_000,
-      duration_ms: 1_000,
-      triggered_by: :manual,
-      output: private_output,
-      error: private_error,
-      suppressed: false,
-      meta: %{
-        agent_id: "agent-private-#{token}",
-        session_key: private_session,
-        retry_attempt: 1,
-        retry_of: "private retry parent #{token}",
-        retry_root_id: "private retry root #{token}"
-      }
-    })
+    :ok =
+      DB.exec(
+        """
+        INSERT INTO cron_runs (run_id, job_id, status, started_at_ms, retry_due_at_ms, run_json)
+        VALUES (?1, ?2, 'failed', 5000, NULL, ?3)
+        """,
+        [
+          run_id,
+          job_id,
+          DB.encode_json!(%{
+            id: run_id,
+            job_id: job_id,
+            run_id: router_run_id,
+            status: :failed,
+            started_at_ms: 5_000,
+            completed_at_ms: 6_000,
+            duration_ms: 1_000,
+            triggered_by: :manual,
+            output: private_output,
+            error: private_error,
+            suppressed: false,
+            meta: %{
+              agent_id: "agent-private-#{token}",
+              session_key: private_session,
+              retry_attempt: 1,
+              retry_of: "private retry parent #{token}",
+              retry_root_id: "private retry root #{token}"
+            }
+          })
+        ]
+      )
 
-    Store.put(:cron_audit_events, audit_id, %{
-      id: audit_id,
-      action: "run_aborted",
-      ts_ms: 7_000,
-      job_id: job_id,
-      run_id: run_id,
-      router_run_id: router_run_id,
-      source: "cron_manager",
-      status: "aborted",
-      triggered_by: "manual",
-      reason: private_error,
-      changed_fields: ["enabled"]
-    })
+    :ok =
+      CronStore.put_audit_event(%{
+        id: audit_id,
+        action: "run_aborted",
+        ts_ms: 7_000,
+        job_id: job_id,
+        run_id: run_id,
+        router_run_id: router_run_id,
+        source: "cron_manager",
+        status: "aborted",
+        triggered_by: "manual",
+        reason: private_error,
+        changed_fields: ["enabled"]
+      })
 
     status = CronDiagnostics.status(limit: 50)
 
@@ -175,17 +199,28 @@ defmodule LemonCore.Doctor.CronDiagnosticsTest do
     run_id = "cron_diag_aborted_run_#{token}"
 
     on_exit(fn ->
-      Store.delete(:cron_runs, run_id)
+      CronStore.delete_run(run_id)
     end)
 
-    Store.put(:cron_runs, run_id, %{
-      id: run_id,
-      job_id: job_id,
-      status: :aborted,
-      started_at_ms: 1_000,
-      completed_at_ms: 2_000,
-      triggered_by: :manual
-    })
+    :ok =
+      DB.exec(
+        """
+        INSERT INTO cron_runs (run_id, job_id, status, started_at_ms, retry_due_at_ms, run_json)
+        VALUES (?1, ?2, 'aborted', 1000, NULL, ?3)
+        """,
+        [
+          run_id,
+          job_id,
+          DB.encode_json!(%{
+            id: run_id,
+            job_id: job_id,
+            status: :aborted,
+            started_at_ms: 1_000,
+            completed_at_ms: 2_000,
+            triggered_by: :manual
+          })
+        ]
+      )
 
     status = CronDiagnostics.status(limit: 50)
     run = Enum.find(status.recent_runs, &(&1.id_hash == short_hash(run_id)))

@@ -217,7 +217,7 @@ defmodule LemonAutomation.CronManagerDowntimeTest do
     assert {:ok, runs} = CronStore.list_runs(id, limit: 100, strict: true)
     assert length(Enum.filter(runs, &CronRun.finished?/1)) == 2
     assert CronStore.get_run(unknown.id)
-    assert {:ok, audit} = LemonCore.Store.fetch_all(:cron_audit_events)
+    assert {:ok, audit} = LemonRuntime.DB.query_all("SELECT event_id FROM cron_audit_events")
     assert length(audit) <= 1
   end
 

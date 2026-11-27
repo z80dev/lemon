@@ -3,8 +3,8 @@ defmodule LemonAutomation.CronFailureAlertsTest do
 
   alias LemonAutomation.{CronJob, CronManager, CronRun, CronStore, RunNotifications}
   alias LemonAutomation.Doctor.Checks.Cron, as: CronCheck
-  alias LemonCore.Store
   alias LemonCore.Doctor.CronDiagnostics
+  alias LemonRuntime.DB
 
   defp initialized_manager do
     {:ok, state, {:continue, :restore_startup}} = CronManager.init([])
@@ -271,7 +271,12 @@ defmodule LemonAutomation.CronFailureAlertsTest do
     CronStore.put_job(failed)
     assert CronStore.get_job(job.id) == failed
     old = Map.delete(CronJob.to_storage_map(failed), :failure_state)
-    Store.put(:cron_jobs, job.id, old)
+
+    :ok =
+      DB.exec("UPDATE cron_jobs SET job_json = ?1 WHERE job_id = ?2", [
+        DB.encode_json!(old),
+        job.id
+      ])
 
     assert %{failure_state: %{consecutive_failures: 0, last_status: nil}} =
              CronStore.get_job(job.id)

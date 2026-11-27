@@ -6,9 +6,8 @@ defmodule LemonAutomation.DoctorChecksSynthesisTest do
   alias LemonAutomation.SynthesisMetrics
   alias LemonAutomation.SynthesisRunner
   alias LemonCore.Config.Features
-  alias LemonCore.Store
+  alias LemonRuntime.DB
 
-  @table :synthesis_metrics
   @hour_ms 3_600_000
 
   setup do
@@ -33,16 +32,24 @@ defmodule LemonAutomation.DoctorChecksSynthesisTest do
     ts_ms = Keyword.get(attrs, :ts_ms, LemonCore.Clock.now_ms())
     id = "synmet_#{ts_ms}_#{System.unique_integer([:positive])}"
 
-    Store.put(@table, id, %{
-      id: id,
-      ts_ms: ts_ms,
-      agent_id: Keyword.get(attrs, :agent_id, "seed"),
-      total_candidates: Keyword.get(attrs, :total_candidates, 0),
-      generated: Keyword.get(attrs, :generated, 0),
-      blocked_by_audit: Keyword.get(attrs, :blocked_by_audit, 0),
-      skipped_other: 0,
-      latest_doc_ms: nil
-    })
+    :ok =
+      DB.exec(
+        "INSERT INTO synthesis_metrics (metric_key, metric_json, updated_at_ms) VALUES (?1, ?2, ?3)",
+        [
+          id,
+          DB.encode_json!(%{
+            id: id,
+            ts_ms: ts_ms,
+            agent_id: Keyword.get(attrs, :agent_id, "seed"),
+            total_candidates: Keyword.get(attrs, :total_candidates, 0),
+            generated: Keyword.get(attrs, :generated, 0),
+            blocked_by_audit: Keyword.get(attrs, :blocked_by_audit, 0),
+            skipped_other: 0,
+            latest_doc_ms: nil
+          }),
+          ts_ms
+        ]
+      )
   end
 
   test "an off feature flag reports the runner as inactive", %{agent_id: agent_id} do

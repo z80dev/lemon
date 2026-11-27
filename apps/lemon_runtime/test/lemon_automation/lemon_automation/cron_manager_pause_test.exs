@@ -387,7 +387,13 @@ defmodule LemonAutomation.CronManagerPauseTest do
   end
 
   test "an unrecognised marker still reads as paused" do
-    :ok = LemonCore.Store.put(:cron_settings, :global_pause, :garbage)
+    :ok =
+      LemonRuntime.DB.exec("""
+      INSERT INTO cron_settings (setting_key, value_json, updated_at_ms)
+      VALUES ('global_pause', 'not-valid-json', 0)
+      ON CONFLICT(setting_key) DO UPDATE SET value_json = excluded.value_json
+      """)
+
     assert {:ok, %{paused_at_ms: nil}} = CronStore.global_pause()
     assert {:ok, %{paused: true, paused_at_ms: nil}} = CronManager.pause_status()
   end

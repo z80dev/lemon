@@ -7,7 +7,7 @@ defmodule LemonAutomation.SynthesisMetrics do
   check (pass counts and stall detection) and operator inspection — pure
   observability, no gating.
 
-  Rows live in the `:synthesis_metrics` table of `LemonCore.Store` and are
+  Rows live in the `synthesis_metrics` table of `LemonRuntime.DB` and are
   pruned to the newest 500 entries on every write.
 
   `aggregate/0` sums `generated` as `kept + blocked` — every draft the
@@ -16,9 +16,9 @@ defmodule LemonAutomation.SynthesisMetrics do
   definitions so long-run trends stay comparable across the gate's removal.
   """
 
-  alias LemonCore.Store
+  alias LemonCore.Sqlite
+  alias LemonRuntime.DB
 
-  @table :synthesis_metrics
   @max_rows 500
   @default_limit 500
 
@@ -62,8 +62,36 @@ defmodule LemonAutomation.SynthesisMetrics do
       latest_doc_ms: Map.get(run_result, :latest_doc_ms)
     }
 
-    Store.put(@table, row.id, row)
-    prune()
+    :ok =
+      DB.transaction(fn conn ->
+        with :ok <-
+               Sqlite.exec(
+                 conn,
+                 """
+                 INSERT INTO synthesis_metrics (metric_key, metric_json, updated_at_ms)
+                 VALUES (?1, ?2, ?3)
+                 ON CONFLICT(metric_key) DO UPDATE SET
+                   metric_json = excluded.metric_json,
+                   updated_at_ms = excluded.updated_at_ms
+                 """,
+                 [row.id, DB.encode_json!(row), row.ts_ms]
+               ) do
+          Sqlite.exec(
+            conn,
+            """
+            DELETE FROM synthesis_metrics
+            WHERE metric_key NOT IN (
+              SELECT metric_key
+              FROM synthesis_metrics
+              ORDER BY updated_at_ms DESC, metric_key DESC
+              LIMIT ?1
+            )
+            """,
+            [@max_rows]
+          )
+        end
+      end)
+
     row
   end
 
@@ -78,12 +106,20 @@ defmodule LemonAutomation.SynthesisMetrics do
   def list(opts \\ []) do
     limit = Keyword.get(opts, :limit, @default_limit)
 
-    @table
-    |> Store.list()
-    |> Enum.map(fn {_id, value} -> normalize_row(value) end)
-    |> Enum.reject(&is_nil/1)
-    |> Enum.sort_by(& &1.ts_ms, :desc)
-    |> Enum.take(limit)
+    case DB.query_all(
+           "SELECT metric_json FROM synthesis_metrics ORDER BY updated_at_ms DESC, metric_key DESC LIMIT ?1",
+           [limit]
+         ) do
+      {:ok, rows} ->
+        rows
+        |> Enum.map(fn [json] -> decode_row(json) end)
+        |> Enum.reject(&is_nil/1)
+        |> Enum.sort_by(& &1.ts_ms, :desc)
+        |> Enum.take(limit)
+
+      {:error, _} ->
+        []
+    end
   end
 
   @doc """
@@ -106,33 +142,21 @@ defmodule LemonAutomation.SynthesisMetrics do
   """
   @spec clear() :: :ok
   def clear do
-    @table
-    |> Store.list()
-    |> Enum.each(fn {id, _value} -> Store.delete(@table, id) end)
+    _ = DB.exec("DELETE FROM synthesis_metrics")
+    :ok
   end
 
   # ── Private helpers ─────────────────────────────────────────────────────────
 
-  defp prune do
-    rows =
-      @table
-      |> Store.list()
-      |> Enum.map(fn {id, value} -> {id, normalize_row(value)} end)
-      |> Enum.reject(fn {_id, row} -> is_nil(row) end)
-
-    if length(rows) > @max_rows do
-      rows
-      |> Enum.sort_by(fn {_id, row} -> row.ts_ms end, :desc)
-      |> Enum.drop(@max_rows)
-      |> Enum.each(fn {id, _row} -> Store.delete(@table, id) end)
+  defp decode_row(json) when is_binary(json) do
+    case DB.decode_json(json) do
+      {:ok, value} -> normalize_row(value)
+      _ -> nil
     end
-
-    :ok
   end
 
-  # Store backends may round-trip values through serialization, so rows come
-  # back with either atom or string keys. Rows recorded before the rollout-gate
-  # removal carried a `gate` verdict field; it is dropped on read.
+  # Rows recorded before the rollout-gate removal carried a `gate` verdict
+  # field; it is dropped on read.
   defp normalize_row(value) when is_map(value) do
     %{
       id: to_string(field(value, :id) || ""),

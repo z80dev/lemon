@@ -579,11 +579,18 @@ defmodule LemonAutomation.KanbanCallerAuthorityTest do
     legacy = "agent:agent_a:main:sub:kanban_attacker"
 
     :ok =
-      LemonCore.Store.put(:kanban_tasks, task.id, %{
-        stored
-        | session_key: legacy,
-          meta: Map.put(stored.meta, "kanbanRun", %{"status" => "failed", "sessionKey" => legacy})
-      })
+      LemonRuntime.DB.exec(
+        "UPDATE kanban_tasks SET task_json = ?1 WHERE task_id = ?2",
+        [
+          LemonRuntime.DB.encode_json!(%{
+            stored
+            | session_key: legacy,
+              meta:
+                Map.put(stored.meta, "kanbanRun", %{"status" => "failed", "sessionKey" => legacy})
+          }),
+          task.id
+        ]
+      )
 
     {_name, {:ok, _}} = start_dispatcher(board.id)
     assert_receive {:router_submit, params}, 5_000
@@ -610,7 +617,12 @@ defmodule LemonAutomation.KanbanCallerAuthorityTest do
     current = KanbanStore.get_task(task.id)
     assert routing.(current) == routing.(leased)
     assert current.meta["kanbanRun"] == leased.meta["kanbanRun"]
-    :ok = LemonCore.Store.put(:kanban_tasks, task.id, %{current | run_id: "run_victim"})
+
+    :ok =
+      LemonRuntime.DB.exec(
+        "UPDATE kanban_tasks SET task_json = ?1 WHERE task_id = ?2",
+        [LemonRuntime.DB.encode_json!(%{current | run_id: "run_victim"}), task.id]
+      )
 
     {:ok, stopped} = KanbanDispatcher.stop_board(board.id, name: name)
     assert [%{run_id: ^run_id, result: :ok}] = stopped.aborts

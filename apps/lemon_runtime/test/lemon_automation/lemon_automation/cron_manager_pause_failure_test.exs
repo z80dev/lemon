@@ -2,86 +2,18 @@ defmodule LemonAutomation.CronManagerPauseFailureTest do
   use ExUnit.Case, async: false
 
   alias LemonAutomation.{CronJob, CronManager, CronRun, CronStore}
-  alias LemonCore.Store
+  alias LemonRuntime.DB
 
-  # Use the Store's existing backend seam, not a scheduler policy override.
-  defmodule FailureBackend do
-    @behaviour LemonCore.Store.Backend
+  @cron_tables [
+    "cron_jobs",
+    "cron_runs",
+    "cron_audit_events",
+    "cron_job_states",
+    "cron_failure_notices",
+    "cron_settings"
+  ]
 
-    @impl true
-    def init(_opts), do: {:ok, %{data: %{}, failure: nil}}
-
-    @impl true
-    def put(%{failure: {:put, table, key}}, table, key, _value),
-      do: {:error, :injected_resume_failure}
-
-    def put(state, table, key, value),
-      do: {:ok, %{state | data: Map.put(state.data, {table, key}, value)}}
-
-    @impl true
-    def put_new(state, table, key, value) do
-      if Map.has_key?(state.data, {table, key}),
-        do: {:exists, state},
-        else: put(state, table, key, value)
-    end
-
-    @impl true
-    def get(%{failure: {:get, table, key}}, table, key),
-      do: {:error, :injected_resume_failure}
-
-    def get(state, table, key), do: {:ok, Map.get(state.data, {table, key}), state}
-
-    @impl true
-    def delete(%{failure: {:delete, table, key}}, table, key),
-      do: {:error, :injected_resume_failure}
-
-    def delete(state, table, key),
-      do: {:ok, %{state | data: Map.delete(state.data, {table, key})}}
-
-    @impl true
-    def list(%{failure: {:list, table}}, table), do: {:error, :injected_resume_failure}
-
-    def list(%{failure: {:block_list, table, owner, token}} = state, table) do
-      store = self()
-
-      # Release through a one-shot relay: normal completion and teardown may
-      # both release the gate, but Store must receive exactly one such message.
-      gate =
-        spawn(fn ->
-          store_ref = Process.monitor(store)
-          owner_ref = Process.monitor(owner)
-
-          receive do
-            {:release_startup_scan, ^token} ->
-              send(store, {:release_startup_scan, token})
-
-            {:DOWN, ^owner_ref, :process, ^owner, _reason} ->
-              send(store, {:release_startup_scan, token})
-
-            {:DOWN, ^store_ref, :process, ^store, _reason} ->
-              :ok
-          end
-        end)
-
-      send(owner, {:startup_scan_entered, gate, token})
-
-      receive do
-        {:release_startup_scan, ^token} -> list(%{state | failure: nil}, table)
-      end
-    end
-
-    def list(%{failure: {:list_after, table, 0}}, table),
-      do: {:error, :injected_resume_failure}
-
-    def list(%{failure: {:list_after, table, remaining}} = state, table) do
-      rows = for {{^table, key}, value} <- state.data, do: {key, value}
-      {:ok, rows, %{state | failure: {:list_after, table, remaining - 1}}}
-    end
-
-    def list(state, table) do
-      {:ok, for({{^table, key}, value} <- state.data, do: {key, value}), state}
-    end
-  end
+  @fault_agent_key {__MODULE__, :fault_agent}
 
   defmodule PassingPreflight do
     def check(_job), do: :ok
@@ -100,15 +32,14 @@ defmodule LemonAutomation.CronManagerPauseFailureTest do
   end
 
   setup do
-    # Prevent the application's manager from observing the isolated backend.
+    # Prevent the application's manager from observing the isolated tables.
     # Tests below own callback state or an independent supervision tree.
     manager = Process.whereis(CronManager)
     if manager, do: :sys.suspend(manager)
-    original = :sys.get_state(Store)
-
-    :sys.replace_state(Store, fn state ->
-      %{state | backend: FailureBackend, backend_state: %{data: %{}, failure: nil}}
-    end)
+    DB.truncate_tables!(@cron_tables)
+    {:ok, fault_agent} = Agent.start_link(fn -> nil end)
+    :persistent_term.put(@fault_agent_key, fault_agent)
+    CronStore.set_fault_hook(&fault_hook(fault_agent, &1))
 
     previous_submitter = Application.get_env(:lemon_automation, :cron_run_submitter)
     previous_preflight = Application.get_env(:lemon_automation, :cron_preflight_mod)
@@ -117,10 +48,13 @@ defmodule LemonAutomation.CronManagerPauseFailureTest do
     :persistent_term.put({Submitter, :test_pid}, self())
 
     on_exit(fn ->
+      CronStore.set_fault_hook(nil)
+      :persistent_term.erase(@fault_agent_key)
+      if Process.alive?(fault_agent), do: Agent.stop(fault_agent)
       restore_env(:cron_run_submitter, previous_submitter)
       restore_env(:cron_preflight_mod, previous_preflight)
       :persistent_term.erase({Submitter, :test_pid})
-      :sys.replace_state(Store, fn _ -> original end)
+      DB.truncate_tables!(@cron_tables)
       if manager && Process.alive?(manager), do: :sys.resume(manager)
     end)
 
@@ -689,9 +623,69 @@ defmodule LemonAutomation.CronManagerPauseFailureTest do
   end
 
   defp inject(failure) do
-    :sys.replace_state(Store, fn state ->
-      %{state | backend_state: %{state.backend_state | failure: failure}}
-    end)
+    fault_agent = :persistent_term.get(@fault_agent_key)
+    Agent.update(fault_agent, fn _ -> failure end)
+  end
+
+  defp fault_hook(fault_agent, op) do
+    decision =
+      Agent.get_and_update(fault_agent, fn
+        {:put, table, key} = f
+        when elem(op, 0) in [:put, :put_new] and elem(op, 1) == table and elem(op, 2) == key ->
+          {:injected_resume_failure, f}
+
+        {:get, table, key} = f when op == {:get, table, key} ->
+          {:injected_resume_failure, f}
+
+        {:delete, table, key} = f when op == {:delete, table, key} ->
+          {:injected_resume_failure, f}
+
+        {:list, table} = f when op == {:list, table} ->
+          {:injected_resume_failure, f}
+
+        {:block_list, table, owner, token} when op == {:list, table} ->
+          {{:block, owner, token}, nil}
+
+        {:list_after, table, 0} = f when op == {:list, table} ->
+          {:injected_resume_failure, f}
+
+        {:list_after, table, remaining} when op == {:list, table} and remaining > 0 ->
+          {nil, {:list_after, table, remaining - 1}}
+
+        state ->
+          {nil, state}
+      end)
+
+    case decision do
+      {:block, owner, token} ->
+        caller = self()
+
+        gate =
+          spawn(fn ->
+            caller_ref = Process.monitor(caller)
+            owner_ref = Process.monitor(owner)
+
+            receive do
+              {:release_startup_scan, ^token} ->
+                send(caller, {:release_startup_scan, token})
+
+              {:DOWN, ^owner_ref, :process, ^owner, _reason} ->
+                send(caller, {:release_startup_scan, token})
+
+              {:DOWN, ^caller_ref, :process, ^caller, _reason} ->
+                :ok
+            end
+          end)
+
+        send(owner, {:startup_scan_entered, gate, token})
+
+        receive do
+          {:release_startup_scan, ^token} -> nil
+        end
+
+      other ->
+        other
+    end
   end
 
   defp store_job(id, due, once) do

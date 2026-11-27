@@ -127,7 +127,13 @@ defmodule LemonAutomation.CronManagerForwardingTest do
     on_exit(fn -> KanbanStore.clear_board(board.id) end)
     {:ok, task} = KanbanStore.create_task(board.id, "Legacy card")
     victim = "agent:operator:telegram:default:group:-100888:thread:5"
-    :ok = Store.put(:kanban_tasks, task.id, %{task | session_key: victim})
+
+    :ok =
+      LemonRuntime.DB.exec(
+        "UPDATE kanban_tasks SET task_json = ?1 WHERE task_id = ?2",
+        [LemonRuntime.DB.encode_json!(%{task | session_key: victim}), task.id]
+      )
+
     {:ok, leased} = KanbanStore.lease_task(board.id, "worker")
     lease = leased.meta["kanbanLease"]["id"]
 

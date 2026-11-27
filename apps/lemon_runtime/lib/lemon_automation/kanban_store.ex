@@ -18,7 +18,8 @@ defmodule LemonAutomation.KanbanStore do
   require Logger
 
   alias LemonAutomation.KanbanAuthority
-  alias LemonCore.{Introspection, Store, ToolPolicy}
+  alias LemonCore.{Introspection, Sqlite, ToolPolicy}
+  alias LemonRuntime.DB
 
   @protected_task_attrs ~w(run_id runId session_key sessionKey meta)
   # Board `codingWorkflow` is creator configuration; on a card it is the
@@ -27,8 +28,6 @@ defmodule LemonAutomation.KanbanStore do
   @reserved_card_meta ~w(kanbanAuthority kanbanRun kanbanLease codingWorkflow dispatchPolicy lastFailure)
   @run_provenance "kanban-dispatcher/v2"
 
-  @boards_table :kanban_boards
-  @tasks_table :kanban_tasks
   @default_columns ~w(todo doing review done)
   @board_statuses ~w(active archived)
 
@@ -54,7 +53,7 @@ defmodule LemonAutomation.KanbanStore do
         meta: meta
       }
 
-      with :ok <- Store.put(@boards_table, board.id, board) do
+      with :ok <- upsert_board(board) do
         emit(:kanban_board_created, board, nil, opts)
         {:ok, board}
       end
@@ -164,7 +163,7 @@ defmodule LemonAutomation.KanbanStore do
   defp put_board(board) do
     board = %{board | updated_at_ms: now_ms()}
 
-    with :ok <- Store.put(@boards_table, board.id, board) do
+    with :ok <- upsert_board(board) do
       emit(:kanban_board_updated, board, nil, [])
       {:ok, board}
     end
@@ -172,28 +171,41 @@ defmodule LemonAutomation.KanbanStore do
 
   @spec get_board(binary()) :: map()
   def get_board(board_id) when is_binary(board_id) do
-    case Store.get(@boards_table, board_id) do
-      nil -> %{}
-      board when is_map(board) -> normalize_board(board)
-      _ -> %{}
+    case db_query_one("SELECT board_json FROM kanban_boards WHERE board_id = ?1", [board_id]) do
+      {:ok, [json]} ->
+        case decode_map(json) do
+          board when is_map(board) -> normalize_board(board)
+          _ -> %{}
+        end
+
+      _ ->
+        %{}
     end
   end
 
   @doc "List boards. `strict: true` returns `{:ok, boards}` or a store error, never false emptiness."
   @spec list_boards(keyword()) :: [map()] | {:ok, [map()]} | {:error, term()}
   def list_boards(opts \\ []) do
-    project = fn records ->
-      records
-      |> Enum.map(fn {_key, board} -> normalize_board(board) end)
-      |> Enum.reject(&(&1 == %{}))
-      |> maybe_filter(:status, opts[:status] && to_string(opts[:status]))
-      |> maybe_filter(:owner, opts[:owner] && to_string(opts[:owner]))
-      |> maybe_filter(:workspace, opts[:workspace] && to_string(opts[:workspace]))
-      |> Enum.sort_by(&(&1.updated_at_ms || 0), :desc)
-      |> Enum.take(positive_limit(opts[:limit], 50))
-    end
+    result =
+      case db_query_all("SELECT board_json FROM kanban_boards ORDER BY updated_at_ms DESC") do
+        {:ok, rows} ->
+          boards =
+            rows
+            |> Enum.map(fn [json] -> normalize_board(decode_map(json)) end)
+            |> Enum.reject(&(&1 == %{}))
+            |> maybe_filter(:status, opts[:status] && to_string(opts[:status]))
+            |> maybe_filter(:owner, opts[:owner] && to_string(opts[:owner]))
+            |> maybe_filter(:workspace, opts[:workspace] && to_string(opts[:workspace]))
+            |> Enum.sort_by(&(&1.updated_at_ms || 0), :desc)
+            |> Enum.take(positive_limit(opts[:limit], 50))
 
-    list_records(@boards_table, opts, project)
+          {:ok, boards}
+
+        {:error, _reason} ->
+          {:error, :store_unavailable}
+      end
+
+    unwrap_strict(result, opts)
   end
 
   @doc """
@@ -216,7 +228,7 @@ defmodule LemonAutomation.KanbanStore do
             |> Map.put(:updated_at_ms, now)
             |> Map.put(:archived_at_ms, now)
 
-          with :ok <- Store.put(@boards_table, board.id, updated) do
+          with :ok <- upsert_board(updated) do
             emit(:kanban_board_archived, updated, nil, opts)
             {:ok, updated}
           end
@@ -258,7 +270,7 @@ defmodule LemonAutomation.KanbanStore do
         meta: meta
       }
 
-      with :ok <- Store.put(@tasks_table, task.id, task) do
+      with :ok <- upsert_task(task) do
         emit(:kanban_task_created, board, task, opts)
         {:ok, task}
       end
@@ -267,28 +279,52 @@ defmodule LemonAutomation.KanbanStore do
 
   @spec get_task(binary()) :: map()
   def get_task(task_id) when is_binary(task_id) do
-    case Store.get(@tasks_table, task_id) do
-      nil -> %{}
-      task when is_map(task) -> normalize_task(task)
-      _ -> %{}
+    case db_query_one("SELECT task_json FROM kanban_tasks WHERE task_id = ?1", [task_id]) do
+      {:ok, [json]} ->
+        case decode_map(json) do
+          task when is_map(task) -> normalize_task(task)
+          _ -> %{}
+        end
+
+      _ ->
+        %{}
     end
   end
 
   @doc "List cards. `strict: true` preserves backend failure instead of returning an empty board."
   @spec list_tasks(binary(), keyword()) :: [map()] | {:ok, [map()]} | {:error, term()}
   def list_tasks(board_id, opts \\ []) when is_binary(board_id) do
-    project = fn records ->
-      records
-      |> Enum.map(fn {_key, task} -> normalize_task(task) end)
-      |> Enum.reject(&(&1 == %{}))
-      |> Enum.filter(&(&1.board_id == board_id))
-      |> maybe_filter(:status, opts[:status] && to_string(opts[:status]))
-      |> maybe_filter(:assignee, opts[:assignee] && to_string(opts[:assignee]))
-      |> Enum.sort_by(&(&1.updated_at_ms || 0), :desc)
-      |> Enum.take(positive_limit(opts[:limit], 100))
-    end
+    status = opts[:status] && to_string(opts[:status])
+    assignee = opts[:assignee] && to_string(opts[:assignee])
 
-    list_records(@tasks_table, opts, project)
+    {sql, params} =
+      if is_binary(status) and status != "" do
+        {"SELECT task_json FROM kanban_tasks WHERE board_id = ?1 AND status = ?2 ORDER BY updated_at_ms DESC",
+         [board_id, status]}
+      else
+        {"SELECT task_json FROM kanban_tasks WHERE board_id = ?1 ORDER BY updated_at_ms DESC",
+         [board_id]}
+      end
+
+    result =
+      case db_query_all(sql, params) do
+        {:ok, rows} ->
+          tasks =
+            rows
+            |> Enum.map(fn [json] -> normalize_task(decode_map(json)) end)
+            |> Enum.reject(&(&1 == %{}))
+            |> maybe_filter(:status, status)
+            |> maybe_filter(:assignee, assignee)
+            |> Enum.sort_by(&(&1.updated_at_ms || 0), :desc)
+            |> Enum.take(positive_limit(opts[:limit], 100))
+
+          {:ok, tasks}
+
+        {:error, _reason} ->
+          {:error, :store_unavailable}
+      end
+
+    unwrap_strict(result, opts)
   end
 
   @doc """
@@ -299,33 +335,58 @@ defmodule LemonAutomation.KanbanStore do
   """
   @spec list_tasks_for([binary()], keyword()) :: {:ok, %{binary() => [map()]}} | {:error, term()}
   def list_tasks_for(board_ids, opts \\ [])
-      when is_list(board_ids) and length(board_ids) <= 100 do
-    wanted = MapSet.new(board_ids)
-    empty = Map.new(board_ids, &{&1, []})
+  def list_tasks_for([], _opts), do: {:ok, %{}}
 
-    with {:ok, records} <- Store.fetch_all(@tasks_table) do
-      {:ok,
-       records
-       |> Enum.map(fn {_key, task} -> normalize_task(task) end)
-       |> Enum.filter(&(&1 != %{} and MapSet.member?(wanted, &1.board_id)))
-       |> maybe_filter(:status, opts[:status] && to_string(opts[:status]))
-       |> maybe_filter(:assignee, opts[:assignee] && to_string(opts[:assignee]))
-       |> Enum.group_by(& &1.board_id)
-       |> Map.new(fn {board_id, tasks} ->
-         {board_id,
-          tasks
-          |> Enum.sort_by(&(&1.updated_at_ms || 0), :desc)
-          |> Enum.take(positive_limit(opts[:limit], 100))}
-       end)
-       |> then(&Map.merge(empty, &1))}
+  def list_tasks_for(board_ids, opts)
+      when is_list(board_ids) and length(board_ids) <= 100 do
+    status = opts[:status] && to_string(opts[:status])
+    assignee = opts[:assignee] && to_string(opts[:assignee])
+    unique_ids = Enum.uniq(board_ids)
+    empty = Map.new(board_ids, &{&1, []})
+    placeholders = Enum.map_join(1..length(unique_ids), ", ", &"?#{&1}")
+
+    {sql, params} =
+      if is_binary(status) and status != "" do
+        status_idx = length(unique_ids) + 1
+
+        {"SELECT task_json FROM kanban_tasks WHERE board_id IN (#{placeholders}) AND status = ?#{status_idx} ORDER BY updated_at_ms DESC",
+         unique_ids ++ [status]}
+      else
+        {"SELECT task_json FROM kanban_tasks WHERE board_id IN (#{placeholders}) ORDER BY updated_at_ms DESC",
+         unique_ids}
+      end
+
+    case db_query_all(sql, params) do
+      {:ok, rows} ->
+        grouped =
+          rows
+          |> Enum.map(fn [json] -> normalize_task(decode_map(json)) end)
+          |> Enum.reject(&(&1 == %{}))
+          |> maybe_filter(:status, status)
+          |> maybe_filter(:assignee, assignee)
+          |> Enum.group_by(& &1.board_id)
+          |> Map.new(fn {board_id, tasks} ->
+            {board_id,
+             tasks
+             |> Enum.sort_by(&(&1.updated_at_ms || 0), :desc)
+             |> Enum.take(positive_limit(opts[:limit], 100))}
+          end)
+
+        {:ok, Map.merge(empty, grouped)}
+
+      {:error, _reason} ->
+        {:error, :store_unavailable}
     end
   end
 
-  defp list_records(table, opts, project) do
+  defp unwrap_strict(result, opts) do
     if opts[:strict] do
-      with {:ok, records} <- Store.fetch_all(table), do: {:ok, project.(records)}
+      result
     else
-      project.(Store.list(table))
+      case result do
+        {:ok, items} -> items
+        {:error, _} -> []
+      end
     end
   end
 
@@ -354,7 +415,7 @@ defmodule LemonAutomation.KanbanStore do
               |> Map.put(:updated_at_ms, now_ms())
               |> Map.put(:completed_at_ms, completed_at(updated.status, updated.completed_at_ms))
 
-            with :ok <- Store.put(@tasks_table, task.id, updated) do
+            with :ok <- upsert_task(updated) do
               emit(:kanban_task_updated, board, updated, opts)
               {:ok, updated}
             end
@@ -399,7 +460,7 @@ defmodule LemonAutomation.KanbanStore do
                   |> Map.put(:comments, task.comments ++ [comment])
                   |> Map.put(:updated_at_ms, now)
 
-                with :ok <- Store.put(@tasks_table, task.id, updated) do
+                with :ok <- upsert_task(updated) do
                   emit(:kanban_task_commented, board, updated, opts)
                   {:ok, updated}
                 end
@@ -413,16 +474,29 @@ defmodule LemonAutomation.KanbanStore do
   def lease_task(board_id, worker_id, opts \\ [])
       when is_binary(board_id) and is_binary(worker_id) do
     with_board_lock(board_id, fn ->
-      with {:ok, board} <- fetch_board(board_id) do
+      case lease_task_tx(board_id, worker_id, opts) do
+        {:ok, board, updated} ->
+          emit(:kanban_task_leased, board, updated, opts)
+          {:ok, updated}
+
+        {:error, _} = error ->
+          error
+      end
+    end)
+  end
+
+  defp lease_task_tx(board_id, worker_id, opts) do
+    db_transaction(fn conn ->
+      with {:ok, board} <- fetch_board_conn(conn, board_id) do
         from_status = string_opt(opts[:from_status]) || List.first(board.columns) || "todo"
         to_status = lease_status(board.columns)
         lease_ms = positive_limit(opts[:lease_ms], 300_000)
 
-        case next_available_task(board, from_status) do
-          nil ->
+        case next_available_task_conn(conn, board.id, from_status) do
+          {:ok, nil} ->
             {:error, :no_available_task}
 
-          task ->
+          {:ok, task} ->
             now = now_ms()
 
             lease = %{
@@ -443,10 +517,12 @@ defmodule LemonAutomation.KanbanStore do
               |> Map.put(:updated_at_ms, now)
               |> Map.put(:meta, task.meta |> normalize_meta() |> Map.put("kanbanLease", lease))
 
-            with :ok <- Store.put(@tasks_table, task.id, updated) do
-              emit(:kanban_task_leased, board, updated, opts)
-              {:ok, updated}
+            with :ok <- upsert_task_conn(conn, updated) do
+              {:ok, board, updated}
             end
+
+          {:error, _} = error ->
+            error
         end
       end
     end)
@@ -467,7 +543,7 @@ defmodule LemonAutomation.KanbanStore do
         lease = Map.put(active_lease(task), "expiresAtMs", now + lease_ms)
         updated = %{task | meta: Map.put(task.meta, "kanbanLease", lease)}
 
-        with :ok <- Store.put(@tasks_table, task.id, updated), do: {:ok, updated}
+        with :ok <- upsert_task(updated), do: {:ok, updated}
       end
     end)
   end
@@ -568,7 +644,7 @@ defmodule LemonAutomation.KanbanStore do
           |> Map.put(:meta, meta)
           |> Map.put(:updated_at_ms, now_ms())
 
-        with :ok <- Store.put(@tasks_table, task.id, updated) do
+        with :ok <- upsert_task(updated) do
           emit(:kanban_task_updated, board, updated, [])
           {:ok, updated}
         end
@@ -591,7 +667,7 @@ defmodule LemonAutomation.KanbanStore do
             updated_at_ms: now_ms()
         }
 
-        with :ok <- Store.put(@tasks_table, task.id, updated) do
+        with :ok <- upsert_task(updated) do
           emit(:kanban_task_updated, board, updated, [])
           {:ok, updated}
         end
@@ -641,7 +717,7 @@ defmodule LemonAutomation.KanbanStore do
       |> Map.put(:completed_at_ms, now)
       |> Map.put(:meta, terminal_meta(task.meta, "completed", opts))
 
-    with :ok <- Store.put(@tasks_table, task.id, updated) do
+    with :ok <- upsert_task(updated) do
       emit(:kanban_task_completed, board, updated, opts)
       {:ok, updated}
     end
@@ -667,7 +743,7 @@ defmodule LemonAutomation.KanbanStore do
         terminal_meta(task.meta, "failed", opts) |> Map.put("lastFailure", failure)
       )
 
-    with :ok <- Store.put(@tasks_table, task.id, updated) do
+    with :ok <- upsert_task(updated) do
       emit(:kanban_task_failed, board, updated, opts)
       {:ok, updated}
     end
@@ -680,7 +756,7 @@ defmodule LemonAutomation.KanbanStore do
       |> Map.put(:updated_at_ms, now_ms())
       |> Map.put(:meta, clear_lease(task.meta))
 
-    :ok = Store.put(@tasks_table, task.id, updated)
+    :ok = upsert_task(updated)
     emit(:kanban_task_reclaimed, board, updated, opts)
     updated
   end
@@ -706,10 +782,14 @@ defmodule LemonAutomation.KanbanStore do
   def clear_board(board_id, opts \\ []) when is_binary(board_id) do
     board = get_board(board_id)
 
-    list_tasks(board_id, limit: 10_000)
-    |> Enum.each(fn task -> Store.delete(@tasks_table, task.id) end)
+    result =
+      db_transaction(fn conn ->
+        with :ok <- Sqlite.exec(conn, "DELETE FROM kanban_tasks WHERE board_id = ?1", [board_id]) do
+          Sqlite.exec(conn, "DELETE FROM kanban_boards WHERE board_id = ?1", [board_id])
+        end
+      end)
 
-    with :ok <- Store.delete(@boards_table, board_id) do
+    with :ok <- result do
       if board != %{} do
         emit(:kanban_board_cleared, board, nil, opts)
       end
@@ -721,14 +801,13 @@ defmodule LemonAutomation.KanbanStore do
   @spec diagnostics(keyword()) :: map()
   def diagnostics(opts \\ []) do
     boards = list_boards(limit: opts[:limit] || 20)
-    board_ids = MapSet.new(Enum.map(boards, & &1.id))
+    board_ids = Enum.map(boards, & &1.id)
 
     tasks =
-      @tasks_table
-      |> Store.list()
-      |> Enum.map(fn {_key, task} -> normalize_task(task) end)
-      |> Enum.reject(&(&1 == %{}))
-      |> Enum.filter(&MapSet.member?(board_ids, &1.board_id))
+      case list_tasks_for_diagnostics(board_ids) do
+        {:ok, list} -> list
+        {:error, _} -> []
+      end
 
     %{
       board_count: length(boards),
@@ -770,23 +849,79 @@ defmodule LemonAutomation.KanbanStore do
   defp validate_title(""), do: {:error, :empty_title}
   defp validate_title(_title), do: :ok
 
-  defp next_available_task(board, from_status) do
-    completed = completed_task_ids(board.id)
+  defp fetch_board_conn(conn, board_id) do
+    case Sqlite.query_one(conn, "SELECT board_json FROM kanban_boards WHERE board_id = ?1", [
+           board_id
+         ]) do
+      {:ok, [json]} ->
+        case normalize_board(decode_map(json)) do
+          %{} = board when map_size(board) == 0 -> {:error, :board_not_found}
+          board -> {:ok, board}
+        end
 
-    board.id
-    |> list_tasks(status: from_status, limit: 10_000)
-    |> Enum.sort_by(&(&1.created_at_ms || 0), :asc)
-    |> Enum.find(fn task ->
-      is_nil(active_lease(task)) and not Map.has_key?(task.meta, "lastFailure") and
-        not tracked_run?(task) and Enum.all?(task.depends_on, &MapSet.member?(completed, &1))
-    end)
+      {:ok, nil} ->
+        {:error, :board_not_found}
+
+      {:error, _} ->
+        {:error, :store_unavailable}
+    end
   end
 
-  defp completed_task_ids(board_id) do
-    board_id
-    |> list_tasks(status: "done", limit: 10_000)
-    |> Enum.map(& &1.id)
-    |> MapSet.new()
+  defp next_available_task_conn(conn, board_id, from_status) do
+    case Sqlite.query_all(
+           conn,
+           "SELECT status, task_json FROM kanban_tasks WHERE board_id = ?1 AND status IN (?2, 'done')",
+           [board_id, from_status]
+         ) do
+      {:ok, rows} ->
+        tasks =
+          rows
+          |> Enum.map(fn [_status, json] -> normalize_task(decode_map(json)) end)
+          |> Enum.reject(&(&1 == %{}))
+
+        completed =
+          tasks
+          |> Enum.filter(&(&1.status == "done"))
+          |> Enum.map(& &1.id)
+          |> MapSet.new()
+
+        candidate =
+          tasks
+          |> Enum.filter(&(&1.status == from_status))
+          |> Enum.sort_by(&(&1.created_at_ms || 0), :asc)
+          |> Enum.find(fn task ->
+            is_nil(active_lease(task)) and not Map.has_key?(task.meta, "lastFailure") and
+              not tracked_run?(task) and
+              Enum.all?(task.depends_on, &MapSet.member?(completed, &1))
+          end)
+
+        {:ok, candidate}
+
+      {:error, _} ->
+        {:error, :store_unavailable}
+    end
+  end
+
+  defp upsert_task_conn(conn, task) do
+    Sqlite.exec(
+      conn,
+      """
+      INSERT INTO kanban_tasks (task_id, board_id, status, task_json, updated_at_ms)
+      VALUES (?1, ?2, ?3, ?4, ?5)
+      ON CONFLICT(task_id) DO UPDATE SET
+        board_id = excluded.board_id,
+        status = excluded.status,
+        task_json = excluded.task_json,
+        updated_at_ms = excluded.updated_at_ms
+      """,
+      [
+        task.id,
+        task.board_id,
+        task.status || "todo",
+        DB.encode_json!(task),
+        task.updated_at_ms || now_ms()
+      ]
+    )
   end
 
   defp apply_task_attrs(task, board, attrs) when is_map(attrs) or is_list(attrs) do
@@ -1147,6 +1282,92 @@ defmodule LemonAutomation.KanbanStore do
       do: LemonCore.Bus.broadcast(changed_topic(), {:kanban_changed, board_id})
 
     :ok
+  end
+
+  defp upsert_board(board) do
+    db_exec(
+      """
+      INSERT INTO kanban_boards (board_id, board_json, updated_at_ms)
+      VALUES (?1, ?2, ?3)
+      ON CONFLICT(board_id) DO UPDATE SET
+        board_json = excluded.board_json,
+        updated_at_ms = excluded.updated_at_ms
+      """,
+      [board.id, DB.encode_json!(board), board.updated_at_ms || now_ms()]
+    )
+  end
+
+  defp upsert_task(task) do
+    db_exec(
+      """
+      INSERT INTO kanban_tasks (task_id, board_id, status, task_json, updated_at_ms)
+      VALUES (?1, ?2, ?3, ?4, ?5)
+      ON CONFLICT(task_id) DO UPDATE SET
+        board_id = excluded.board_id,
+        status = excluded.status,
+        task_json = excluded.task_json,
+        updated_at_ms = excluded.updated_at_ms
+      """,
+      [
+        task.id,
+        task.board_id,
+        task.status || "todo",
+        DB.encode_json!(task),
+        task.updated_at_ms || now_ms()
+      ]
+    )
+  end
+
+  defp list_tasks_for_diagnostics([]), do: {:ok, []}
+
+  defp list_tasks_for_diagnostics(board_ids) do
+    unique_ids = Enum.uniq(board_ids)
+    placeholders = Enum.map_join(1..length(unique_ids), ", ", &"?#{&1}")
+
+    case db_query_all(
+           "SELECT task_json FROM kanban_tasks WHERE board_id IN (#{placeholders})",
+           unique_ids
+         ) do
+      {:ok, rows} ->
+        {:ok,
+         rows
+         |> Enum.map(fn [json] -> normalize_task(decode_map(json)) end)
+         |> Enum.reject(&(&1 == %{}))}
+
+      {:error, _reason} ->
+        {:error, :store_unavailable}
+    end
+  end
+
+  defp decode_map(json) when is_binary(json) do
+    case DB.decode_json(json) do
+      {:ok, map} when is_map(map) -> map
+      _ -> nil
+    end
+  end
+
+  defp db_exec(sql, params) do
+    DB.exec(sql, params)
+  catch
+    :exit, reason -> {:error, {:db_exit, reason}}
+  end
+
+  defp db_query_one(sql, params) do
+    DB.query_one(sql, params)
+  catch
+    :exit, reason -> {:error, {:db_exit, reason}}
+  end
+
+  defp db_query_all(sql, params \\ []) do
+    DB.query_all(sql, params)
+  catch
+    :exit, reason -> {:error, {:db_exit, reason}}
+  end
+
+  defp db_transaction(fun) do
+    DB.transaction(fun)
+  catch
+    :exit, reason -> {:error, {:db_exit, reason}}
   end
 
   defp field(map, key), do: Map.get(map, key) || Map.get(map, Atom.to_string(key))

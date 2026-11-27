@@ -4,7 +4,9 @@ defmodule LemonAutomation.Blueprint.CatalogTest do
   alias LemonAutomation.Blueprint.Catalog
 
   @tag :tmp_dir
-  test "derives the canonical catalog and returns content-free bundle projections", %{tmp_dir: root} do
+  test "derives the canonical catalog and returns content-free bundle projections", %{
+    tmp_dir: root
+  } do
     opts = catalog_opts(root)
     catalog = Catalog.root(opts)
     bundle = Path.join(catalog, "daily-note")
@@ -72,7 +74,7 @@ defmodule LemonAutomation.Blueprint.CatalogTest do
   defp copy_example!(destination) do
     source =
       Path.expand(
-        "../../../../../examples/skill-automation-bundles/daily-note",
+        "../../../../../../examples/skill-automation-bundles/daily-note",
         __DIR__
       )
 

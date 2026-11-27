@@ -728,14 +728,6 @@ defmodule LemonAutomation.Tools.CronTest do
       end)
     end
 
-    LemonCore.Store.list(:cron_jobs)
-    |> Enum.each(fn {job_id, _} ->
-      LemonCore.Store.delete(:cron_jobs, job_id)
-    end)
-
-    LemonCore.Store.list(:cron_runs)
-    |> Enum.each(fn {run_id, _} ->
-      LemonCore.Store.delete(:cron_runs, run_id)
-    end)
+    LemonRuntime.DB.truncate_tables!(["cron_jobs", "cron_runs"])
   end
 end

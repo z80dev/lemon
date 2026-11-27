@@ -89,11 +89,20 @@ defmodule LemonAutomation.SkillCuratorTest do
     id = "curator-reference-#{System.unique_integer([:positive])}"
 
     :ok =
-      LemonCore.Store.put(:cron_jobs, id, %{
-        "id" => id,
-        "enabled" => false,
-        "prompt" => "Use cron-skill"
-      })
+      LemonRuntime.DB.exec(
+        """
+        INSERT INTO cron_jobs (job_id, enabled, next_run_at_ms, job_json, updated_at_ms)
+        VALUES (?1, 0, NULL, ?2, 0)
+        """,
+        [
+          id,
+          LemonRuntime.DB.encode_json!(%{
+            "id" => id,
+            "enabled" => false,
+            "prompt" => "Use cron-skill"
+          })
+        ]
+      )
 
     on_exit(fn -> LemonAutomation.CronStore.delete_job(id) end)
     opts = [scope: :project, cwd: cwd, now: ~U[2026-05-06 00:00:00Z]]

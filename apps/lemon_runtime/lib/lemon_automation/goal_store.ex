@@ -10,10 +10,10 @@ defmodule LemonAutomation.GoalStore do
   require Logger
 
   alias LemonAutomation.GoalAuthority
-  alias LemonCore.{Bus, Event, Introspection, Store}
+  alias LemonCore.{Bus, Event, Introspection}
   alias LemonCore.Events.GoalChanged
+  alias LemonRuntime.DB
 
-  @table :goals
   @statuses ~w(active paused completed)
   @loop_actions ~w(continue done blocked needs_input)
   @loop_statuses ~w(running reconciling stopped finished limit_reached error)
@@ -105,21 +105,21 @@ defmodule LemonAutomation.GoalStore do
     end)
   end
 
-  # Every goal rewrite is a compare-and-swap against the exact stored value it
-  # was computed from, recomputed on a concurrent change. No writer (pause,
-  # resume, loop status, continuation) can therefore overwrite a newer field,
-  # such as a narrowed authority, with its stale snapshot. `fun` receives the
-  # normalized goal (`%{}` when absent) and returns `{:ok, updated}`,
+  # Every goal rewrite is an optimistic compare-and-swap against the row's
+  # monotonic `version` column, recomputed on a concurrent change. No writer
+  # (pause, resume, loop status, continuation) can therefore overwrite a newer
+  # field, such as a narrowed authority, with its stale snapshot. `fun` receives
+  # the normalized goal (`%{}` when absent) and returns `{:ok, updated}`,
   # `{:unchanged, goal}` (no write) or an error.
   defp update(session_key, fun, attempts \\ @cas_attempts)
 
   defp update(_session_key, _fun, 0), do: {:error, :conflict}
 
   defp update(session_key, fun, attempts) do
-    with {:ok, stored} <- fetch_stored(session_key) do
+    with {:ok, {stored, version}} <- fetch_stored(session_key) do
       case fun.(normalize_stored(stored)) do
         {:ok, updated} ->
-          case Store.compare_and_swap(@table, session_key, stored, updated) do
+          case compare_and_swap(session_key, version, updated) do
             :ok -> {:ok, updated}
             {:error, :mismatch} -> update(session_key, fun, attempts - 1)
             {:error, _reason} = error -> error
@@ -135,8 +135,66 @@ defmodule LemonAutomation.GoalStore do
   end
 
   defp fetch_stored(session_key) do
-    case Store.fetch(@table, session_key) do
-      {:ok, stored} -> {:ok, stored}
+    case db_query_one("SELECT goal_json, version FROM goals WHERE session_key = ?1", [session_key]) do
+      {:ok, nil} ->
+        {:ok, {nil, nil}}
+
+      {:ok, [json, version]} ->
+        {:ok, {decode_goal(json), version}}
+
+      {:error, _reason} ->
+        {:error, :store_unavailable}
+    end
+  end
+
+  defp compare_and_swap(session_key, nil, updated) do
+    case db_exec_changes(
+           """
+           INSERT INTO goals (session_key, status, goal_json, version, updated_at_ms)
+           VALUES (?1, ?2, ?3, 1, ?4)
+           ON CONFLICT(session_key) DO NOTHING
+           """,
+           [
+             session_key,
+             updated.status || "active",
+             DB.encode_json!(updated),
+             updated.updated_at_ms || now_ms()
+           ]
+         ) do
+      {:ok, 1} -> :ok
+      {:ok, 0} -> {:error, :mismatch}
+      {:error, _reason} -> {:error, :store_unavailable}
+    end
+  end
+
+  defp compare_and_swap(session_key, version, updated) when is_integer(version) do
+    case db_exec_changes(
+           """
+           UPDATE goals
+           SET status = ?1, goal_json = ?2, version = version + 1, updated_at_ms = ?3
+           WHERE session_key = ?4 AND version = ?5
+           """,
+           [
+             updated.status || "active",
+             DB.encode_json!(updated),
+             updated.updated_at_ms || now_ms(),
+             session_key,
+             version
+           ]
+         ) do
+      {:ok, 1} -> :ok
+      {:ok, 0} -> {:error, :mismatch}
+      {:error, _reason} -> {:error, :store_unavailable}
+    end
+  end
+
+  defp compare_and_delete(session_key, version) when is_integer(version) do
+    case db_exec_changes(
+           "DELETE FROM goals WHERE session_key = ?1 AND version = ?2",
+           [session_key, version]
+         ) do
+      {:ok, 1} -> :ok
+      {:ok, 0} -> {:error, :mismatch}
       {:error, _reason} -> {:error, :store_unavailable}
     end
   end
@@ -161,30 +219,57 @@ defmodule LemonAutomation.GoalStore do
 
   @spec get(binary()) :: map()
   def get(session_key) when is_binary(session_key) do
-    case Store.get(@table, session_key) do
-      nil -> %{}
-      goal when is_map(goal) -> normalize_goal(goal)
-      _ -> %{}
+    case db_query_one("SELECT goal_json FROM goals WHERE session_key = ?1", [session_key]) do
+      {:ok, [json]} ->
+        case decode_goal(json) do
+          goal when is_map(goal) -> normalize_goal(goal)
+          _ -> %{}
+        end
+
+      _ ->
+        %{}
     end
   end
 
   @doc "List goals. `strict: true` returns `{:ok, goals}` or a store error, never false emptiness."
   @spec list(keyword()) :: [map()] | {:ok, [map()]} | {:error, term()}
   def list(opts \\ []) do
-    project = fn records ->
-      records
-      |> Enum.map(fn {_key, goal} -> normalize_goal(goal) end)
-      |> Enum.reject(&(&1 == %{}))
-      |> maybe_filter(:status, opts[:status] && to_string(opts[:status]))
-      |> maybe_filter(:agent_id, opts[:agent_id] && to_string(opts[:agent_id]))
-      |> Enum.sort_by(&(&1[:updated_at_ms] || 0), :desc)
-      |> Enum.take(opts[:limit] || 50)
-    end
+    status = opts[:status] && to_string(opts[:status])
+    agent_id = opts[:agent_id] && to_string(opts[:agent_id])
+    limit = opts[:limit] || 50
+
+    {sql, params} =
+      if is_binary(status) and status != "" do
+        {"SELECT goal_json FROM goals WHERE status = ?1 ORDER BY updated_at_ms DESC", [status]}
+      else
+        {"SELECT goal_json FROM goals ORDER BY updated_at_ms DESC", []}
+      end
+
+    result =
+      case db_query_all(sql, params) do
+        {:ok, rows} ->
+          goals =
+            rows
+            |> Enum.map(fn [json] -> normalize_goal(decode_goal(json)) end)
+            |> Enum.reject(&(&1 == %{}))
+            |> maybe_filter(:status, status)
+            |> maybe_filter(:agent_id, agent_id)
+            |> Enum.sort_by(&(&1[:updated_at_ms] || 0), :desc)
+            |> Enum.take(limit)
+
+          {:ok, goals}
+
+        {:error, _reason} ->
+          {:error, :store_unavailable}
+      end
 
     if opts[:strict] do
-      with {:ok, records} <- Store.fetch_all(@table), do: {:ok, project.(records)}
+      result
     else
-      project.(Store.list(@table))
+      case result do
+        {:ok, goals} -> goals
+        {:error, _} -> []
+      end
     end
   end
 
@@ -340,26 +425,74 @@ defmodule LemonAutomation.GoalStore do
   end
 
   @doc false
-  # The goal row of a session, for `LemonAutomation.GoalSessionParticipant`.
-  @spec lifecycle_tables() :: [atom()]
-  def lifecycle_tables, do: [@table]
+  @spec snapshot_row(binary()) :: {:ok, map() | nil} | {:error, :store_unavailable}
+  def snapshot_row(session_key) when is_binary(session_key) do
+    case db_query_one(
+           "SELECT status, goal_json, version, updated_at_ms FROM goals WHERE session_key = ?1",
+           [session_key]
+         ) do
+      {:ok, nil} ->
+        {:ok, nil}
+
+      {:ok, [status, goal_json, version, updated_at_ms]} ->
+        {:ok,
+         %{
+           session_key: session_key,
+           status: status,
+           goal_json: goal_json,
+           version: version,
+           updated_at_ms: updated_at_ms
+         }}
+
+      {:error, _reason} ->
+        {:error, :store_unavailable}
+    end
+  end
+
+  @doc false
+  @spec restore_row(map() | nil) :: :ok | {:error, :store_unavailable}
+  def restore_row(nil), do: :ok
+
+  def restore_row(%{
+        session_key: session_key,
+        status: status,
+        goal_json: goal_json,
+        version: version,
+        updated_at_ms: updated_at_ms
+      }) do
+    case db_exec(
+           """
+           INSERT INTO goals (session_key, status, goal_json, version, updated_at_ms)
+           VALUES (?1, ?2, ?3, ?4, ?5)
+           ON CONFLICT(session_key) DO UPDATE SET
+             status = excluded.status,
+             goal_json = excluded.goal_json,
+             version = excluded.version,
+             updated_at_ms = excluded.updated_at_ms
+           """,
+           [session_key, status, goal_json, version, updated_at_ms]
+         ) do
+      :ok -> :ok
+      {:error, _reason} -> {:error, :store_unavailable}
+    end
+  end
 
   @spec clear(binary(), keyword()) :: :ok | {:error, term()}
   def clear(session_key, opts \\ []) when is_binary(session_key),
     do: clear(session_key, opts, @cas_attempts)
 
-  # Deletes exactly the goal that was read, so a concurrent `set` is never
-  # erased by a clear computed from the previous goal.
+  # Deletes exactly the goal version that was read, so a concurrent `set` is
+  # never erased by a clear computed from the previous goal.
   defp clear(_session_key, _opts, 0), do: {:error, :conflict}
 
   defp clear(session_key, opts, attempts) do
-    with {:ok, stored} <- fetch_stored(session_key) do
-      case stored do
+    with {:ok, {stored, version}} <- fetch_stored(session_key) do
+      case version do
         nil ->
           :ok
 
-        stored ->
-          case Store.compare_and_delete(@table, session_key, stored) do
+        version ->
+          case compare_and_delete(session_key, version) do
             :ok ->
               if is_map(stored) and map_size(stored) > 0 do
                 goal =
@@ -714,6 +847,37 @@ defmodule LemonAutomation.GoalStore do
     error ->
       Logger.debug("Failed to emit goal event #{event_type}: #{Exception.message(error)}")
       :ok
+  end
+
+  defp decode_goal(json) when is_binary(json) do
+    case DB.decode_json(json) do
+      {:ok, map} when is_map(map) -> map
+      _ -> nil
+    end
+  end
+
+  defp db_exec(sql, params) do
+    DB.exec(sql, params)
+  catch
+    :exit, reason -> {:error, {:db_exit, reason}}
+  end
+
+  defp db_exec_changes(sql, params) do
+    DB.exec_changes(sql, params)
+  catch
+    :exit, reason -> {:error, {:db_exit, reason}}
+  end
+
+  defp db_query_one(sql, params) do
+    DB.query_one(sql, params)
+  catch
+    :exit, reason -> {:error, {:db_exit, reason}}
+  end
+
+  defp db_query_all(sql, params) do
+    DB.query_all(sql, params)
+  catch
+    :exit, reason -> {:error, {:db_exit, reason}}
   end
 
   defp field(map, key), do: Map.get(map, key) || Map.get(map, Atom.to_string(key))

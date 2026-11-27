@@ -362,8 +362,32 @@ defmodule LemonAutomation.GoalStoreTest do
   defp written?(:continuation, goal), do: goal.last_run_id == "run_race"
   defp written?(:verdict, goal), do: goal.meta["goalLoop"]["verdictCount"] == 1
 
+  test "GoalSessionParticipant snapshots, deletes, verifies, and restores goal rows", %{
+    session_key: key
+  } do
+    alias LemonAutomation.GoalSessionParticipant
+
+    assert {:ok, nil} = GoalSessionParticipant.snapshot(key, :delete)
+    assert :ok = GoalSessionParticipant.verify_deleted(key, :delete, nil)
+
+    assert {:ok, goal} =
+             GoalStore.set(key, "Durable goal",
+               authority: LemonAutomation.GoalAuthority.operator()
+             )
+
+    assert {:ok, snapshot} = GoalSessionParticipant.snapshot(key, :delete)
+    assert snapshot.session_key == key
+    assert :ok = GoalSessionParticipant.delete(key, :delete, snapshot)
+    assert :ok = GoalSessionParticipant.verify_deleted(key, :delete, snapshot)
+    assert GoalStore.get(key) == %{}
+
+    assert :ok = GoalSessionParticipant.restore(key, :delete, snapshot)
+    assert GoalStore.get(key).id == goal.id
+    assert GoalStore.get(key).objective == "Durable goal"
+  end
+
   defp race(funs) do
-    store = Process.whereis(LemonCore.Store)
+    store = Process.whereis(LemonRuntime.DB)
     :ok = :sys.suspend(store)
 
     tasks =

@@ -154,7 +154,9 @@ defmodule LemonAutomation.GoalLoopTest do
     @moduledoc false
 
     def judge(goal, _opts) do
-      send(goal.meta["testPid"], {:judge_goal, goal.id})
+      if pid = :persistent_term.get({__MODULE__, :test_pid}, nil),
+        do: send(pid, {:judge_goal, goal.id})
+
       {:ok, %{action: :continue, reason: "still open", source: "test"}}
     end
   end
@@ -213,8 +215,10 @@ defmodule LemonAutomation.GoalLoopTest do
   defmodule RunnerJudge do
     @moduledoc false
 
-    def judge(goal, context) do
-      send(goal.meta["testPid"], {:runner_judge, context.model})
+    def judge(_goal, context) do
+      if pid = :persistent_term.get({__MODULE__, :test_pid}, nil),
+        do: send(pid, {:runner_judge, context.model})
+
       %{action: :done, reason: "runner says done"}
     end
   end
@@ -333,6 +337,8 @@ defmodule LemonAutomation.GoalLoopTest do
   setup do
     session_key = "goal-loop-test-#{System.unique_integer([:positive])}"
     Process.put(:goal_loop_test_pid, self())
+    :persistent_term.put({ContinueJudge, :test_pid}, self())
+    :persistent_term.put({RunnerJudge, :test_pid}, self())
     :persistent_term.put({AbortableLoopRouter, :test_pid}, self())
     :persistent_term.put({AcceptedWindowLoopRouter, :test_pid}, self())
     :persistent_term.put({AmbiguousLoopRouter, :test_pid}, self())
@@ -342,6 +348,8 @@ defmodule LemonAutomation.GoalLoopTest do
 
     on_exit(fn ->
       GoalStore.clear(session_key)
+      :persistent_term.erase({ContinueJudge, :test_pid})
+      :persistent_term.erase({RunnerJudge, :test_pid})
       :persistent_term.erase({AbortableLoopRouter, :test_pid})
       :persistent_term.erase({AcceptedWindowLoopRouter, :test_pid})
       :persistent_term.erase({AmbiguousLoopRouter, :test_pid})
@@ -357,7 +365,7 @@ defmodule LemonAutomation.GoalLoopTest do
     assert {:ok, _goal} =
              GoalStore.set(session_key, "Keep going",
                agent_id: "agent_1",
-               meta: %{"testPid" => self()},
+               meta: %{},
                authority: LemonAutomation.GoalAuthority.operator()
              )
 
@@ -418,7 +426,7 @@ defmodule LemonAutomation.GoalLoopTest do
     assert {:ok, _goal} =
              GoalStore.set(session_key, "Judge me",
                agent_id: "agent_1",
-               meta: %{"testPid" => self()},
+               meta: %{},
                authority: LemonAutomation.GoalAuthority.operator()
              )
 
@@ -448,7 +456,7 @@ defmodule LemonAutomation.GoalLoopTest do
     assert {:ok, _goal} =
              GoalStore.set(session_key, "Judge me",
                agent_id: "agent_1",
-               meta: %{"testPid" => self()},
+               meta: %{},
                authority: LemonAutomation.GoalAuthority.operator()
              )
 
@@ -583,7 +591,7 @@ defmodule LemonAutomation.GoalLoopTest do
     assert {:ok, _goal} =
              GoalStore.set(session_key, "Fail open",
                agent_id: "agent_1",
-               meta: %{"testPid" => self()},
+               meta: %{},
                authority: LemonAutomation.GoalAuthority.operator()
              )
 
@@ -608,7 +616,7 @@ defmodule LemonAutomation.GoalLoopTest do
              GoalStore.set(session_key, "Budgeted",
                agent_id: "agent_1",
                budget: %{"max_continuations" => 0},
-               meta: %{"testPid" => self()},
+               meta: %{},
                authority: LemonAutomation.GoalAuthority.operator()
              )
 
@@ -642,7 +650,7 @@ defmodule LemonAutomation.GoalLoopTest do
     assert {:ok, _goal} =
              GoalStore.set(session_key, "Keep going autonomously",
                agent_id: "agent_1",
-               meta: %{"testPid" => self()},
+               meta: %{},
                authority: LemonAutomation.GoalAuthority.operator()
              )
 
@@ -672,7 +680,7 @@ defmodule LemonAutomation.GoalLoopTest do
     assert {:ok, _goal} =
              GoalStore.set(session_key, "Finish synchronously",
                agent_id: "agent_1",
-               meta: %{"testPid" => self()},
+               meta: %{},
                authority: LemonAutomation.GoalAuthority.operator()
              )
 
@@ -696,7 +704,7 @@ defmodule LemonAutomation.GoalLoopTest do
     assert {:ok, _goal} =
              GoalStore.set(session_key, "Timeout",
                agent_id: "agent_1",
-               meta: %{"testPid" => self()},
+               meta: %{},
                authority: LemonAutomation.GoalAuthority.operator()
              )
 
@@ -945,7 +953,7 @@ defmodule LemonAutomation.GoalLoopTest do
     assert {:ok, _goal} =
              GoalStore.set(session_key, "Stop after this run",
                agent_id: "agent_1",
-               meta: %{"testPid" => self()},
+               meta: %{},
                authority: LemonAutomation.GoalAuthority.operator()
              )
 
@@ -1015,7 +1023,7 @@ defmodule LemonAutomation.GoalLoopTest do
     assert {:ok, _goal} =
              GoalStore.set(session_key, "Persist abort intent before dispatch",
                agent_id: "agent_1",
-               meta: %{"testPid" => self()},
+               meta: %{},
                authority: LemonAutomation.GoalAuthority.operator()
              )
 
@@ -1095,7 +1103,7 @@ defmodule LemonAutomation.GoalLoopTest do
     assert {:ok, _goal} =
              GoalStore.set(session_key, "Stop with ambiguous abort",
                agent_id: "agent_1",
-               meta: %{"testPid" => self()},
+               meta: %{},
                authority: LemonAutomation.GoalAuthority.operator()
              )
 
@@ -1153,7 +1161,7 @@ defmodule LemonAutomation.GoalLoopTest do
     assert {:ok, _goal} =
              GoalStore.set(session_key, "Stop inside the acceptance window",
                agent_id: "default",
-               meta: %{"testPid" => self()},
+               meta: %{},
                authority: LemonAutomation.GoalAuthority.operator()
              )
 
@@ -1231,7 +1239,7 @@ defmodule LemonAutomation.GoalLoopTest do
     assert {:ok, _goal} =
              GoalStore.set(session_key, "Retain uncertain work",
                agent_id: "agent_1",
-               meta: %{"testPid" => self()},
+               meta: %{},
                authority: LemonAutomation.GoalAuthority.operator()
              )
 
@@ -1285,7 +1293,7 @@ defmodule LemonAutomation.GoalLoopTest do
     assert {:ok, _goal} =
              GoalStore.set(session_key, "Retain malformed waiter ownership",
                agent_id: "agent_1",
-               meta: %{"testPid" => self()},
+               meta: %{},
                authority: LemonAutomation.GoalAuthority.operator()
              )
 
@@ -1335,7 +1343,7 @@ defmodule LemonAutomation.GoalLoopTest do
 
     assert {:ok, _goal} =
              GoalStore.set(session_key, "Keep uncertain abort ownership",
-               meta: %{"testPid" => self()},
+               meta: %{},
                authority: LemonAutomation.GoalAuthority.operator()
              )
 

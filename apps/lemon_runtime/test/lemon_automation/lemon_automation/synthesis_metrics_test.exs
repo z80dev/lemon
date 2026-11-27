@@ -1,11 +1,9 @@
 defmodule LemonAutomation.SynthesisMetricsTest do
-  # async: false — the metric rows live in the shared LemonCore.Store table.
+  # async: false — the metric rows live in the shared LemonRuntime.DB table.
   use ExUnit.Case, async: false
 
   alias LemonAutomation.SynthesisMetrics
-  alias LemonCore.Store
-
-  @table :synthesis_metrics
+  alias LemonRuntime.DB
 
   setup do
     SynthesisMetrics.clear()
@@ -37,7 +35,12 @@ defmodule LemonAutomation.SynthesisMetricsTest do
       latest_doc_ms: Keyword.get(attrs, :latest_doc_ms)
     }
 
-    Store.put(@table, id, row)
+    :ok =
+      DB.exec(
+        "INSERT INTO synthesis_metrics (metric_key, metric_json, updated_at_ms) VALUES (?1, ?2, ?3)",
+        [id, DB.encode_json!(row), ts_ms]
+      )
+
     row
   end
 
@@ -71,16 +74,24 @@ defmodule LemonAutomation.SynthesisMetricsTest do
       ts_ms = LemonCore.Clock.now_ms()
       id = "synmet_#{ts_ms}_#{System.unique_integer([:positive])}"
 
-      Store.put(@table, id, %{
-        "id" => id,
-        "ts_ms" => ts_ms,
-        "agent_id" => "string-keys",
-        "total_candidates" => 9,
-        "generated" => 5,
-        "blocked_by_audit" => 2,
-        "skipped_other" => 2,
-        "latest_doc_ms" => 42
-      })
+      :ok =
+        DB.exec(
+          "INSERT INTO synthesis_metrics (metric_key, metric_json, updated_at_ms) VALUES (?1, ?2, ?3)",
+          [
+            id,
+            DB.encode_json!(%{
+              "id" => id,
+              "ts_ms" => ts_ms,
+              "agent_id" => "string-keys",
+              "total_candidates" => 9,
+              "generated" => 5,
+              "blocked_by_audit" => 2,
+              "skipped_other" => 2,
+              "latest_doc_ms" => 42
+            }),
+            ts_ms
+          ]
+        )
 
       assert [row] = SynthesisMetrics.list()
       assert row.agent_id == "string-keys"
@@ -131,12 +142,12 @@ defmodule LemonAutomation.SynthesisMetricsTest do
         seed_row(ts_ms: i, total_candidates: 1, generated: 1)
       end
 
-      assert length(Store.list(@table)) == 509
+      assert {:ok, [509]} = DB.query_one("SELECT COUNT(*) FROM synthesis_metrics")
 
       # The 510th row triggers the prune down to the cap.
       SynthesisMetrics.record_run(agent_id, run_result(total_candidates: 1, generated: ["k"]))
 
-      assert length(Store.list(@table)) == 500
+      assert {:ok, [500]} = DB.query_one("SELECT COUNT(*) FROM synthesis_metrics")
 
       rows = SynthesisMetrics.list()
       assert length(rows) == 500

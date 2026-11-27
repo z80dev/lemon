@@ -339,7 +339,18 @@ defmodule LemonAutomation.GoalAuthorityTest do
       meta: %{"goalLoop" => %{"auto" => %{"enabled" => true}}}
     }
 
-    :ok = LemonCore.Store.put(:goals, key, legacy)
+    :ok =
+      LemonRuntime.DB.exec(
+        """
+        INSERT INTO goals (session_key, status, goal_json, version, updated_at_ms)
+        VALUES (?1, 'active', ?2, 1, ?3)
+        ON CONFLICT(session_key) DO UPDATE SET
+          status = excluded.status,
+          goal_json = excluded.goal_json,
+          updated_at_ms = excluded.updated_at_ms
+        """,
+        [key, LemonRuntime.DB.encode_json!(legacy), now]
+      )
 
     send(GoalLoopManager, :auto_tick)
     assert {:ok, _status} = GoalLoopManager.status(key)

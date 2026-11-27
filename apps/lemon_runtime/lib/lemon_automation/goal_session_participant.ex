@@ -9,20 +9,24 @@ defmodule LemonAutomation.GoalSessionParticipant do
   @behaviour LemonCore.SessionLifecycle.Participant
 
   alias LemonAutomation.GoalStore
-  alias LemonCore.SessionLifecycle.StoreRows
 
   @impl true
   def snapshot(session_key, :delete),
-    do: StoreRows.snapshot(session_key, GoalStore.lifecycle_tables())
+    do: GoalStore.snapshot_row(session_key)
 
   @impl true
-  def delete(session_key, :delete, _rows),
+  def delete(session_key, :delete, _row),
     do: GoalStore.clear(session_key, record_introspection: false)
 
   @impl true
-  def verify_deleted(session_key, :delete, rows),
-    do: StoreRows.verify_deleted(session_key, GoalStore.lifecycle_tables(), rows)
+  def verify_deleted(session_key, :delete, _row) do
+    case GoalStore.snapshot_row(session_key) do
+      {:ok, nil} -> :ok
+      {:ok, _remaining} -> {:error, :rows_remain}
+      {:error, _} = error -> error
+    end
+  end
 
   @impl true
-  def restore(_session_key, :delete, rows), do: StoreRows.restore(rows)
+  def restore(_session_key, :delete, row), do: GoalStore.restore_row(row)
 end

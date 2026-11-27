@@ -29,8 +29,8 @@ defmodule LemonAutomation.SynthesisRunner do
 
   ## Durable state
 
-  `LemonCore.Store` table `:synthesis_runner_state`, key `"agent:<agent_id>"`,
-  value `%{watermark_ms: ms | nil, last_run_at_ms: ms | nil}`. The watermark
+  `LemonRuntime.DB` table `synthesis_runner_state`, key `"agent:<agent_id>"`,
+  JSON value `%{watermark_ms: ms | nil, last_run_at_ms: ms | nil}`. The watermark
   advances to the newest `ingested_at_ms` the pass observed; the run timestamp
   advances on every attempt (including a raise or exit out of the pipeline) so
   a broken pipeline cannot hot-loop, and it survives restarts so a bounce does
@@ -47,11 +47,9 @@ defmodule LemonAutomation.SynthesisRunner do
   alias LemonAutomation.SynthesisMetrics
   import LemonAutomation.RunnerConfig, only: [enabled?: 1, positive_integer: 3]
 
-  alias LemonCore.Store
+  alias LemonRuntime.DB
 
   require Logger
-
-  @state_table :synthesis_runner_state
 
   @default_agent_id "default"
   @default_interval_hours 6
@@ -125,12 +123,21 @@ defmodule LemonAutomation.SynthesisRunner do
   """
   @spec get_state(String.t()) :: state()
   def get_state(agent_id) do
-    case Store.get(@state_table, state_key(agent_id)) do
-      map when is_map(map) ->
-        %{
-          watermark_ms: optional_integer(map, :watermark_ms),
-          last_run_at_ms: optional_integer(map, :last_run_at_ms)
-        }
+    case DB.query_one(
+           "SELECT state_json FROM synthesis_runner_state WHERE state_key = ?1",
+           [state_key(agent_id)]
+         ) do
+      {:ok, [json]} ->
+        case DB.decode_json(json) do
+          {:ok, map} when is_map(map) ->
+            %{
+              watermark_ms: optional_integer(map, :watermark_ms),
+              last_run_at_ms: optional_integer(map, :last_run_at_ms)
+            }
+
+          _ ->
+            %{watermark_ms: nil, last_run_at_ms: nil}
+        end
 
       _ ->
         %{watermark_ms: nil, last_run_at_ms: nil}
@@ -146,10 +153,22 @@ defmodule LemonAutomation.SynthesisRunner do
   """
   @spec put_state(String.t(), state()) :: :ok
   def put_state(agent_id, %{} = state) do
-    Store.put(@state_table, state_key(agent_id), %{
+    payload = %{
       watermark_ms: Map.get(state, :watermark_ms),
       last_run_at_ms: Map.get(state, :last_run_at_ms)
-    })
+    }
+
+    _ =
+      DB.exec(
+        """
+        INSERT INTO synthesis_runner_state (state_key, state_json, updated_at_ms)
+        VALUES (?1, ?2, ?3)
+        ON CONFLICT(state_key) DO UPDATE SET
+          state_json = excluded.state_json,
+          updated_at_ms = excluded.updated_at_ms
+        """,
+        [state_key(agent_id), DB.encode_json!(payload), LemonCore.Clock.now_ms()]
+      )
 
     :ok
   rescue
@@ -163,7 +182,7 @@ defmodule LemonAutomation.SynthesisRunner do
   """
   @spec delete_state(String.t()) :: :ok
   def delete_state(agent_id) do
-    Store.delete(@state_table, state_key(agent_id))
+    _ = DB.exec("DELETE FROM synthesis_runner_state WHERE state_key = ?1", [state_key(agent_id)])
     :ok
   rescue
     _ -> :ok

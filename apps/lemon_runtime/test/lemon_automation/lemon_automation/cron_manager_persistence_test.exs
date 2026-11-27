@@ -4,46 +4,6 @@ defmodule LemonAutomation.CronManagerPersistenceTest do
   alias LemonAutomation.{CronJob, CronManager, CronRun, CronStore}
   alias LemonCore.Bus
 
-  # Delegates to the real backend unless `refuse` names an error for the
-  # operation, so a test can fail exactly the writes it is about.
-  defmodule FaultBackend do
-    @moduledoc false
-    @behaviour LemonCore.Store.Backend
-
-    @impl true
-    def init(_opts), do: {:ok, %{}}
-    @impl true
-    def put(s, table, key, value),
-      do: guard(s, {:put, table, key, value}, &s.inner.put(&1, table, key, value))
-
-    @impl true
-    def put_new(s, table, key, value),
-      do: guard(s, {:put_new, table, key, value}, &s.inner.put_new(&1, table, key, value))
-
-    @impl true
-    def get(s, table, key), do: guard(s, {:get, table, key}, &s.inner.get(&1, table, key))
-    @impl true
-    def delete(s, table, key),
-      do: guard(s, {:delete, table, key}, &s.inner.delete(&1, table, key))
-
-    @impl true
-    def list(s, table), do: guard(s, {:list, table}, &s.inner.list(&1, table))
-
-    defp guard(s, op, fun) do
-      case s.refuse.(op) do
-        nil ->
-          case fun.(s.inner_state) do
-            {:ok, inner} -> {:ok, %{s | inner_state: inner}}
-            {:ok, value, inner} -> {:ok, value, %{s | inner_state: inner}}
-            other -> other
-          end
-
-        reason ->
-          {:error, reason}
-      end
-    end
-  end
-
   setup do
     token = System.unique_integer([:positive, :monotonic])
 
@@ -181,20 +141,12 @@ defmodule LemonAutomation.CronManagerPersistenceTest do
   end
 
   defp with_store_faults(refuse, fun) do
-    :sys.replace_state(LemonCore.Store, fn state ->
-      %{
-        state
-        | backend: FaultBackend,
-          backend_state: %{inner: state.backend, inner_state: state.backend_state, refuse: refuse}
-      }
-    end)
+    CronStore.set_fault_hook(refuse)
 
     try do
       fun.()
     after
-      :sys.replace_state(LemonCore.Store, fn %{backend_state: faulted} = state ->
-        %{state | backend: faulted.inner, backend_state: faulted.inner_state}
-      end)
+      CronStore.set_fault_hook(nil)
     end
   end
 end

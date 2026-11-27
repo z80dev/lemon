@@ -3,15 +3,17 @@ defmodule LemonCore.Doctor.CronDiagnostics do
   Redacted diagnostics for cron jobs and scheduled-run history.
   """
 
+  alias LemonAutomation.CronStore
+
   @default_limit 20
 
   @spec status(keyword()) :: map()
   def status(opts \\ []) do
     limit = Keyword.get(opts, :limit, @default_limit)
-    jobs = store_entries(:cron_jobs)
-    runs = store_entries(:cron_runs)
-    audit_events = store_entries(:cron_audit_events)
-    notices = store_entries(:cron_failure_notices)
+    jobs = CronStore.list_job_maps()
+    runs = CronStore.list_run_maps()
+    audit_events = audit_entries()
+    notices = failure_notice_entries()
     notice_job_ids = MapSet.new(notices, & &1.id)
     job_ids = MapSet.new(jobs, & &1.id)
     failing_jobs = Enum.filter(jobs, &(failure_streak(&1.data) > 0))
@@ -92,10 +94,18 @@ defmodule LemonCore.Doctor.CronDiagnostics do
     }
   end
 
-  defp store_entries(table) do
-    table
-    |> LemonCore.Store.list()
-    |> Enum.map(fn {id, data} -> %{id: to_string(id), data: normalize_map(data)} end)
+  defp audit_entries do
+    CronStore.list_audit_events(limit: CronStore.audit_retention_max())
+    |> Enum.map(fn event ->
+      %{id: to_string(Map.get(event, :id, "")), data: normalize_map(event)}
+    end)
+  end
+
+  defp failure_notice_entries do
+    CronStore.list_failure_notices()
+    |> Enum.map(fn notice ->
+      %{id: to_string(Map.get(notice, :job_id, "")), data: normalize_map(notice)}
+    end)
   end
 
   defp format_job(%{id: id, data: job}) do
