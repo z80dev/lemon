@@ -67,9 +67,7 @@ defmodule LemonCli.Setup.WizardTest do
   end
 
   @port_vars [
-    "LEMON_CONTROL_PLANE_PORT",
-    "LEMON_CONTROL_PLANE_NODE_PORT",
-    "LEMON_WEB_PORT"
+    "LEMON_CONTROL_PLANE_PORT"
   ]
 
   defmodule FailingKeyProvider do
@@ -149,12 +147,11 @@ defmodule LemonCli.Setup.WizardTest do
     end
 
     test "invalid port flags fail instead of silently using defaults" do
-      for flag <- ["--control-port", "--web-port"],
-          value <- ["0", "-1", "65536", "abc"] do
+      for value <- ["0", "-1", "65536", "abc"] do
         io = recording_io()
 
         assert {:error, :invalid_arguments} =
-                 Wizard.run_runtime([flag, value, "--non-interactive"], io)
+                 Wizard.run_runtime(["--control-port", value, "--non-interactive"], io)
 
         events = drain_events([])
         assert error_event?(events, &String.contains?(&1, "1 to 65535"))
@@ -164,13 +161,13 @@ defmodule LemonCli.Setup.WizardTest do
     end
 
     test "interactive invalid profiles and ports re-prompt", %{home: home} do
-      io = recording_io(["0", "typo", "999", "runtime_min", "abc", "0", "65536", "5050", "", ""])
+      io = recording_io(["0", "typo", "999", "runtime_min", "abc", "0", "65536", "5050"])
       assert :ok = Wizard.run_runtime([], io)
       events = drain_events([])
       assert error_event?(events, &String.contains?(&1, "Invalid profile"))
       assert error_event?(events, &String.contains?(&1, "Invalid port"))
       assert info_event?(events, &String.contains?(&1, "Runtime profile: runtime_min"))
-      assert File.read!(Path.join(home, ".lemon/ports.env")) =~ "LEMON_CONTROL_PLANE_PORT=5050\n"
+      assert File.read!(Path.join(home, ".lemon/ports.env")) == "LEMON_CONTROL_PLANE_PORT=5050\n"
       assert System.get_env("LEMON_CONTROL_PLANE_PORT") == "5050"
       assert Enum.count(prompt_events(events), &String.contains?(&1, "Choose profile")) == 4
       assert Enum.count(prompt_events(events), &String.contains?(&1, "control-plane port")) == 4
@@ -181,8 +178,6 @@ defmodule LemonCli.Setup.WizardTest do
     setup %{config_path: path} do
       configure_ready_provider(path)
       System.put_env("LEMON_CONTROL_PLANE_PORT", "4040")
-      System.put_env("LEMON_CONTROL_PLANE_NODE_PORT", "4044")
-      System.put_env("LEMON_WEB_PORT", "4080")
 
       {:ok,
        opts: [
@@ -203,25 +198,23 @@ defmodule LemonCli.Setup.WizardTest do
              )
 
       assert File.read!(Path.join(ctx.home, ".lemon/ports.env")) ==
-               "LEMON_CONTROL_PLANE_PORT=4042\nLEMON_WEB_PORT=4080\n"
+               "LEMON_CONTROL_PLANE_PORT=4042\n"
 
       assert System.get_env("LEMON_CONTROL_PLANE_PORT") == "4042"
     end
 
     test "declining the suggestion asks until a free port is entered", ctx do
-      opts = [port_free?: &(&1 not in [4080, 5000]), launch: false] ++ ctx.opts
-      assert :ok = Wizard.run_full([], recording_io(["n", "4040", "5000", "x", "5001"]), opts)
+      opts = [port_free?: &(&1 not in [4040, 5000]), launch: false] ++ ctx.opts
+      assert :ok = Wizard.run_full([], recording_io(["n", "5000", "x", "5001"]), opts)
 
       events = drain_events([])
-      assert error_event?(events, &(&1 == "Port 4040 is also in use. Choose another port."))
       assert error_event?(events, &(&1 == "Port 5000 is also in use. Choose another port."))
       assert error_event?(events, &(&1 == "Enter a port from 1 to 65535."))
-      assert System.get_env("LEMON_WEB_PORT") == "5001"
-      assert System.get_env("LEMON_CONTROL_PLANE_PORT") == "4040"
+      assert System.get_env("LEMON_CONTROL_PLANE_PORT") == "5001"
     end
 
     test "non-interactive setup picks the suggestion without asking", ctx do
-      opts = [port_free?: &(&1 != 4080), non_interactive: true] ++ ctx.opts
+      opts = [port_free?: &(&1 != 4040), non_interactive: true] ++ ctx.opts
       assert :ok = Wizard.run_full([], recording_io(), opts)
 
       events = drain_events([])
@@ -229,53 +222,10 @@ defmodule LemonCli.Setup.WizardTest do
 
       assert info_event?(
                events,
-               &(&1 == "Port 4080 for the web UI is in use; Lemon will use 4081.")
+               &(&1 == "Port 4040 for the control plane is in use; Lemon will use 4041.")
              )
 
-      assert System.get_env("LEMON_WEB_PORT") == "4081"
-    end
-
-    test "an occupied node gateway port 4044 is detected, replaced, and saved", ctx do
-      opts = [port_free?: &(&1 != 4044), launch: false] ++ ctx.opts
-      assert :ok = Wizard.run_full([], recording_io([""]), opts)
-
-      events = drain_events([])
-
-      assert "Port 4044 for the node gateway is already in use. Use 4045 instead? [Y/n]: " in prompt_events(
-               events
-             )
-
-      env_file = File.read!(Path.join(ctx.home, ".lemon/ports.env"))
-      assert env_file =~ "LEMON_CONTROL_PLANE_NODE_PORT=4045\n"
-      assert System.get_env("LEMON_CONTROL_PLANE_NODE_PORT") == "4045"
-    end
-
-    test "non-interactive setup replaces occupied node gateway port 4044 and persists it", ctx do
-      opts = [port_free?: &(&1 != 4044), non_interactive: true] ++ ctx.opts
-      assert :ok = Wizard.run_full([], recording_io(), opts)
-
-      events = drain_events([])
-      assert prompt_events(events) == []
-
-      assert info_event?(
-               events,
-               &(&1 == "Port 4044 for the node gateway is in use; Lemon will use 4045.")
-             )
-
-      env_file = File.read!(Path.join(ctx.home, ".lemon/ports.env"))
-      assert env_file =~ "LEMON_CONTROL_PLANE_NODE_PORT=4045\n"
-      assert System.get_env("LEMON_CONTROL_PLANE_NODE_PORT") == "4045"
-    end
-
-    test "a node gateway disabled with LEMON_CONTROL_PLANE_NODE_PORT=0 is never reserved", ctx do
-      System.put_env("LEMON_CONTROL_PLANE_NODE_PORT", "0")
-
-      opts = [port_free?: &(&1 != 4044), non_interactive: true] ++ ctx.opts
-      assert :ok = Wizard.run_full([], recording_io(), opts)
-
-      events = drain_events([])
-      refute info_event?(events, &String.contains?(&1, "node gateway"))
-      assert System.get_env("LEMON_CONTROL_PLANE_NODE_PORT") == "0"
+      assert System.get_env("LEMON_CONTROL_PLANE_PORT") == "4041"
     end
 
     test "free ports, or ports owned by a running Lemon, are left alone", ctx do

@@ -83,20 +83,24 @@ defmodule LemonChannels.InboundHttpTest do
       assert InboundHttp.ip() == {127, 0, 0, 1}
     end
 
-    test "reads enabled/port/ip from app env" do
+    test "reads enabled from app env and delegates port/ip to IngressServer" do
       original = Application.get_env(:lemon_channels, InboundHttp)
+      original_ingress = Application.get_env(:lemon_control_plane, :ingress)
 
-      Application.put_env(:lemon_channels, InboundHttp,
-        enabled: true,
-        port: 4099,
-        ip: {0, 0, 0, 0}
-      )
+      Application.put_env(:lemon_channels, InboundHttp, enabled: true)
+      Application.put_env(:lemon_control_plane, :ingress, port: 4099, ip: {0, 0, 0, 0})
 
       on_exit(fn ->
         if original do
           Application.put_env(:lemon_channels, InboundHttp, original)
         else
           Application.delete_env(:lemon_channels, InboundHttp)
+        end
+
+        if original_ingress do
+          Application.put_env(:lemon_control_plane, :ingress, original_ingress)
+        else
+          Application.delete_env(:lemon_control_plane, :ingress)
         end
       end)
 
@@ -181,11 +185,15 @@ defmodule LemonChannels.InboundHttpTest do
       assert conn.status == 404
     end
 
-    test "serves a health endpoint without any registration" do
-      conn = Router.call(conn(:get, "/health"), Router.init([]))
+    test "unified ingress router serves /healthz without any channel registration" do
+      conn =
+        LemonControlPlane.HTTP.IngressRouter.call(
+          conn(:get, "/healthz"),
+          LemonControlPlane.HTTP.IngressRouter.init([])
+        )
 
       assert conn.status == 200
-      assert conn.resp_body == "ok"
+      assert %{"ok" => true} = Jason.decode!(conn.resp_body)
     end
 
     test "a crashing handler becomes a 500 and leaks nothing to the caller" do

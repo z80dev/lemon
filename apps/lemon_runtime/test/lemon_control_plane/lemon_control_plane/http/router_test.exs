@@ -10,10 +10,18 @@ defmodule LemonControlPlane.HTTP.RouterTest do
       Application.fetch_env(:lemon_control_plane, :allow_unauthenticated_loopback_operator)
 
     previous_operator = Application.fetch_env(:lemon_control_plane, :operator_token)
+    previous_mount = LemonControlPlane.HTTP.WebMount.plug()
+    LemonControlPlane.HTTP.WebMount.unregister()
 
     on_exit(fn ->
       restore_env(:allow_unauthenticated_loopback_operator, previous_loopback)
       restore_env(:operator_token, previous_operator)
+
+      if previous_mount do
+        LemonControlPlane.HTTP.WebMount.register(previous_mount)
+      else
+        LemonControlPlane.HTTP.WebMount.unregister()
+      end
     end)
 
     :ok

@@ -5,15 +5,6 @@ defmodule LemonWeb.Application do
 
   @impl true
   def start(_type, _args) do
-    endpoint = Application.get_env(:lemon_web, LemonWeb.Endpoint, [])
-    ip = endpoint |> Keyword.get(:http, []) |> Keyword.get(:ip, {127, 0, 0, 1})
-
-    with :ok <- LemonControlPlane.ListenerPolicy.validate_operator_bind(ip, "LemonWeb") do
-      start_supervisor()
-    end
-  end
-
-  defp start_supervisor do
     :ok = LemonCore.SessionLifecycle.Participant.register(:web, LemonWeb.SessionParticipant)
 
     children = [
@@ -22,7 +13,21 @@ defmodule LemonWeb.Application do
     ]
 
     opts = [strategy: :one_for_one, name: LemonWeb.Supervisor]
-    Supervisor.start_link(children, opts)
+
+    case Supervisor.start_link(children, opts) do
+      {:ok, pid} ->
+        :ok = LemonControlPlane.HTTP.WebMount.register(LemonWeb.Endpoint)
+        {:ok, pid}
+
+      other ->
+        other
+    end
+  end
+
+  @impl true
+  def stop(_state) do
+    LemonControlPlane.HTTP.WebMount.unregister()
+    :ok
   end
 
   @impl true

@@ -50,9 +50,7 @@ defmodule LemonControlPlane.A2A.RouterTest do
     :persistent_term.put({RunStub, :answer}, "hello from Lemon")
 
     Application.put_env(:lemon_control_plane, :a2a_config, %{
-      host: "127.0.0.1",
-      port: 9901,
-      public_url: "http://127.0.0.1:9901",
+      public_url: "http://127.0.0.1:4090/a2a",
       peers: %{},
       reply_timeout_ms: 1_000,
       rate_limit_per_minute: 100,
@@ -101,7 +99,7 @@ defmodule LemonControlPlane.A2A.RouterTest do
 
     assert card["supportedInterfaces"] == [
              %{
-               "url" => "http://127.0.0.1:9901",
+               "url" => "http://127.0.0.1:4090/a2a",
                "protocolBinding" => "JSONRPC",
                "protocolVersion" => "1.0"
              }
@@ -154,7 +152,7 @@ defmodule LemonControlPlane.A2A.RouterTest do
 
     response =
       :post
-      |> conn("/", Jason.encode!(body))
+      |> conn("/a2a", Jason.encode!(body))
       |> put_req_header("content-type", "application/json")
       |> Router.call([])
 
@@ -171,7 +169,7 @@ defmodule LemonControlPlane.A2A.RouterTest do
 
     peer = %{
       id: "hermes-wire",
-      url: "http://127.0.0.1:#{port}",
+      url: "http://127.0.0.1:#{port}/a2a",
       token_secret: nil,
       outbound_token_secret: nil,
       timeout_ms: 1_000,
@@ -229,7 +227,7 @@ defmodule LemonControlPlane.A2A.RouterTest do
 
     response =
       :post
-      |> conn("/", Jason.encode!(body))
+      |> conn("/a2a", Jason.encode!(body))
       |> put_req_header("content-type", "application/json")
       |> Router.call([])
 
@@ -284,7 +282,7 @@ defmodule LemonControlPlane.A2A.RouterTest do
       )
 
     {:ok, {_ip, port}} = ThousandIsland.listener_info(bandit)
-    get = &"GET /healthz HTTP/1.1\r\nHost: #{&1}\r\nConnection: close\r\n\r\n"
+    get = &"GET /.well-known/agent-card.json HTTP/1.1\r\nHost: #{&1}\r\nConnection: close\r\n\r\n"
 
     assert raw(port, get.("agent.example")) =~ "HTTP/1.1 200"
     assert raw(port, get.("agent.example:443")) =~ "HTTP/1.1 200"
@@ -310,7 +308,7 @@ defmodule LemonControlPlane.A2A.RouterTest do
       :ok =
         :gen_tcp.send(
           socket,
-          "POST / HTTP/1.1\r\nHost: #{host}\r\nContent-Type: application/json\r\n" <>
+          "POST /a2a HTTP/1.1\r\nHost: #{host}\r\nContent-Type: application/json\r\n" <>
             "Content-Length: #{byte_size(body)}\r\nConnection: close\r\n\r\n#{body}"
         )
 

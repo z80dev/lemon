@@ -25,38 +25,15 @@ defmodule LemonGateway.Application do
     children =
       if gateway_ingress_enabled?() do
         # Bounded owner for voice-call LLM/TTS operations (#588).
-        [{LemonCore.TaskSupervisor, name: LemonGateway.TaskSupervisor}] ++
-          maybe_health_server_child() ++ [LemonGateway.IngressSupervisor]
+        [
+          {LemonCore.TaskSupervisor, name: LemonGateway.TaskSupervisor},
+          LemonGateway.IngressSupervisor
+        ]
       else
         []
       end
 
     Supervisor.start_link(children, strategy: :one_for_one, name: LemonGateway.Supervisor)
-  end
-
-  defp maybe_health_server_child do
-    if health_enabled?() do
-      [health_server_child_spec()]
-    else
-      []
-    end
-  end
-
-  defp health_server_child_spec do
-    port = Application.get_env(:lemon_gateway, :health_port, 4042)
-    ip = Application.get_env(:lemon_gateway, :health_ip, :loopback)
-
-    %{
-      id: LemonGateway.Health.Server,
-      start:
-        {Bandit, :start_link,
-         [[plug: LemonGateway.Health.Router, ip: ip, port: port, scheme: :http]]},
-      type: :supervisor
-    }
-  end
-
-  defp health_enabled? do
-    Application.get_env(:lemon_gateway, :health_enabled, true)
   end
 
   defp gateway_ingress_enabled? do

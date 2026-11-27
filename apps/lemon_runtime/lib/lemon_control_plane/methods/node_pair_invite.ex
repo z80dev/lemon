@@ -8,7 +8,7 @@ defmodule LemonControlPlane.Methods.NodePairInvite do
   @behaviour LemonControlPlane.Method
 
   alias LemonControlPlane.Auth.Authorize
-  alias LemonControlPlane.{NodeGateway, NodeStore}
+  alias LemonControlPlane.NodeStore
   alias LemonControlPlane.Protocol.Errors
   require Logger
 
@@ -131,10 +131,18 @@ defmodule LemonControlPlane.Methods.NodePairInvite do
         controller_url()
 
       {:ok, port} when is_integer(port) and port in 1..65_535 ->
-        if NodeGateway.status().available do
-          {:ok, "ws://127.0.0.1:#{port}/ws"}
+        if Application.get_env(
+             :lemon_control_plane,
+             :allow_unauthenticated_loopback_operator,
+             false
+           ) ==
+             true do
+          {:error,
+           Errors.unavailable(
+             "Node tunnel gateway is unavailable when unauthenticated loopback operator access is enabled"
+           )}
         else
-          {:error, Errors.unavailable("Node gateway is unavailable")}
+          {:ok, "ws://127.0.0.1:#{port}/nodes/ws"}
         end
 
       {:ok, _} ->

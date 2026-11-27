@@ -1,15 +1,15 @@
 # LemonWeb LiveView smoke: performs a real /live WebSocket upgrade and LiveView
-# join at the launcher URL (http://127.0.0.1:$LEMON_WEB_PORT/), and checks that a
+# join at the launcher URL (http://127.0.0.1:$LEMON_CONTROL_PLANE_PORT/), and checks that a
 # foreign Origin is refused.
 #
-#   LEMON_WEB_PORT=4080 [LEMON_CONTROL_PLANE_OPERATOR_TOKEN=...] elixir scripts/web_liveview_smoke.exs
+#   LEMON_CONTROL_PLANE_PORT=4040 [LEMON_CONTROL_PLANE_OPERATOR_TOKEN=...] elixir scripts/web_liveview_smoke.exs
 #
 # With an operator token the script signs in through /login first; without one
 # the runtime must allow tokenless loopback access. Standard library only.
 
 defmodule WebLiveViewSmoke do
   def run do
-    port = String.to_integer(System.get_env("LEMON_WEB_PORT") || "4080")
+    port = String.to_integer(System.get_env("LEMON_CONTROL_PLANE_PORT") || "4040")
     host = "127.0.0.1:#{port}"
     origin = "http://#{host}"
     cookie = login(port, host, System.get_env("LEMON_CONTROL_PLANE_OPERATOR_TOKEN"))

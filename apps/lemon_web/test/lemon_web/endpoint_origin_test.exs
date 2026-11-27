@@ -11,27 +11,37 @@ defmodule LemonWeb.EndpointOriginTest do
   setup do
     previous = Application.fetch_env(@app, :allow_unauthenticated_loopback_operator)
     previous_token = Application.fetch_env(@app, :operator_token)
-    previous_origins = Application.fetch_env(:lemon_web, :trusted_origins)
+    previous_port = Application.fetch_env(@app, :port)
+    previous_mount = LemonControlPlane.HTTP.WebMount.plug()
     Application.put_env(@app, :allow_unauthenticated_loopback_operator, true)
     Application.delete_env(@app, :operator_token)
     env_token = System.get_env("LEMON_CONTROL_PLANE_OPERATOR_TOKEN")
     System.delete_env("LEMON_CONTROL_PLANE_OPERATOR_TOKEN")
 
+    LemonControlPlane.HTTP.WebMount.register(LemonWeb.Endpoint)
+
     {:ok, server} =
-      Bandit.start_link(plug: LemonWeb.Endpoint, ip: {127, 0, 0, 1}, port: 0, startup_log: false)
+      Bandit.start_link(
+        plug: LemonControlPlane.HTTP.Router,
+        ip: {127, 0, 0, 1},
+        port: 0,
+        startup_log: false
+      )
 
     {:ok, {_ip, port}} = ThousandIsland.listener_info(server)
-
-    Application.put_env(:lemon_web, :trusted_origins, [
-      "http://localhost:#{port}",
-      "http://127.0.0.1:#{port}",
-      "http://[::1]:#{port}"
-    ])
+    Application.put_env(@app, :port, port)
 
     on_exit(fn ->
       restore(@app, :allow_unauthenticated_loopback_operator, previous)
       restore(@app, :operator_token, previous_token)
-      restore(:lemon_web, :trusted_origins, previous_origins)
+      restore(@app, :port, previous_port)
+
+      if previous_mount do
+        LemonControlPlane.HTTP.WebMount.register(previous_mount)
+      else
+        LemonControlPlane.HTTP.WebMount.unregister()
+      end
+
       if env_token, do: System.put_env("LEMON_CONTROL_PLANE_OPERATOR_TOKEN", env_token)
     end)
 
@@ -81,10 +91,10 @@ defmodule LemonWeb.EndpointOriginTest do
 
   test "a foreign Host is refused on pages, exports and the socket", %{port: port} do
     for path <- ["/", "/sessions", "/login"] do
-      assert http_get(port, path, "rebind.evil.example:#{port}").status == 421
+      assert http_get(port, path, "rebind.evil.example:#{port}").status in [403, 421]
     end
 
-    assert {:error, 421} =
+    assert {:error, status} =
              ws_upgrade(
                port,
                "rebind.evil.example:#{port}",
@@ -92,6 +102,8 @@ defmodule LemonWeb.EndpointOriginTest do
                nil,
                nil
              )
+
+    assert status in [403, 421]
   end
 
   describe "session cookie Secure flag over a plain-HTTP backend" do
@@ -164,6 +176,8 @@ defmodule LemonWeb.EndpointOriginTest do
       refute Keyword.get(endpoint, :code_reloader, false)
       refute Keyword.get(endpoint, :debug_errors, false)
       refute Keyword.get(endpoint, :check_origin) == false
+      assert Keyword.get(endpoint, :server) == false
+      assert Keyword.get(endpoint, :http) == false
       assert byte_size(endpoint[:secret_key_base]) >= 64
       assert byte_size(endpoint[:live_view][:signing_salt]) >= 8
     end

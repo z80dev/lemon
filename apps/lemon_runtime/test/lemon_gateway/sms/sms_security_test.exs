@@ -7,7 +7,8 @@ defmodule LemonGateway.Sms.SecurityTest do
   use ExUnit.Case, async: false
 
   alias LemonAgent.Types.AgentToolResult
-  alias LemonGateway.Sms.{Inbox, InboxStore, TwilioSignature, WebhookRouter, WebhookServer}
+  alias LemonControlPlane.HTTP.IngressServer
+  alias LemonGateway.Sms.{Inbox, InboxStore, TwilioSignature, WebhookRouter}
 
   alias LemonGateway.Tools.{
     SmsClaimMessage,
@@ -115,14 +116,13 @@ defmodule LemonGateway.Sms.SecurityTest do
       assert stored?(sid)
     end
 
-    test "the webhook listener refuses to start without an auth token" do
+    test "the unified ingress listener does not activate for SMS without an auth token" do
       System.put_env("LEMON_SMS_WEBHOOK_ENABLED", "true")
-      System.put_env("LEMON_SMS_WEBHOOK_PORT", "0")
 
-      case WebhookServer.start_link([]) do
+      case IngressServer.start_link([]) do
         {:ok, pid} ->
-          Supervisor.stop(pid)
-          flunk("SMS webhook listener started without TWILIO_AUTH_TOKEN")
+          GenServer.stop(pid)
+          flunk("External ingress listener started for SMS without TWILIO_AUTH_TOKEN")
 
         other ->
           assert other == :ignore

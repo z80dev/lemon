@@ -65,7 +65,7 @@ defmodule LemonRouter.Application do
           # Replay only after registries, run/coordinator supervisors and admission.
           LemonRouter.RestartCarryover.Replayer
         ])
-      ] ++ maybe_health_server_child()
+      ]
 
     opts = [strategy: :one_for_one, name: LemonRouter.Supervisor]
 
@@ -85,31 +85,6 @@ defmodule LemonRouter.Application do
     end
   end
 
-  defp maybe_health_server_child do
-    if health_enabled?() do
-      [health_server_child_spec()]
-    else
-      []
-    end
-  end
-
-  defp health_server_child_spec do
-    port = Application.get_env(:lemon_router, :health_port, default_health_port())
-    ip = Application.get_env(:lemon_router, :health_ip, :loopback)
-
-    %{
-      id: LemonRouter.Health.Server,
-      start:
-        {Bandit, :start_link,
-         [[plug: LemonRouter.Health.Router, ip: ip, port: port, scheme: :http]]},
-      type: :supervisor
-    }
-  end
-
-  defp health_enabled? do
-    Application.get_env(:lemon_router, :health_enabled, true)
-  end
-
   defp run_process_limit do
     case Application.get_env(:lemon_router, :run_process_limit, @default_run_process_limit) do
       :infinity ->
@@ -120,14 +95,6 @@ defmodule LemonRouter.Application do
 
       _ ->
         @default_run_process_limit
-    end
-  end
-
-  defp default_health_port do
-    if Code.ensure_loaded?(Mix) and Mix.env() == :test do
-      0
-    else
-      4043
     end
   end
 end

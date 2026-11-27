@@ -3,8 +3,8 @@ defmodule LemonWeb.Router do
   Phoenix router for LemonWeb.
 
   Every page requires operator access (`LemonWeb.Plugs.RequireOperator` for
-  HTTP, `LemonWeb.LiveAuth` for each LiveView mount). Only `/login` and
-  `/healthz` are reachable without it.
+  HTTP, `LemonWeb.LiveAuth` for each LiveView mount). Only `/login` is
+  reachable without it (`/healthz` is served by `LemonControlPlane.HTTP.Router`).
   """
 
   use LemonWeb, :router
@@ -59,10 +59,5 @@ defmodule LemonWeb.Router do
       live("/settings", SettingsLive, :index)
       live("/nodes", NodesLive, :index)
     end
-  end
-
-  # Health check endpoint for load balancers
-  scope "/", LemonWeb do
-    get("/healthz", HealthController, :index)
   end
 end

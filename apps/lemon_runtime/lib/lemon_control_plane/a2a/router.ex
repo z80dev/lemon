@@ -4,7 +4,7 @@ defmodule LemonControlPlane.A2A.Router do
   use Plug.Router
 
   alias LemonControlPlane.A2A.{Auth, Config, Handler, TaskView}
-  alias LemonControlPlane.HTTP.RequestOrigin
+  alias LemonControlPlane.HTTP.{IngressServer, RequestOrigin}
   alias LemonCore.RateLimiter
   alias LemonSkills.A2A.Protocol
   alias LemonSkills.A2AStore
@@ -22,15 +22,11 @@ defmodule LemonControlPlane.A2A.Router do
     json(conn, 200, agent_card())
   end
 
-  get "/healthz" do
-    json(conn, 200, %{"ok" => true, "protocolVersion" => "1.0"})
-  end
-
-  post "/" do
+  post "/a2a" do
     dispatch_rpc(conn)
   end
 
-  post "/a2a" do
+  post "/" do
     dispatch_rpc(conn)
   end
 
@@ -154,7 +150,7 @@ defmodule LemonControlPlane.A2A.Router do
 
   defp agent_card do
     config = Config.current()
-    url = config.public_url || "http://#{config.host}:#{config.port}"
+    url = config.public_url || "http://#{IngressServer.host_string()}:#{IngressServer.port()}/a2a"
 
     auth? =
       Enum.any?(config.peers, fn {_id, peer} -> peer.inbound_token_secret || peer.token_secret end)

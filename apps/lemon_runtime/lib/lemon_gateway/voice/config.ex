@@ -99,14 +99,6 @@ defmodule LemonGateway.Voice.Config do
   end
 
   @doc """
-  Returns the WebSocket port for Twilio Media Streams.
-  """
-  @spec websocket_port() :: integer()
-  def websocket_port do
-    voice_cfg(:websocket_port, 4047)
-  end
-
-  @doc """
   Returns the public URL for Twilio webhooks.
   """
   @spec public_url() :: String.t() | nil

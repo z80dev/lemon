@@ -22,18 +22,6 @@ defmodule LemonGateway.Env do
       apps: [:lemon_ai]
     },
     %{
-      name: :lemon_gateway_health_port,
-      env_var: "LEMON_GATEWAY_HEALTH_PORT",
-      aliases: [],
-      type: :integer,
-      default: nil,
-      doc: "Port the gateway health-check endpoint listens on.",
-      secret?: false,
-      required?: false,
-      area: :endpoints,
-      apps: [:lemon_gateway]
-    },
-    %{
       name: :lemon_sms_inbox_ttl_ms,
       env_var: "LEMON_SMS_INBOX_TTL_MS",
       aliases: [],
@@ -46,36 +34,12 @@ defmodule LemonGateway.Env do
       apps: [:lemon_gateway]
     },
     %{
-      name: :lemon_sms_webhook_bind,
-      env_var: "LEMON_SMS_WEBHOOK_BIND",
-      aliases: [],
-      type: :string,
-      default: nil,
-      doc: "Bind address for the SMS webhook server.",
-      secret?: false,
-      required?: false,
-      area: :gateway_sms,
-      apps: [:lemon_gateway]
-    },
-    %{
       name: :lemon_sms_webhook_enabled,
       env_var: "LEMON_SMS_WEBHOOK_ENABLED",
       aliases: [],
       type: :boolean,
       default: nil,
-      doc: "Whether the inbound SMS webhook server is enabled.",
-      secret?: false,
-      required?: false,
-      area: :gateway_sms,
-      apps: [:lemon_gateway]
-    },
-    %{
-      name: :lemon_sms_webhook_port,
-      env_var: "LEMON_SMS_WEBHOOK_PORT",
-      aliases: [],
-      type: :integer,
-      default: nil,
-      doc: "Port the SMS webhook server listens on.",
+      doc: "Whether the inbound SMS webhook surface is enabled.",
       secret?: false,
       required?: false,
       area: :gateway_sms,

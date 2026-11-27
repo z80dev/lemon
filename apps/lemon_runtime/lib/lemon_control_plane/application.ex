@@ -44,13 +44,10 @@ defmodule LemonControlPlane.Application do
         # Durable A2A runs outlive an individual HTTP request or SSE client.
         LemonCore.TaskSupervisor.child_spec(name: LemonControlPlane.A2A.TaskSupervisor),
         LemonCore.TaskSupervisor.child_spec(name: LemonControlPlane.TaskSupervisor),
-        # HTTP/WebSocket server
+        # Unified Operator HTTP/WebSocket server (control plane + /nodes/ws + optional LemonWeb)
         server_child_spec(),
-        {LemonControlPlane.NodeGateway,
-         Application.get_env(:lemon_control_plane, :node_gateway,
-           port: default_node_port(),
-           ip: {127, 0, 0, 1}
-         )}
+        # Optional unified External Ingress HTTP/WebSocket server (off by default)
+        LemonControlPlane.HTTP.IngressServer
       ] ++ a2a_children()
 
     opts = [strategy: :one_for_one, name: LemonControlPlane.Supervisor]
@@ -66,29 +63,15 @@ defmodule LemonControlPlane.Application do
 
   defp a2a_children do
     if LemonControlPlane.A2A.Config.enabled?() do
-      config = LemonControlPlane.A2A.Config.current()
-
       [
         {LemonCore.RateLimiter,
          profile: :a2a,
          name: LemonControlPlane.A2A.RateLimiter,
-         limit: fn -> LemonControlPlane.A2A.Config.current().rate_limit_per_minute end},
-        Supervisor.child_spec(
-          {Bandit,
-           plug: LemonControlPlane.A2A.Router,
-           ip: LemonControlPlane.A2A.Config.bind_ip(config),
-           port: config.port,
-           scheme: :http},
-          id: LemonControlPlane.A2A.Server
-        )
+         limit: fn -> LemonControlPlane.A2A.Config.current().rate_limit_per_minute end}
       ]
     else
       []
     end
-  end
-
-  defp default_node_port do
-    if Code.ensure_loaded?(Mix) and Mix.env() == :test, do: 0, else: 4044
   end
 
   defp default_port do

@@ -80,7 +80,7 @@ start_source() (
   LEMON_ROOT="$FIXTURE" LEMON_HOME_DIR="$HOME/.lemon"
   PIDFILE="$TEST_DIR/$1.pid" ROOTFILE="$TEST_DIR/$1.root"
   NODE_COOKIE='' NODE_MODE=sname NODE_NAME="$1@localhost" DISTRIBUTED=1
-  PORT=4040 WEB_PORT=4080 DEBUG='' LAUNCH_CWD="$FIXTURE"
+  PORT=4040 DEBUG='' LAUNCH_CWD="$FIXTURE"
   export LEMON_COOKIE_TEST_READY="$TEST_DIR/$1.ready"
   start_runtime foreground
 )

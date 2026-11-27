@@ -5,28 +5,25 @@ defmodule LemonGateway.ApplicationTest do
 
   import LemonGateway.Test.AppIsolation
 
-  alias LemonGateway.{Health, IngressSupervisor, TaskSupervisor, TransportSupervisor}
+  alias LemonGateway.{IngressSupervisor, TaskSupervisor, TransportSupervisor}
 
   setup do
-    isolate_gateway([:health_enabled, :health_port])
+    isolate_gateway([])
     Application.put_env(:lemon_core, :gateway_test_config, %{ingress: %{enabled: false}})
-    Application.put_env(:lemon_gateway, :health_enabled, true)
-    Application.put_env(:lemon_gateway, :health_port, 0)
     :ok
   end
 
-  test "default startup is an empty satellite even with health enabled" do
-    Application.delete_env(:lemon_gateway, :health_port)
+  test "default startup is an empty satellite" do
     assert {:ok, _} = Application.ensure_all_started(:lemon_runtime)
     assert Process.whereis(LemonGateway.Supervisor)
     assert Supervisor.which_children(LemonGateway.Supervisor) == []
     refute Process.whereis(TransportSupervisor)
   end
 
-  test "opt-in starts only the ingress, bounded voice tasks and health listener" do
+  test "opt-in starts only the ingress and bounded voice task supervisor (no standalone health listener)" do
     enable_ingress()
 
-    assert child_ids() == Enum.sort([TaskSupervisor, Health.Server, IngressSupervisor])
+    assert child_ids() == Enum.sort([TaskSupervisor, IngressSupervisor])
     assert Process.whereis(TransportSupervisor)
 
     assert {:ok, %{start: {Task.Supervisor, :start_link, [opts]}}} =
@@ -48,13 +45,6 @@ defmodule LemonGateway.ApplicationTest do
     end
   end
 
-  test "health can be independently disabled without disabling ingress" do
-    Application.put_env(:lemon_gateway, :health_enabled, false)
-    enable_ingress()
-
-    assert child_ids() == Enum.sort([TaskSupervisor, IngressSupervisor])
-  end
-
   test "stopping ingress terminates its children and frees names for restart" do
     enable_ingress()
 
@@ -73,7 +63,7 @@ defmodule LemonGateway.ApplicationTest do
     end
 
     assert {:ok, _} = Application.ensure_all_started(:lemon_runtime)
-    assert child_ids() == Enum.sort([TaskSupervisor, Health.Server, IngressSupervisor])
+    assert child_ids() == Enum.sort([TaskSupervisor, IngressSupervisor])
   end
 
   defp enable_ingress do

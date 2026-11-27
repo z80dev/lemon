@@ -50,11 +50,8 @@ config :lemon_core, LemonCore.Store,
 # Enable test-mode gateway config path (full-replacement via app env).
 config :lemon_core, config_test_mode: true
 
-# Listener defaults apply before every umbrella app starts, not just gateway tests.
-config :lemon_gateway,
-  health_port: 0,
-  voice_websocket_port: 0,
-  webhook: %{port: 0}
+# Listener defaults apply before every umbrella app starts.
+config :lemon_control_plane, :ingress, port: 0
 
 # A test VM must stop on SIGTERM without draining.
 config :lemon_runtime, LemonCore.Drain, signal_trap: false
@@ -213,7 +210,7 @@ config :lemon_gateway, :telegram, nil
 # ConnTest requests name www.example.com, so the endpoint names it as its host.
 config :lemon_web, LemonWeb.Endpoint,
   url: [host: "www.example.com"],
-  http: [ip: {127, 0, 0, 1}, port: 4082],
+  http: false,
   secret_key_base:
     "test_secret_key_base_test_secret_key_base_test_secret_key_base_test_secret_key_base",
   live_view: [signing_salt: "lemonwebtestsalt"],

@@ -26,7 +26,7 @@ defmodule LemonControlPlane.Methods.SystemLifecycleTest do
 
   setup do
     keys =
-      ~w(LEMON_LAUNCHER LEMON_CLI_LAUNCHER LEMON_CONTROL_PLANE_PORT LEMON_WEB_PORT)
+      ~w(LEMON_LAUNCHER LEMON_CLI_LAUNCHER LEMON_CONTROL_PLANE_PORT LEMON_INGRESS_PORT)
 
     previous = Map.new(keys, &{&1, System.get_env(&1)})
     old_driver = Application.get_env(:lemon_control_plane, :lifecycle_driver)
@@ -101,7 +101,7 @@ defmodule LemonControlPlane.Methods.SystemLifecycleTest do
     System.put_env("LEMON_LAUNCHER", "/test/launcher with spaces")
     System.put_env("LEMON_CLI_LAUNCHER", "source")
     System.put_env("LEMON_CONTROL_PLANE_PORT", "49040")
-    System.put_env("LEMON_WEB_PORT", "49080")
+    System.put_env("LEMON_INGRESS_PORT", "49090")
 
     assert {:ok, %{"accepted" => true, "action" => "restart", "acceptedAtMs" => at}} =
              Registry.dispatch("system.restart", %{}, context())
@@ -115,7 +115,7 @@ defmodule LemonControlPlane.Methods.SystemLifecycleTest do
     assert command.launcher == "/test/launcher with spaces"
     assert command.args == ["restart", "--no-distribution"]
     assert Map.new(command.env)["LEMON_CONTROL_PLANE_PORT"] == "49040"
-    assert Map.new(command.env)["LEMON_WEB_PORT"] == "49080"
+    assert Map.new(command.env)["LEMON_INGRESS_PORT"] == "49090"
     assert command.log_file =~ "lemon-49040.log"
     assert {:error, {:conflict, _}} = SystemStop.handle(%{}, context())
   end

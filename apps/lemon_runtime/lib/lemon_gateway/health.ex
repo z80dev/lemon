@@ -19,6 +19,13 @@ defmodule LemonGateway.Health do
           | {module(), atom(), [term()]}
           | {atom() | String.t(), {module(), atom(), [term()]}}
 
+  @doc "Lightweight boolean liveness check used by the unified Operator `/healthz` endpoint."
+  @spec healthy?() :: boolean()
+  def healthy? do
+    is_pid(Process.whereis(LemonGateway.Supervisor)) and
+      is_pid(Process.whereis(LemonGateway.IngressSupervisor))
+  end
+
   @doc "Returns a map with `:ok` (boolean), `:timestamp`, and `:checks` (list of individual check results)."
   @spec status(keyword()) :: map()
   def status(opts \\ []) do

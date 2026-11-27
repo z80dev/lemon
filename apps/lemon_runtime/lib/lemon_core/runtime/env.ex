@@ -10,21 +10,17 @@ defmodule LemonCore.Runtime.Env do
   | Port       | Env var                    | Default |
   |------------|---------------------------|---------|
   | control    | `LEMON_CONTROL_PLANE_PORT` | 4040    |
-  | web        | `LEMON_WEB_PORT`           | 4080    |
 
   ## Usage
 
       env = LemonCore.Runtime.Env.resolve()
       env.control_port   #=> 4040
-      env.web_port       #=> 4080
       env.lemon_root     #=> "/path/to/lemon"
   """
 
   @default_control_port 4040
-  @default_web_port 4080
 
   defstruct control_port: @default_control_port,
-            web_port: @default_web_port,
             lemon_root: nil,
             dotenv_dir: nil,
             debug: false,
@@ -33,7 +29,6 @@ defmodule LemonCore.Runtime.Env do
 
   @type t :: %__MODULE__{
           control_port: pos_integer(),
-          web_port: pos_integer(),
           lemon_root: String.t() | nil,
           dotenv_dir: String.t() | nil,
           debug: boolean(),
@@ -48,7 +43,6 @@ defmodule LemonCore.Runtime.Env do
   def resolve do
     %__MODULE__{
       control_port: resolve_port("LEMON_CONTROL_PLANE_PORT", @default_control_port),
-      web_port: resolve_port("LEMON_WEB_PORT", @default_web_port),
       lemon_root: lemon_root(),
       dotenv_dir: System.get_env("LEMON_DOTENV_DIR"),
       debug: debug?(),
@@ -77,12 +71,6 @@ defmodule LemonCore.Runtime.Env do
   """
   @spec control_port() :: pos_integer()
   def control_port, do: resolve_port("LEMON_CONTROL_PLANE_PORT", @default_control_port)
-
-  @doc """
-  Returns the effective web port.
-  """
-  @spec web_port() :: pos_integer()
-  def web_port, do: resolve_port("LEMON_WEB_PORT", @default_web_port)
 
   @doc """
   Returns `true` when debug mode is enabled via `LEMON_DEBUG` or `LEMON_LOG_LEVEL=debug`.
@@ -145,45 +133,18 @@ defmodule LemonCore.Runtime.Env do
   end
 
   @doc """
-  Applies resolved port values to the OTP application environment so running
-  apps pick up the right port without restarts.
-
-  The control-plane port is written directly to `:lemon_control_plane, :port`.
-  Phoenix endpoints owned by external apps (such as `LemonWeb.Endpoint`) are
-  declared in config as `{port_field, otp_app, endpoint_module}` triples:
-
-      config :lemon_runtime, :runtime_endpoints, [
-        {:web_port, :lemon_web, LemonWeb.Endpoint}
-      ]
-
-  Unknown port fields are ignored.
+  Applies the resolved operator control-plane port to the OTP application
+  environment so running apps pick up the right port without restarts.
 
   Safe to call multiple times (idempotent).
   """
   @spec apply_ports(t()) :: :ok
   def apply_ports(%__MODULE__{} = env) do
-    ports = Map.from_struct(env)
-
     if is_integer(env.control_port) do
       Application.put_env(:lemon_control_plane, :port, env.control_port)
     end
 
-    Enum.each(runtime_endpoints(), fn {port_field, otp_app, endpoint} ->
-      case Map.get(ports, port_field) do
-        port when is_integer(port) -> apply_endpoint_port(otp_app, endpoint, port)
-        _ -> :ok
-      end
-    end)
-
     :ok
-  end
-
-  @doc """
-  The configured `{port_field, otp_app, endpoint_module}` endpoint bindings.
-  """
-  @spec runtime_endpoints() :: [{atom(), atom(), module()}]
-  def runtime_endpoints do
-    Application.get_env(:lemon_runtime, :runtime_endpoints, [])
   end
 
   # ──────────────────────────────────────────────────────────────────────────
@@ -204,19 +165,5 @@ defmodule LemonCore.Runtime.Env do
           _ -> default
         end
     end
-  end
-
-  defp apply_endpoint_port(otp_app, endpoint, port) do
-    existing = Application.get_env(otp_app, endpoint, [])
-    existing_http = Keyword.get(existing, :http, [])
-    merged_http = Keyword.merge(existing_http, ip: {127, 0, 0, 1}, port: port)
-
-    Application.put_env(
-      otp_app,
-      endpoint,
-      existing
-      |> Keyword.put(:server, true)
-      |> Keyword.put(:http, merged_http)
-    )
   end
 end

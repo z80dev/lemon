@@ -6,8 +6,6 @@ defmodule LemonGateway.Transports.Webhook.Config do
   require Logger
   alias LemonGateway.Transports.Webhook.Request
 
-  @default_port 4046
-
   @spec enabled?() :: boolean()
   def enabled? do
     LemonCore.GatewayConfig.get(:enable_webhook, false) == true
@@ -32,16 +30,6 @@ defmodule LemonGateway.Transports.Webhook.Config do
   end
 
   def integration_config(_), do: nil
-
-  @spec bind_ip(map()) :: :loopback | :any | tuple()
-  def bind_ip(cfg) do
-    cfg |> Request.fetch(:bind) |> LemonGateway.BindAddress.parse()
-  end
-
-  @spec port(map()) :: non_neg_integer()
-  def port(cfg) do
-    Request.int_value(Request.fetch(cfg, :port), @default_port)
-  end
 
   @doc """
   Logs a warning for every security flag whose configured value is not a

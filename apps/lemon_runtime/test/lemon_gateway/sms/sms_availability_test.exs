@@ -5,9 +5,10 @@ defmodule LemonGateway.Sms.AvailabilityTest do
   """
   use ExUnit.Case, async: false
 
+  alias LemonControlPlane.HTTP.IngressServer
   alias LemonGateway.Sms.Inbox
 
-  @env_vars ~w(TWILIO_AUTH_TOKEN LEMON_SMS_WEBHOOK_ENABLED LEMON_SMS_WEBHOOK_PORT)
+  @env_vars ~w(TWILIO_AUTH_TOKEN LEMON_SMS_WEBHOOK_ENABLED)
 
   setup do
     LemonGateway.Test.AppIsolation.isolate_gateway([], system_env: @env_vars)
@@ -31,28 +32,26 @@ defmodule LemonGateway.Sms.AvailabilityTest do
     boot_with_ingress()
 
     assert Process.whereis(Inbox) == nil
-    assert Process.whereis(LemonGateway.Sms.WebhookServer) == nil
+    refute IngressServer.running?()
     refute Inbox.available?()
   end
 
   test "SMS enabled without an auth token starts neither inbox nor listener" do
     System.put_env("LEMON_SMS_WEBHOOK_ENABLED", "true")
-    System.put_env("LEMON_SMS_WEBHOOK_PORT", "0")
     boot_with_ingress()
 
     assert Process.whereis(Inbox) == nil
-    assert Process.whereis(LemonGateway.Sms.WebhookServer) == nil
+    refute IngressServer.running?()
     refute Inbox.available?()
   end
 
-  test "SMS enabled with an auth token starts inbox and listener and is available" do
+  test "SMS enabled with an auth token starts inbox and unified ingress listener and is available" do
     System.put_env("LEMON_SMS_WEBHOOK_ENABLED", "true")
-    System.put_env("LEMON_SMS_WEBHOOK_PORT", "0")
     System.put_env("TWILIO_AUTH_TOKEN", "sms-test-token")
     boot_with_ingress()
 
     assert is_pid(Process.whereis(Inbox))
-    assert is_pid(Process.whereis(LemonGateway.Sms.WebhookServer))
+    assert IngressServer.running?()
     assert Inbox.available?()
   end
 
@@ -62,6 +61,7 @@ defmodule LemonGateway.Sms.AvailabilityTest do
     {:ok, _} = Application.ensure_all_started(:lemon_runtime)
     start_supervised!(Inbox)
 
+    refute IngressServer.running?()
     refute Inbox.available?()
   end
 end

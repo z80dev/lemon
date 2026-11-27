@@ -1013,7 +1013,7 @@ defmodule LemonCli.CommandRegistry do
 
   @both_launchers [:source, :release]
 
-  @runtime_options_detail "Source checkouts accept --debug, --port N, --web-port N, --name NAME@HOST or --sname NAME, and --no-distribution. Select a distribution cookie through RELEASE_COOKIE or LEMON_GATEWAY_NODE_COOKIE, never a command-line argument. Packaged installs read LEMON_CONTROL_PLANE_PORT and LEMON_WEB_PORT. A healthy runtime already answering on the control-plane port is reused instead of starting a second node."
+  @runtime_options_detail "Source checkouts accept --debug, --port N, --name NAME@HOST or --sname NAME, and --no-distribution. Select a distribution cookie through RELEASE_COOKIE or LEMON_GATEWAY_NODE_COOKIE, never a command-line argument. Packaged installs read LEMON_CONTROL_PLANE_PORT. A healthy runtime already answering on the control-plane port is reused instead of starting a second node."
 
   @lifecycle_commands [
     lifecycle(
@@ -1032,7 +1032,7 @@ defmodule LemonCli.CommandRegistry do
       "Open the local Web UI, starting the runtime if needed",
       @both_launchers,
       [
-        "Set LEMON_WEB_PORT to use a port other than 4080; --no-open only prints the URL. Packaged installs need the lemon_runtime_full profile."
+        "Set LEMON_CONTROL_PLANE_PORT to use a port other than 4040; --no-open only prints the URL. Packaged installs need the lemon_runtime_full profile."
       ]
     ),
     lifecycle(

@@ -133,7 +133,6 @@ defmodule LemonCore.Config.ModularTest do
         webhook_token = ""
 
         [gateway.email.inbound]
-        port = 70000
         token = ""
         enabled = "yes"
 
@@ -154,7 +153,7 @@ defmodule LemonCore.Config.ModularTest do
             gateway.email.smtp_tls gateway.email.smtp_auth gateway.email.smtp_port
             gateway.email.smtp_ssl gateway.email.smtp_timeout gateway.email.smtp_tls_versions
             gateway.email.webhook_token
-            gateway.email.inbound.port gateway.email.inbound.token
+            gateway.email.inbound.token
             gateway.email.inbound.enabled
             gateway.email.outbound.relay gateway.email.outbound.port gateway.email.outbound.tls
             gateway.email.outbound.auth gateway.email.outbound.ssl gateway.email.outbound.from
@@ -184,34 +183,38 @@ defmodule LemonCore.Config.ModularTest do
       end
     end
 
-    test "gateway.sms and gateway.voice fields from decoded TOML are validated" do
+    test "gateway.sms, gateway.voice, and gateway.ingress fields from decoded TOML are validated" do
       {:ok, settings} =
         Toml.decode("""
         [gateway.sms]
         webhook_enabled = "yes"
-        webhook_port = 0
         handoff_grace_ms = 0
         webhook_url = "not a url"
 
         [gateway.voice]
         enabled = "yes"
         public_url = "http://voice.example.com"
-        websocket_port = 70000
         twilio_auth_token = 123
+
+        [gateway.ingress]
+        enabled = "yes"
+        bind = ""
+        port = 70000
         """)
 
       assert {:error, errors} = Modular.validate_settings(settings)
 
       for path <- ~w(
-            gateway.sms.webhook_enabled gateway.sms.webhook_port gateway.sms.handoff_grace_ms
+            gateway.sms.webhook_enabled gateway.sms.handoff_grace_ms
             gateway.sms.webhook_url gateway.voice.enabled gateway.voice.public_url
-            gateway.voice.websocket_port gateway.voice.twilio_auth_token
+            gateway.voice.twilio_auth_token
+            gateway.ingress.enabled gateway.ingress.bind gateway.ingress.port
           ) do
         assert Enum.any?(errors, &String.starts_with?(&1, path <> ":")),
                "expected an error for #{path}, got: #{inspect(errors)}"
       end
 
-      for section <- ["sms", "voice"] do
+      for section <- ["sms", "voice", "ingress"] do
         assert {:error, errors} = Modular.validate_settings(%{"gateway" => %{section => "x"}})
         assert "gateway.#{section}: must be a map" in errors
       end
