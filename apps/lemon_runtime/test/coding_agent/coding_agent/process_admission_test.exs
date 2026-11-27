@@ -264,36 +264,50 @@ defmodule CodingAgent.ProcessAdmissionTest do
     {id, marker, opts}
   end
 
-  defp refuse_dets_reservation(id) do
-    %{state: %{dets_path: path}} = ProcessStoreServer.dets_status()
+  defp lookup_durable_process(id) do
+    case LemonRuntime.DB.query_one(
+           "SELECT record_json, logs_json FROM coding_processes WHERE process_id = ?1",
+           [id]
+         ) do
+      {:ok, [record_json, logs_json]} ->
+        [
+          {id, CodingAgent.StoreCodec.decode!(record_json),
+           CodingAgent.StoreCodec.decode!(logs_json)}
+        ]
+
+      {:ok, nil} ->
+        []
+    end
+  end
+
+  defp refuse_storage_reservation(id) do
     parent = self()
     token = make_ref()
 
-    # Run in the real store owner around reserve_artifact's handle_call. Restore
-    # write access before startup failure must be persisted.
+    # Run in the real store owner around reserve_artifact's handle_call. Inject
+    # a real SQLite UPDATE refusal for this process_id, then drop it before
+    # startup failure must be persisted.
     trigger = fn
       :waiting,
       {:in, {:"$gen_call", _from, {:reserve_artifact, ^id, _requested, _owner, _runtime}}},
       _extra ->
         try do
           [{^id, claimed, _}] = :ets.lookup(:coding_agent_processes, id)
-          assert :dets.info(:coding_agent_processes_dets, :users) == [self()]
-          assert :ok = :dets.close(:coding_agent_processes_dets)
-          assert :dets.info(:coding_agent_processes_dets) == :undefined
 
-          assert {:ok, :coding_agent_processes_dets} =
-                   :dets.open_file(:coding_agent_processes_dets,
-                     file: String.to_charlist(path),
-                     type: :set,
-                     access: :read
-                   )
+          assert :ok =
+                   LemonRuntime.DB.exec("""
+                   CREATE TEMP TRIGGER test_refuse_reserve
+                   BEFORE UPDATE ON coding_processes
+                   WHEN NEW.process_id = '#{id}'
+                   BEGIN
+                     SELECT RAISE(ABORT, 'refused');
+                   END
+                   """)
 
-          assert :dets.info(:coding_agent_processes_dets, :access) == :read
           send(parent, {token, :reservation_boundary, claimed})
           :armed
         catch
           kind, reason ->
-            # sys silently removes failing callbacks; expose an unarmed fixture.
             send(parent, {token, :reservation_boundary, {:fixture_error, kind, reason}})
             :finished
         end
@@ -301,17 +315,8 @@ defmodule CodingAgent.ProcessAdmissionTest do
       :armed, {:out, result, _to, _state}, _extra ->
         try do
           [{^id, charged, _}] = :ets.lookup(:coding_agent_processes, id)
-          durable = :dets.lookup(:coding_agent_processes_dets, id)
-          assert :ok = :dets.close(:coding_agent_processes_dets)
-          assert :dets.info(:coding_agent_processes_dets) == :undefined
-
-          assert {:ok, :coding_agent_processes_dets} =
-                   :dets.open_file(:coding_agent_processes_dets,
-                     file: String.to_charlist(path),
-                     type: :set
-                   )
-
-          assert :dets.info(:coding_agent_processes_dets, :access) == :read_write
+          durable = lookup_durable_process(id)
+          assert :ok = LemonRuntime.DB.exec("DROP TRIGGER IF EXISTS test_refuse_reserve")
           send(parent, {token, :reservation_result, result, charged, durable})
           :finished
         catch
@@ -328,18 +333,7 @@ defmodule CodingAgent.ProcessAdmissionTest do
 
     on_exit(fn ->
       :sys.remove(ProcessStoreServer, trigger)
-
-      :sys.replace_state(ProcessStoreServer, fn state ->
-        :dets.close(:coding_agent_processes_dets)
-
-        {:ok, :coding_agent_processes_dets} =
-          :dets.open_file(:coding_agent_processes_dets,
-            file: String.to_charlist(path),
-            type: :set
-          )
-
-        state
-      end)
+      _ = LemonRuntime.DB.exec("DROP TRIGGER IF EXISTS test_refuse_reserve")
     end)
 
     token
@@ -420,7 +414,7 @@ defmodule CodingAgent.ProcessAdmissionTest do
 
     assert :ok = ProcessStoreServer.ensure_table(ProcessStoreServer)
     assert [{^id, ^tombstone, []}] = :ets.lookup(:coding_agent_processes, id)
-    assert [{^id, ^tombstone, []}] = :dets.lookup(:coding_agent_processes_dets, id)
+    assert [{^id, ^tombstone, []}] = lookup_durable_process(id)
   end
 
   test "managed attachments validate identity and preserve live capture and workload state",
@@ -470,8 +464,7 @@ defmodule CodingAgent.ProcessAdmissionTest do
 
     assert :ok = ProcessStoreServer.ensure_table(ProcessStoreServer)
 
-    assert [{^id, ^after_attachment, ["retained"]}] =
-             :dets.lookup(:coding_agent_processes_dets, id)
+    assert [{^id, ^after_attachment, ["retained"]}] = lookup_durable_process(id)
 
     terminate(id)
   end
@@ -964,13 +957,13 @@ defmodule CodingAgent.ProcessAdmissionTest do
     terminate(active)
   end
 
-  test "actual DETS reservation insert refusal releases once without entering before_start",
+  test "actual SQLite reservation insert refusal releases once without entering before_start",
        context do
     {active, _, _, _} = start_blocking(context, "dets-refusal-active", max_artifact_bytes: 1)
     assert :ok = ProcessStore.subscribe_capacity(self())
     {id, marker, opts} = refused_launch(context, "dets-refusal")
     opts = Keyword.merge(opts, max_owner_artifact_bytes: 51, max_runtime_artifact_bytes: 51)
-    token = refuse_dets_reservation(id)
+    token = refuse_storage_reservation(id)
 
     caller = Task.Supervisor.async_nolink(context.task_sup, fn -> ProcessManager.exec(opts) end)
 

@@ -3,12 +3,12 @@ defmodule CodingAgent.ExecutionNode.ProcessServiceCase do
   use ExUnit.CaseTemplate
 
   alias CodingAgent.ExecutionNode.ProcessService
-  alias LemonCore.Store
+  alias LemonRuntime.DB
 
   using do
     quote do
       alias CodingAgent.ExecutionNode.ProcessService
-      alias LemonCore.Store
+      alias LemonRuntime.DB
       import CodingAgent.ExecutionNode.ProcessServiceCase
       @moduletag :tmp_dir
     end
@@ -16,17 +16,14 @@ defmodule CodingAgent.ExecutionNode.ProcessServiceCase do
 
   setup %{tmp_dir: root, test: test} do
     ctx = %{
-      store: scoped_name(test, :store),
+      db: scoped_name(test, :db),
       server: scoped_name(test, :service)
     }
 
     start_supervised!(
       Supervisor.child_spec(
-        {Store,
-         name: ctx.store,
-         backend: LemonCore.Store.SqliteBackend,
-         backend_opts: [path: Path.join(root, "receipts.sqlite3"), ephemeral_tables: []]},
-        id: ctx.store
+        {DB, name: ctx.db, path: Path.join(root, "receipts.sqlite3"), sweep: false},
+        id: ctx.db
       )
     )
 
@@ -49,7 +46,7 @@ defmodule CodingAgent.ExecutionNode.ProcessServiceCase do
   end
 
   def start_service(ctx) do
-    start_supervised!({ProcessService, name: ctx.server, store: ctx.store})
+    start_supervised!({ProcessService, name: ctx.server, db: ctx.db})
   end
 
   def start_unavailable_service(ctx) do
@@ -57,7 +54,7 @@ defmodule CodingAgent.ExecutionNode.ProcessServiceCase do
 
     start_supervised!(
       Supervisor.child_spec(
-        {ProcessService, name: name, store: scoped_name(ctx.test, :missing_store)},
+        {ProcessService, name: name, db: scoped_name(ctx.test, :missing_db)},
         id: name
       )
     )

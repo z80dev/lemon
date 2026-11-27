@@ -1,4 +1,3 @@
-
 defmodule CodingAgent.Tools.TaskCrashRestoreTest do
   use ExUnit.Case, async: false
 
@@ -37,26 +36,24 @@ defmodule CodingAgent.Tools.TaskCrashRestoreTest do
     File.mkdir_p!(cwd)
     running = Enum.any?(Application.started_applications(), &(elem(&1, 0) == :lemon_runtime))
     if running, do: :ok = Application.stop(:lemon_runtime)
-    keys = [:task_store_path, :run_graph_path]
-    saved_env = Map.new(keys, &{&1, Application.fetch_env(:coding_agent, &1)})
+    saved_db_env = Application.fetch_env(:lemon_runtime, LemonRuntime.DB)
     config_file = LemonCore.Config.Modular.global_path()
     saved_config = File.read(config_file)
     previous_provider = LemonAi.ProviderRegistry.get(@provider)
     :persistent_term.put(@owner_key, self())
     LemonAi.ProviderRegistry.register(@provider, Provider)
 
-    Application.put_env(:coding_agent, :task_store_path, Path.join(cwd, "tasks.dets"))
-    Application.put_env(:coding_agent, :run_graph_path, Path.join(cwd, "runs.dets"))
+    Application.put_env(:lemon_runtime, LemonRuntime.DB, path: Path.join(cwd, "lemon.sqlite3"))
     set_flag(config_file, true)
     {:ok, _} = Application.ensure_all_started(:lemon_runtime)
 
     on_exit(fn ->
       Application.stop(:lemon_runtime)
 
-      Enum.each(saved_env, fn
-        {key, {:ok, value}} -> Application.put_env(:coding_agent, key, value)
-        {key, :error} -> Application.delete_env(:coding_agent, key)
-      end)
+      case saved_db_env do
+        {:ok, value} -> Application.put_env(:lemon_runtime, LemonRuntime.DB, value)
+        :error -> Application.delete_env(:lemon_runtime, LemonRuntime.DB)
+      end
 
       case saved_config do
         {:ok, data} -> File.write!(config_file, data)

@@ -305,7 +305,7 @@ LemonEvals.PairedCleanup.verify!()
           :ok
       end
 
-      :ok = :dets.sync(:coding_agent_processes_dets)
+      :ok = CodingAgent.ProcessStoreServer.sync()
       {id, record, logs}
   end
 

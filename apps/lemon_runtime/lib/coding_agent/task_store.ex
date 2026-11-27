@@ -4,7 +4,8 @@ defmodule CodingAgent.TaskStore do
 
   Stores task status and a bounded list of recent events for polling.
   The actual ETS table is owned by `TaskStoreServer`, which serializes every
-  mutation before updating ETS and DETS. Reads remain direct ETS lookups.
+  mutation before updating ETS and `LemonRuntime.DB` (`coding_tasks`). Reads
+  remain direct ETS lookups.
 
   Lifecycle transitions within a turn are monotonic and idempotent. Only the
   task control owner may explicitly begin another turn on a completed idle or
@@ -263,7 +264,7 @@ defmodule CodingAgent.TaskStore do
   end
 
   @doc """
-  Delete a task from both ETS and DETS.
+  Delete a task from both ETS and SQLite.
   """
   @spec delete_task(task_id()) :: :ok
   def delete_task(task_id) do
@@ -271,12 +272,16 @@ defmodule CodingAgent.TaskStore do
   end
 
   @doc """
-  Check if DETS is available.
+  Check if durable SQLite storage is available.
   """
-  @spec dets_open?() :: boolean()
-  def dets_open? do
-    TaskStoreServer.dets_open?()
+  @spec storage_open?() :: boolean()
+  def storage_open? do
+    TaskStoreServer.storage_open?()
   end
+
+  @doc false
+  @spec dets_open?() :: boolean()
+  def dets_open?, do: storage_open?()
 
   # Private Functions
 

@@ -79,8 +79,14 @@ defmodule CodingAgent.StoreOwnerRestartTest do
     assert is_integer(lost.completed_at)
 
     # The boot outcome is persisted, so another boot does not reopen it.
-    assert [{^queued, %{status: :lost, error: :lost_on_restart}}] =
-             :dets.lookup(:coding_agent_run_graph_dets, queued)
+    assert {:ok, ["lost", record_json]} =
+             LemonRuntime.DB.query_one(
+               "SELECT status, record_json FROM coding_run_graph WHERE run_id = ?1",
+               [queued]
+             )
+
+    assert %{status: :lost, error: :lost_on_restart} =
+             CodingAgent.StoreCodec.decode!(record_json)
 
     assert {:ok, %{mode: :wait_all, runs: [%{status: :lost}]}} =
              JoinAwait.await([queued], [], :wait_all, nil)
@@ -143,7 +149,7 @@ defmodule CodingAgent.StoreOwnerRestartTest do
     end)
 
     File.chmod!(locked, 0o500)
-    pid = start_supervised!({ProcessStoreServer, dets_path: Path.join(locked, "processes.dets")})
+    pid = start_supervised!({ProcessStoreServer, db_path: Path.join(locked, "processes.sqlite3")})
     deadline = System.system_time(:millisecond) + 60_000
 
     assert {:error, :store_unavailable} =
@@ -152,7 +158,7 @@ defmodule CodingAgent.StoreOwnerRestartTest do
     assert {:error, :store_unavailable} = ProcessStore.insert_record("unavailable", %{}, [])
     assert catch_exit(ProcessStore.get("unavailable")) == :store_unavailable
     assert Process.alive?(pid)
-    assert ProcessStoreServer.dets_status(pid).info == %{status: :not_initialized}
+    assert ProcessStoreServer.storage_status(pid).info == %{status: :not_initialized}
   end
 
   defp kill_and_await_restart(supervisor, name) do

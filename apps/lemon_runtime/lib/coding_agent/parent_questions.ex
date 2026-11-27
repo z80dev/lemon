@@ -12,7 +12,6 @@ defmodule CodingAgent.ParentQuestions do
   alias LemonCore.{Bus, Event, Introspection}
 
   @table :coding_agent_parent_questions
-  @dets_table :coding_agent_parent_questions_dets
   @default_ttl_seconds 86_400
 
   @type request_id :: String.t()
@@ -205,12 +204,18 @@ defmodule CodingAgent.ParentQuestions do
   @spec request_topic(request_id()) :: String.t()
   def request_topic(request_id) when is_binary(request_id), do: "parent_question:#{request_id}"
 
-  @spec dets_open?() :: boolean()
-  def dets_open? do
-    :dets.info(@dets_table) != :undefined
+  @spec storage_open?() :: boolean()
+  def storage_open? do
+    ParentQuestionStoreServer.storage_open?()
   rescue
     _ -> false
+  catch
+    :exit, _ -> false
   end
+
+  @doc false
+  @spec dets_open?() :: boolean()
+  def dets_open?, do: storage_open?()
 
   defp new_request(attrs) do
     request_id = generate_id()

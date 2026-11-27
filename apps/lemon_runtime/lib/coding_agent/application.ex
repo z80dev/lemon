@@ -16,7 +16,7 @@ defmodule CodingAgent.Application do
   end
 
   def start(_type, _args) do
-    CodingAgent.StatePaths.prepare_default_layout()
+    register_db_sweeps()
 
     lane_caps =
       Application.get_env(:coding_agent, :lane_caps, %{
@@ -135,5 +135,16 @@ defmodule CodingAgent.Application do
       other ->
         Logger.warning("Invalid :primary_session config: #{inspect(other)}")
     end
+  end
+
+  defp register_db_sweeps do
+    if Process.whereis(LemonRuntime.DB) do
+      LemonRuntime.DB.register_sweep(
+        :coding_agent_session_rewinds,
+        &LemonRuntime.DB.sweep_expired(&1, "session_rewinds", &2)
+      )
+    end
+
+    :ok
   end
 end

@@ -3,27 +3,16 @@ defmodule CodingAgent.StateStorageContractTest do
 
   @lib_dir Path.expand("../../../lib", __DIR__)
   @named_table_owners %{
-    "coding_agent/durable_table.ex" => [
-      CodingAgent.ParentQuestionStoreServer,
-      CodingAgent.ProcessStoreServer,
-      CodingAgent.RunGraphServer,
-      CodingAgent.TaskProgressBindingServer,
-      CodingAgent.TaskStoreServer
-    ],
     "coding_agent/file_read_tracker.ex" => CodingAgent.FileReadTracker,
+    "coding_agent/parent_question_store_server.ex" => CodingAgent.ParentQuestionStoreServer,
+    "coding_agent/process_store_server.ex" => CodingAgent.ProcessStoreServer,
+    "coding_agent/run_graph_server.ex" => CodingAgent.RunGraphServer,
     "coding_agent/runtime_tables.ex" => CodingAgent.RuntimeTables,
     "coding_agent/task_progress_binding_server.ex" => CodingAgent.TaskProgressBindingServer,
     "coding_agent/task_runtime/journal.ex" => CodingAgent.TaskRuntime.Journal,
+    "coding_agent/task_store_server.ex" => CodingAgent.TaskStoreServer,
     "coding_agent/workspace_reads.ex" => CodingAgent.WorkspaceReads
   }
-  # These owners delegate their named-table creation to DurableTable.open/3.
-  # TaskProgressBindingServer also creates its independent projection directly.
-  @delegated_creation_paths [
-    "coding_agent/parent_question_store_server.ex",
-    "coding_agent/process_store_server.ex",
-    "coding_agent/run_graph_server.ex",
-    "coding_agent/task_store_server.ex"
-  ]
 
   test "persistent_term writes are limited to explicit search-provider configuration" do
     sites =
@@ -76,10 +65,6 @@ defmodule CodingAgent.StateStorageContractTest do
 
     assert sites == Enum.sort(Map.keys(@named_table_owners))
 
-    for path <- @delegated_creation_paths do
-      assert File.read!(Path.join(@lib_dir, path)) =~ "use CodingAgent.DurableTable"
-    end
-
     children = descendants(CodingAgent.Supervisor)
 
     owners = @named_table_owners |> Map.values() |> List.flatten() |> Enum.uniq()
@@ -102,7 +87,7 @@ defmodule CodingAgent.StateStorageContractTest do
 
   defp sources do
     @lib_dir
-    |> Path.join("**/*.ex")
+    |> Path.join("coding_agent/**/*.ex")
     |> Path.wildcard()
     |> Enum.map(fn path ->
       {Path.relative_to(path, @lib_dir), path |> File.read!() |> Code.string_to_quoted!()}

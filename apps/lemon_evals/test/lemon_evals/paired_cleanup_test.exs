@@ -1,7 +1,8 @@
 defmodule LemonEvals.PairedCleanupTest do
   use ExUnit.Case, async: false
 
-  alias LemonCore.{Durable, ProcessGroup}
+  alias CodingAgent.{ProcessStoreServer, StoreCodec}
+  alias LemonCore.{Durable, NativeProcess, ProcessGroup, Sqlite}
   alias LemonEvals.PairedCleanup
 
   @native_manifest {:manifest, %{version: 1, kind: :native_processes}}
@@ -565,12 +566,15 @@ defmodule LemonEvals.PairedCleanupTest do
     path = Path.join(dir, "processes.dets")
     write_ledger(path, [])
     write_ledger(path <> ".native", [@native_manifest])
-    {:ok, table} = :dets.open_file(:paired_cleanup_open_fixture, file: String.to_charlist(path))
+    {:ok, conn} = Sqlite.open(path)
+    :ok = Sqlite.exec(conn, "PRAGMA journal_mode=DELETE")
+    :ok = Sqlite.exec(conn, "BEGIN EXCLUSIVE")
 
     try do
       assert {:error, :cleanup_unverified} = PairedCleanup.recover(path)
     after
-      :ok = :dets.close(table)
+      _ = Sqlite.exec(conn, "ROLLBACK")
+      :ok = Sqlite.close(conn)
     end
 
     File.rename!(path, path <> ".original")
@@ -637,27 +641,118 @@ defmodule LemonEvals.PairedCleanupTest do
   end
 
   defp write_ledger(path, rows) do
-    {:ok, table} =
-      :dets.open_file(:paired_cleanup_fixture, file: String.to_charlist(path), type: :set)
+    File.rm(path)
+    native? = String.ends_with?(path, ".native")
+    {:ok, conn} = Sqlite.open(path)
 
     try do
-      :ok = :dets.delete_all_objects(table)
-      :ok = :dets.insert(table, rows)
-      :ok = :dets.sync(table)
+      :ok = Sqlite.exec(conn, "PRAGMA journal_mode=DELETE")
+
+      if native? do
+        :ok = Sqlite.exec(conn, NativeProcess.schema_sql())
+
+        rows
+        |> Enum.with_index()
+        |> Enum.each(fn {row, idx} ->
+          key =
+            case row do
+              {:manifest, _} -> NativeProcess.manifest_key()
+              {id, _, _} when is_binary(id) and id != "" -> id
+              _ -> "__malformed_#{idx}"
+            end
+
+          :ok =
+            Sqlite.exec(
+              conn,
+              "INSERT INTO native_ledger (row_key, row_json) VALUES (?1, ?2)",
+              [key, NativeProcess.encode_row!(row)]
+            )
+        end)
+      else
+        :ok = Sqlite.exec(conn, ProcessStoreServer.private_schema_sql())
+        now_ms = System.system_time(:millisecond)
+
+        rows
+        |> Enum.with_index()
+        |> Enum.each(fn {row, idx} ->
+          case row do
+            {id, record, logs} when is_binary(id) ->
+              status =
+                if is_map(record),
+                  do: StoreCodec.status_string(record[:status], "queued"),
+                  else: "unknown"
+
+              owner =
+                if is_map(record) and is_binary(record[:owner]), do: record[:owner], else: nil
+
+              :ok =
+                Sqlite.exec(
+                  conn,
+                  """
+                  INSERT INTO coding_processes (
+                    process_id, owner_key, status, record_json, logs_json,
+                    created_at_ms, updated_at_ms, expires_at_ms
+                  ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, NULL)
+                  """,
+                  [
+                    id,
+                    owner,
+                    status,
+                    StoreCodec.encode!(record),
+                    StoreCodec.encode!(logs),
+                    now_ms,
+                    now_ms
+                  ]
+                )
+
+            other ->
+              :ok =
+                Sqlite.exec(
+                  conn,
+                  """
+                  INSERT INTO coding_processes (
+                    process_id, owner_key, status, record_json, logs_json,
+                    created_at_ms, updated_at_ms, expires_at_ms
+                  ) VALUES (?1, NULL, 'malformed', ?2, 'null', ?3, ?3, NULL)
+                  """,
+                  ["__malformed_#{idx}", StoreCodec.encode!(other), now_ms]
+                )
+          end
+        end)
+      end
     after
-      :ok = :dets.close(table)
+      :ok = Sqlite.close(conn)
     end
   end
 
   defp read_ledger(path) do
-    {:ok, table} =
-      :dets.open_file(:paired_cleanup_fixture, file: String.to_charlist(path), type: :set)
+    native? = String.ends_with?(path, ".native")
 
-    try do
-      :dets.foldl(fn row, rows -> [row | rows] end, [], table)
-    after
-      :ok = :dets.close(table)
-    end
+    {:ok, rows} =
+      Sqlite.with_readonly(path, fn conn ->
+        if native? do
+          with {:ok, raw} <- Sqlite.query_all(conn, "SELECT row_key, row_json FROM native_ledger") do
+            {:ok, Enum.map(raw, fn [_k, json] -> NativeProcess.decode_row!(json) end)}
+          end
+        else
+          with {:ok, raw} <-
+                 Sqlite.query_all(
+                   conn,
+                   "SELECT process_id, record_json, logs_json FROM coding_processes"
+                 ) do
+            {:ok,
+             Enum.map(raw, fn [id, rec_json, logs_json] ->
+               if String.starts_with?(id, "__malformed_") do
+                 StoreCodec.decode!(rec_json)
+               else
+                 {id, StoreCodec.decode!(rec_json), StoreCodec.decode!(logs_json)}
+               end
+             end)}
+          end
+        end
+      end)
+
+    rows
   end
 
   defp record(identity) do

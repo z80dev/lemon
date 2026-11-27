@@ -295,7 +295,7 @@ defmodule LemonControlPlane.Methods.NativeSessionMethodsTest do
         assert rewound.leaf_id == nil
       end
 
-      LemonCore.Store.delete(:session_rewinds, full.header.id)
+      CodingAgent.Session.Rewind.clear_session(full.header.id)
     end
   end
 

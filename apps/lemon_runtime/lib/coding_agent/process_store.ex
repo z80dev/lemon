@@ -12,14 +12,12 @@ defmodule CodingAgent.ProcessStore do
   budget and the runtime budget, reclaiming stopped processes' artifacts oldest first.
 
   The actual ETS table is owned by ProcessStoreServer to ensure proper
-  lifecycle management and DETS persistence.
+  lifecycle management and SQLite persistence (`coding_processes`).
   """
 
-  alias CodingAgent.DurableTable
   alias CodingAgent.ProcessStoreServer
 
   @table :coding_agent_processes
-  @dets_table :coding_agent_processes_dets
   @max_log_lines 1000
   @default_ttl_seconds 86_400
   @empty_output %{
@@ -439,10 +437,20 @@ defmodule CodingAgent.ProcessStore do
     do: call({:insert_record, process_id, record, logs})
 
   @doc """
-  Check if DETS is available.
+  Check if durable SQLite storage is available.
   """
+  @spec storage_open?() :: boolean()
+  def storage_open? do
+    ProcessStoreServer.storage_open?()
+  rescue
+    _ -> false
+  catch
+    :exit, _ -> false
+  end
+
+  @doc false
   @spec dets_open?() :: boolean()
-  def dets_open?, do: DurableTable.open?(@dets_table)
+  def dets_open?, do: storage_open?()
 
   @doc false
   def remove_output(record) do

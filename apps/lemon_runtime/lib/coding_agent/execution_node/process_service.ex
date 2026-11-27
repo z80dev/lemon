@@ -26,11 +26,10 @@ defmodule CodingAgent.ExecutionNode.ProcessService do
   """
   use GenServer
 
-  alias LemonCore.Store
   alias CodingAgent.ExecutionNode.{FileService, Python}
+  alias LemonCore.Sqlite
+  alias LemonRuntime.DB
 
-  @table :node_process_receipts
-  @generations :node_process_generations
   @ttl_ms 86_400_000
   @max_unresolved 1_000
   @max_retained 20_000
@@ -104,13 +103,78 @@ defmodule CodingAgent.ExecutionNode.ProcessService do
     end
   end
 
+  @doc false
+  def receipt_key({node_id, process_id}) when is_binary(node_id) and is_binary(process_id) do
+    Jason.encode!([node_id, process_id])
+  end
+
+  @doc false
+  def fetch_stored_receipt(db \\ DB, {node_id, process_id} = key)
+      when is_binary(node_id) and is_binary(process_id) do
+    case safe_db(fn ->
+           DB.query_one(
+             db,
+             "SELECT receipt_json FROM node_process_receipts WHERE receipt_key = ?1",
+             [receipt_key(key)]
+           )
+         end) do
+      {:ok, nil} ->
+        {:ok, nil}
+
+      {:ok, [json]} when is_binary(json) ->
+        case Jason.decode(json) do
+          {:ok, decoded} when is_map(decoded) ->
+            case normalize_receipt(key, decoded) do
+              {:ok, normalized} -> {:ok, normalized}
+              _ -> {:ok, decoded}
+            end
+
+          _ ->
+            {:error, :store_unavailable}
+        end
+
+      _ ->
+        {:error, :store_unavailable}
+    end
+  end
+
+  @doc false
+  def put_stored_receipt(db \\ DB, {node_id, process_id} = key, receipt)
+      when is_binary(node_id) and is_binary(process_id) and is_map(receipt) do
+    now_ms = System.system_time(:millisecond)
+
+    safe_db(fn ->
+      DB.write_durable(db, fn conn ->
+        Sqlite.exec(
+          conn,
+          """
+          INSERT INTO node_process_receipts (receipt_key, node_id, receipt_json, updated_at_ms)
+          VALUES (?1, ?2, ?3, ?4)
+          ON CONFLICT(receipt_key) DO UPDATE SET
+            node_id = excluded.node_id,
+            receipt_json = excluded.receipt_json,
+            updated_at_ms = excluded.updated_at_ms
+          """,
+          [receipt_key(key), node_id, Jason.encode!(receipt), now_ms]
+        )
+      end)
+    end)
+  end
+
+  @doc false
+  def delete_node_receipts(db \\ DB, node_id) when is_binary(node_id) do
+    safe_db(fn ->
+      DB.exec(db, "DELETE FROM node_process_receipts WHERE node_id = ?1", [node_id])
+    end)
+  end
+
   @impl true
   def init(opts) do
     Process.flag(:trap_exit, true)
     Process.send_after(self(), :sweep, 60_000)
 
     state = %{
-      store: Keyword.get(opts, :store, Store),
+      db: Keyword.get(opts, :db, DB),
       receipts: %{},
       floors: %{},
       previews: %{},
@@ -128,9 +192,25 @@ defmodule CodingAgent.ExecutionNode.ProcessService do
   defp load(%{loaded: true} = state), do: state
 
   defp load(state) do
-    with {:ok, entries} <- Store.fetch_all(state.store, @table),
+    with {:ok, rows} <-
+           safe_db(fn ->
+             DB.query_all(
+               state.db,
+               "SELECT receipt_key, node_id, receipt_json FROM node_process_receipts",
+               []
+             )
+           end),
+         {:ok, entries} <- decode_receipt_rows(rows),
          {:ok, receipts} <- normalize_receipts(entries),
-         {:ok, floor_entries} <- Store.fetch_all(state.store, @generations),
+         {:ok, floor_rows} <-
+           safe_db(fn ->
+             DB.query_all(
+               state.db,
+               "SELECT node_id, generation FROM node_process_generations",
+               []
+             )
+           end),
+         floor_entries <- Enum.map(floor_rows, fn [node_id, gen] -> {node_id, gen} end),
          {:ok, floors} <- normalize_floors(floor_entries, receipts) do
       recovered =
         Enum.reduce_while(receipts, {:ok, receipts}, fn
@@ -155,11 +235,44 @@ defmodule CodingAgent.ExecutionNode.ProcessService do
     end
   end
 
+  defp decode_receipt_rows(rows) when is_list(rows) and length(rows) <= @max_retained do
+    Enum.reduce_while(rows, {:ok, []}, fn
+      [stored_key, node_id, receipt_json], {:ok, acc}
+      when is_binary(stored_key) and is_binary(node_id) and is_binary(receipt_json) ->
+        with {:ok, decoded} when is_map(decoded) <- Jason.decode(receipt_json),
+             process_id when is_binary(process_id) <- decoded["process_id"],
+             true <- stored_key == receipt_key({node_id, process_id}) do
+          {:cont, {:ok, [{{node_id, process_id}, decoded} | acc]}}
+        else
+          _ -> {:halt, {:error, :store_unavailable}}
+        end
+
+      _, _ ->
+        {:halt, {:error, :store_unavailable}}
+    end)
+  end
+
+  defp decode_receipt_rows(_), do: {:error, :store_unavailable}
+
   defp fetch_receipt(state, key) do
-    case Store.fetch(state.store, @table, key) do
-      {:ok, nil} -> {:ok, nil}
-      {:ok, receipt} -> normalize_receipt(key, receipt)
-      _ -> {:error, :store_unavailable}
+    case safe_db(fn ->
+           DB.query_one(
+             state.db,
+             "SELECT receipt_json FROM node_process_receipts WHERE receipt_key = ?1",
+             [receipt_key(key)]
+           )
+         end) do
+      {:ok, nil} ->
+        {:ok, nil}
+
+      {:ok, [receipt_json]} when is_binary(receipt_json) ->
+        case Jason.decode(receipt_json) do
+          {:ok, decoded} when is_map(decoded) -> normalize_receipt(key, decoded)
+          _ -> {:error, :store_unavailable}
+        end
+
+      _ ->
+        {:error, :store_unavailable}
     end
   end
 
@@ -419,12 +532,28 @@ defmodule CodingAgent.ExecutionNode.ProcessService do
 
   # The generation floor is durable before the receipt it covers, so retiring
   # receipts later can never re-admit a superseded generation.
-  defp admit(state, opts, key, receipt) do
+  defp admit(state, opts, {node_id, _process_id} = key, receipt) do
     case raise_floor(state, opts) do
       {:ok, state} ->
-        case Store.put_new(state.store, @table, key, receipt, durable: true) do
-          :ok -> {:ok, %{state | receipts: Map.put(state.receipts, key, receipt)}}
-          {:error, :exists} -> {:exists, state}
+        now_ms = System.system_time(:millisecond)
+
+        result =
+          safe_db(fn ->
+            DB.write_durable(state.db, fn conn ->
+              Sqlite.exec_changes(
+                conn,
+                """
+                INSERT OR IGNORE INTO node_process_receipts (receipt_key, node_id, receipt_json, updated_at_ms)
+                VALUES (?1, ?2, ?3, ?4)
+                """,
+                [receipt_key(key), node_id, Jason.encode!(receipt), now_ms]
+              )
+            end)
+          end)
+
+        case result do
+          {:ok, 1} -> {:ok, %{state | receipts: Map.put(state.receipts, key, receipt)}}
+          {:ok, 0} -> {:exists, state}
           _ -> {:error, state}
         end
 
@@ -440,7 +569,27 @@ defmodule CodingAgent.ExecutionNode.ProcessService do
     if Map.get(state.floors, node_id, -1) >= generation do
       {:ok, state}
     else
-      case Store.put(state.store, @generations, node_id, generation, durable: true) do
+      now_ms = System.system_time(:millisecond)
+
+      result =
+        safe_db(fn ->
+          DB.write_durable(state.db, fn conn ->
+            Sqlite.exec(
+              conn,
+              """
+              INSERT INTO node_process_generations (node_id, generation, updated_at_ms)
+              VALUES (?1, ?2, ?3)
+              ON CONFLICT(node_id) DO UPDATE SET
+                generation = excluded.generation,
+                updated_at_ms = excluded.updated_at_ms
+              WHERE excluded.generation > node_process_generations.generation
+              """,
+              [node_id, generation, now_ms]
+            )
+          end)
+        end)
+
+      case result do
         :ok -> {:ok, %{state | floors: Map.put(state.floors, node_id, generation)}}
         _ -> :error
       end
@@ -671,7 +820,7 @@ defmodule CodingAgent.ExecutionNode.ProcessService do
   end
 
   defp persist(state, key, receipt) do
-    Store.put(state.store, @table, key, receipt, durable: true)
+    put_stored_receipt(state.db, key, receipt)
   end
 
   defp sweep(state) do
@@ -703,13 +852,32 @@ defmodule CodingAgent.ExecutionNode.ProcessService do
   end
 
   defp forget(state, key) do
-    case Store.delete(state.store, @table, key, durable: true) do
+    result =
+      safe_db(fn ->
+        DB.write_durable(state.db, fn conn ->
+          Sqlite.exec(
+            conn,
+            "DELETE FROM node_process_receipts WHERE receipt_key = ?1",
+            [receipt_key(key)]
+          )
+        end)
+      end)
+
+    case result do
       :ok ->
         %{state | receipts: Map.delete(state.receipts, key), cache: Map.delete(state.cache, key)}
 
       _ ->
         state
     end
+  end
+
+  defp safe_db(fun) do
+    fun.()
+  rescue
+    _ -> {:error, :store_unavailable}
+  catch
+    :exit, _ -> {:error, :store_unavailable}
   end
 
   defp prune_request(opts, state) do

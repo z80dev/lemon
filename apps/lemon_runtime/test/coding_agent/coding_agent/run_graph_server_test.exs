@@ -24,31 +24,33 @@ defmodule CodingAgent.RunGraphServerTest do
   end
 
   describe "start_link/1" do
-    # DETS claims its directory with a cross-VM lock; a private directory keeps
-    # another BEAM using the shared system temp dir from owning it.
     @tag :tmp_dir
     test "starts the server with custom name", %{tmp_dir: tmp_dir} do
-      # Start a new server with a custom name
       server_name = :test_run_graph_server
+      table = :test_run_graph_custom_ets
 
-      # Stop if already running
-      try do
-        stop_server(server_name)
-      catch
-        _, _ -> :ok
-      end
+      db =
+        start_supervised!(
+          Supervisor.child_spec(
+            {LemonRuntime.DB,
+             name: :test_run_graph_custom_db,
+             path: Path.join(tmp_dir, "test_run_graph.sqlite3"),
+             sweep: false},
+            id: :test_run_graph_custom_db
+          )
+        )
 
-      # Start with custom name
       opts = [
         name: server_name,
-        dets_path: Path.join(tmp_dir, "test_run_graph.dets")
+        table: table,
+        db: db
       ]
 
       assert {:ok, pid} = RunGraphServer.start_link(opts)
       assert Process.alive?(pid)
       assert Process.whereis(server_name) == pid
 
-      stop_server(server_name)
+      GenServer.stop(pid)
     end
   end
 
@@ -222,28 +224,38 @@ defmodule CodingAgent.RunGraphServerTest do
     end
   end
 
-  describe "DETS persistence" do
+  describe "SQLite persistence" do
     @tag :tmp_dir
-    test "startup does not accept live writes until the DETS snapshot is loaded", %{
+    test "startup does not accept live writes until the SQLite snapshot is loaded", %{
       tmp_dir: tmp_dir
     } do
       unique = System.unique_integer([:positive])
       table = String.to_atom("run_graph_startup_ets_#{unique}")
-      dets_table = String.to_atom("run_graph_startup_dets_#{unique}")
+      db_name = String.to_atom("run_graph_startup_db_#{unique}")
       server_name = String.to_atom("run_graph_startup_server_#{unique}")
-      dets_path = Path.join(tmp_dir, "run_graph_startup_#{unique}.dets")
+      db_path = Path.join(tmp_dir, "run_graph_startup_#{unique}.sqlite3")
       parent = self()
 
-      {:ok, ^dets_table} =
-        :dets.open_file(dets_table, file: String.to_charlist(dets_path), type: :set)
+      db =
+        start_supervised!(
+          Supervisor.child_spec(
+            {LemonRuntime.DB, name: db_name, path: db_path, sweep: false},
+            id: db_name
+          )
+        )
 
-      :ok =
-        :dets.insert(dets_table, {
-          "same-run",
-          %{id: "same-run", status: :completed, result: :persisted}
-        })
+      now_ms = System.system_time(:millisecond)
+      record = %{id: "same-run", status: :completed, result: :persisted}
 
-      :ok = :dets.close(dets_table)
+      assert :ok =
+               LemonRuntime.DB.exec(
+                 db,
+                 """
+                 INSERT INTO coding_run_graph (run_id, parent_run_id, status, record_json, updated_at_ms, expires_at_ms)
+                 VALUES (?1, NULL, 'completed', ?2, ?3, NULL)
+                 """,
+                 ["same-run", CodingAgent.StoreCodec.encode!(record), now_ms]
+               )
 
       starter =
         Task.async(fn ->
@@ -251,9 +263,8 @@ defmodule CodingAgent.RunGraphServerTest do
             RunGraphServer.start_link(
               name: server_name,
               table: table,
-              dets_table: dets_table,
-              dets_path: dets_path,
-              before_dets_load: fn ->
+              db: db,
+              before_load: fn ->
                 send(parent, {:load_blocked, self()})
 
                 receive do
@@ -290,13 +301,12 @@ defmodule CodingAgent.RunGraphServerTest do
       assert [{"same-run", %{status: :running, result: :live}}] =
                :ets.lookup(table, "same-run")
 
-      status = RunGraphServer.dets_status(server_pid)
-      assert status.state.loaded_from_dets
+      status = RunGraphServer.storage_status(server_pid)
+      assert status.state.loaded_from_storage
 
       GenServer.stop(server_pid)
       send(starter.pid, :release_owner)
       assert {:ok, ^server_pid} = Task.await(starter)
-      File.rm(dets_path)
     end
 
     test "running runs are marked as lost on server restart" do
@@ -404,8 +414,4 @@ defmodule CodingAgent.RunGraphServerTest do
       assert deleted_count >= 5
     end
   end
-
-  # The run graph server shares DETS resources globally; stopping test servers
-  # can disrupt the app-supervised singleton during umbrella runs.
-  defp stop_server(_server), do: :ok
 end
