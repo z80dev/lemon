@@ -16,13 +16,11 @@ defmodule LemonControlPlane.Auth.TokenStore do
 
   ## Storage
 
-  Uses LemonCore.Store with :session_tokens namespace.
+  Backed by `LemonRuntime.DB` tables `session_tokens` and `session_token_heads`.
   """
 
-  alias LemonCore.Store
-
-  @store_namespace :session_tokens
-  @head_namespace :session_token_heads
+  alias LemonCore.{RuntimeCache, Sqlite}
+  alias LemonRuntime.DB
 
   # Default token TTL: 24 hours
   @default_ttl_ms 24 * 60 * 60 * 1000
@@ -30,9 +28,12 @@ defmodule LemonControlPlane.Auth.TokenStore do
   # Default node session TTL: 7 days
   @node_session_ttl_ms 7 * 24 * 60 * 60 * 1000
 
+  @sweep_id :session_tokens_ttl
+
   @doc "Default node session TTL (7 days in milliseconds)."
   @spec node_session_ttl_ms() :: pos_integer()
   def node_session_ttl_ms, do: @node_session_ttl_ms
+
   @type token_info :: %{
           token: String.t(),
           identity: map(),
@@ -40,6 +41,12 @@ defmodule LemonControlPlane.Auth.TokenStore do
           expires_at_ms: integer(),
           conn_id: String.t() | nil
         }
+
+  @doc "Registers the periodic SQL TTL sweep for `session_tokens`."
+  @spec register_sweeps(DB.server()) :: :ok
+  def register_sweeps(db \\ DB) do
+    ensure_sweep(db)
+  end
 
   @doc """
   Store a new session token with associated identity.
@@ -63,16 +70,27 @@ defmodule LemonControlPlane.Auth.TokenStore do
       conn_id: conn_id
     }
 
-    Store.put(@store_namespace, token, token_info)
-    {:ok, token_info}
+    ensure_sweep(DB)
+
+    case put_token_row(DB, token, token_info) do
+      :ok -> {:ok, token_info}
+      {:error, _} -> {:error, :store_unavailable}
+    end
+  end
+
+  @doc false
+  @spec put_record(String.t(), map()) :: :ok | {:error, term()}
+  def put_record(token, info) when is_binary(token) and is_map(info) do
+    ensure_sweep(DB)
+    put_token_row(DB, token, info)
   end
 
   @doc """
   Atomically replaces the current session credential for one durable node.
 
-  A token record is prepared first, then a compare-and-swap advances the
-  identity's single current-token head. Validation follows that head, so the
-  switch has no interval in which both the old and new token are accepted.
+  A token record and head update execute inside a single SQLite `BEGIN IMMEDIATE`
+  transaction, so the switch has no interval in which both the old and new token
+  are accepted.
   """
   @spec replace_node_session(String.t(), map(), keyword()) ::
           {:ok, token_info()} | {:error, term()}
@@ -82,7 +100,8 @@ defmodule LemonControlPlane.Auth.TokenStore do
       when is_binary(token) and token != "" do
     case identity_id(identity, "node") do
       node_id when is_binary(node_id) and node_id != "" ->
-        do_replace_node_session(token, identity, node_id, opts, 64)
+        ensure_sweep(DB)
+        do_replace_node_session(token, identity, node_id, opts)
 
       _ ->
         {:error, :invalid_node_identity}
@@ -105,23 +124,20 @@ defmodule LemonControlPlane.Auth.TokenStore do
   def validate(""), do: {:error, :invalid_token}
 
   def validate(token) when is_binary(token) do
-    case Store.fetch(@store_namespace, token) do
+    case fetch_token_row(DB, token) do
       {:ok, nil} ->
         {:error, :invalid_token}
 
       {:ok, info} when is_map(info) ->
-        # Support both atom and string keys (for JSONL reload)
         expires_at = get_field(info, :expires_at_ms)
         identity = get_field(info, :identity)
 
         cond do
           is_nil(expires_at) or is_nil(identity) ->
-            # Malformed token info
             {:error, :invalid_token}
 
           System.system_time(:millisecond) >= expires_at ->
-            # Clean up expired token
-            Store.delete(@store_namespace, token)
+            _ = revoke(token)
             {:error, :expired_token}
 
           true ->
@@ -129,7 +145,6 @@ defmodule LemonControlPlane.Auth.TokenStore do
         end
 
       {:ok, _} ->
-        # Handle legacy format or malformed data
         {:error, :invalid_token}
 
       {:error, _} ->
@@ -137,17 +152,16 @@ defmodule LemonControlPlane.Auth.TokenStore do
     end
   end
 
-  # Safe map access supporting both atom and string keys
-  # This handles JSONL reload where keys become strings
-  defp get_field(map, key) when is_atom(key) do
-    Map.get(map, key) || Map.get(map, Atom.to_string(key))
-  end
-
   @doc """
   Revoke a token, removing it from the store.
   """
   @spec revoke(String.t()) :: :ok | {:error, term()}
-  def revoke(token) when is_binary(token), do: Store.delete(@store_namespace, token)
+  def revoke(token) when is_binary(token) do
+    case safe_db(fn -> DB.exec("DELETE FROM session_tokens WHERE token = ?1", [token]) end) do
+      :ok -> :ok
+      {:error, reason} -> {:error, reason}
+    end
+  end
 
   def revoke(_), do: :ok
 
@@ -155,20 +169,21 @@ defmodule LemonControlPlane.Auth.TokenStore do
   @spec revoke_identity(String.t(), String.t()) :: {:ok, non_neg_integer()} | {:error, term()}
   def revoke_identity(type, identity_id)
       when is_binary(type) and is_binary(identity_id) and identity_id != "" do
-    with :ok <- maybe_invalidate_identity_head(type, identity_id) do
-      tokens = Store.list(@store_namespace)
+    now = System.system_time(:millisecond)
 
-      matching =
-        Enum.filter(tokens, fn {_token, info} ->
-          identity = get_field(info, :identity)
-          identity_type(identity) == type and stored_identity_id(identity, type) == identity_id
-        end)
-
-      Enum.each(matching, fn {token, _info} -> Store.delete(@store_namespace, token) end)
-      {:ok, length(matching)}
-    end
-  rescue
-    error -> {:error, error}
+    safe_db(fn ->
+      DB.transaction(fn conn ->
+        with :ok <- maybe_invalidate_identity_head_conn(conn, type, identity_id, now),
+             {:ok, count} <-
+               Sqlite.exec_changes(
+                 conn,
+                 "DELETE FROM session_tokens WHERE identity_type = ?1 AND identity_id = ?2",
+                 [type, identity_id]
+               ) do
+          {:ok, count}
+        end
+      end)
+    end)
   end
 
   def revoke_identity(_type, _identity_id), do: {:ok, 0}
@@ -179,7 +194,10 @@ defmodule LemonControlPlane.Auth.TokenStore do
   """
   @spec get_info(String.t()) :: token_info() | nil
   def get_info(token) when is_binary(token) do
-    Store.get(@store_namespace, token)
+    case fetch_token_row(DB, token) do
+      {:ok, info} when is_map(info) -> info
+      _ -> nil
+    end
   end
 
   def get_info(_), do: nil
@@ -192,27 +210,9 @@ defmodule LemonControlPlane.Auth.TokenStore do
   def cleanup_expired do
     now = System.system_time(:millisecond)
 
-    case Store.list(@store_namespace) do
-      tokens when is_list(tokens) ->
-        # Filter to find expired tokens, supporting both atom and string keys
-        expired_tokens =
-          tokens
-          |> Enum.filter(fn {_token, info} ->
-            expires_at = get_field(info, :expires_at_ms)
-            expires_at && expires_at < now
-          end)
-
-        # Delete expired tokens and count them
-        expired_count = length(expired_tokens)
-
-        Enum.each(expired_tokens, fn {token, _info} ->
-          Store.delete(@store_namespace, token)
-        end)
-
-        {:ok, expired_count}
-
-      _ ->
-        {:ok, 0}
+    case safe_db(fn -> DB.write(fn conn -> DB.sweep_expired(conn, "session_tokens", now) end) end) do
+      {:ok, count} when is_integer(count) -> {:ok, count}
+      _ -> {:ok, 0}
     end
   end
 
@@ -224,14 +224,31 @@ defmodule LemonControlPlane.Auth.TokenStore do
   def list_active do
     now = System.system_time(:millisecond)
 
-    case Store.list(@store_namespace) do
-      tokens when is_list(tokens) ->
-        tokens
-        |> Enum.filter(fn {token, info} ->
-          expires_at = get_field(info, :expires_at_ms)
-          expires_at && expires_at > now && current_token_info?(token, info)
+    case safe_db(fn ->
+           DB.query_all(
+             "SELECT token, token_json FROM session_tokens WHERE expires_at_ms > ?1",
+             [now]
+           )
+         end) do
+      {:ok, rows} ->
+        rows
+        |> Enum.reduce([], fn [token, token_json], acc ->
+          case decode_token_json(token_json) do
+            {:ok, info} when is_map(info) ->
+              expires_at = get_field(info, :expires_at_ms)
+
+              if is_integer(expires_at) and expires_at > now and
+                   current_token_info?(token, info) do
+                [info | acc]
+              else
+                acc
+              end
+
+            _ ->
+              acc
+          end
         end)
-        |> Enum.map(fn {_token, info} -> info end)
+        |> Enum.reverse()
 
       _ ->
         []
@@ -241,18 +258,19 @@ defmodule LemonControlPlane.Auth.TokenStore do
   @doc "Returns the currently authorized session generation for a durable node."
   @spec current_node_generation(String.t()) :: non_neg_integer() | nil
   def current_node_generation(node_id) when is_binary(node_id) and node_id != "" do
-    @head_namespace
-    |> Store.get(head_key("node", node_id))
-    |> head_generation()
+    case fetch_head_row(DB, head_key("node", node_id)) do
+      {:ok, head} -> head_generation(head)
+      _ -> nil
+    end
   end
 
   def current_node_generation(_node_id), do: nil
 
   @doc false
   def provider_completion_authority(node_id, now_ms \\ System.system_time(:millisecond)) do
-    with {:ok, head} <- Store.fetch(@head_namespace, head_key("node", node_id)),
+    with {:ok, head} <- fetch_head_row(DB, head_key("node", node_id)),
          token when is_binary(token) <- head_token(head),
-         {:ok, info} when is_map(info) <- Store.fetch(@store_namespace, token),
+         {:ok, info} when is_map(info) <- fetch_token_row(DB, token),
          expiry when is_integer(expiry) <- get_field(info, :expires_at_ms),
          true <- now_ms < expiry,
          identity when is_map(identity) <- get_field(info, :identity),
@@ -266,17 +284,18 @@ defmodule LemonControlPlane.Auth.TokenStore do
 
   @doc "Reads the durable session generation, including zero for a never-issued session."
   def fetch_node_generation(node_id) when is_binary(node_id) and node_id != "" do
-    with {:ok, head} <- Store.fetch(@head_namespace, head_key("node", node_id)) do
-      case head do
-        nil ->
-          {:ok, 0}
+    case fetch_head_row(DB, head_key("node", node_id)) do
+      {:ok, nil} ->
+        {:ok, 0}
 
-        _ ->
-          case head_generation(head) do
-            generation when is_integer(generation) and generation >= 0 -> {:ok, generation}
-            _ -> {:error, :invalid_session_generation}
-          end
-      end
+      {:ok, head} ->
+        case head_generation(head) do
+          generation when is_integer(generation) and generation >= 0 -> {:ok, generation}
+          _ -> {:error, :invalid_session_generation}
+        end
+
+      {:error, _} ->
+        {:error, :store_unavailable}
     end
   end
 
@@ -287,14 +306,14 @@ defmodule LemonControlPlane.Auth.TokenStore do
   """
   @spec node_session_state(String.t()) :: :active | :expired | :revoked | :none
   def node_session_state(node_id) when is_binary(node_id) and node_id != "" do
-    case Store.get(@head_namespace, head_key("node", node_id)) do
-      nil ->
+    case fetch_head_row(DB, head_key("node", node_id)) do
+      {:ok, nil} ->
         :none
 
-      head ->
+      {:ok, head} when is_map(head) ->
         case head_token(head) do
           token when is_binary(token) ->
-            info = Store.get(@store_namespace, token)
+            info = get_info(token)
             expires_at = if is_map(info), do: get_field(info, :expires_at_ms)
 
             if is_integer(expires_at) and System.system_time(:millisecond) < expires_at,
@@ -304,10 +323,32 @@ defmodule LemonControlPlane.Auth.TokenStore do
           _ ->
             :revoked
         end
+
+      _ ->
+        :none
     end
   end
 
   def node_session_state(_node_id), do: :none
+
+  @doc false
+  @spec get_node_head(String.t()) :: map() | nil
+  def get_node_head(node_id) when is_binary(node_id) and node_id != "" do
+    case fetch_head_row(DB, head_key("node", node_id)) do
+      {:ok, head} when is_map(head) -> head
+      _ -> nil
+    end
+  end
+
+  @doc false
+  @spec delete_node_head(String.t()) :: :ok | {:error, term()}
+  def delete_node_head(node_id) when is_binary(node_id) and node_id != "" do
+    safe_db(fn ->
+      DB.exec("DELETE FROM session_token_heads WHERE identity_key = ?1", [
+        head_key("node", node_id)
+      ])
+    end)
+  end
 
   @doc """
   Extends a node session's expiration time to `now + 7 days` if it is the current
@@ -319,7 +360,7 @@ defmodule LemonControlPlane.Auth.TokenStore do
   ## Options
 
   - `:now_ms` - Current timestamp in milliseconds (defaults to system time)
-  - `:min_extension_ms` - Minimum extension gain to trigger a CAS write (defaults to 1 hour = 3_600_000 ms)
+  - `:min_extension_ms` - Minimum extension gain to trigger a write (defaults to 1 hour = 3_600_000 ms)
   """
   @spec touch_node_session(String.t(), non_neg_integer(), keyword()) ::
           {:ok, integer()} | {:error, :not_current | :expired | :store_unavailable}
@@ -331,175 +372,246 @@ defmodule LemonControlPlane.Auth.TokenStore do
     min_extension_ms = Keyword.get(opts, :min_extension_ms, 3_600_000)
     key = head_key("node", node_id)
 
-    case Store.fetch(@head_namespace, key) do
-      {:ok, head} when is_map(head) ->
-        token = head_token(head)
-        current_gen = head_generation(head)
-
-        cond do
-          is_nil(token) or not is_binary(token) or token == "" ->
-            # Revoked head (token is nil)
-            {:error, :not_current}
-
-          current_gen != generation ->
-            # Old generation or mismatch
-            {:error, :not_current}
-
-          true ->
-            touch_token_record(
-              token,
-              node_id,
-              generation,
-              key,
-              now_ms,
-              min_extension_ms
-            )
-        end
-
-      {:ok, nil} ->
-        {:error, :not_current}
-
-      {:ok, _} ->
-        {:error, :not_current}
-
-      {:error, _} ->
-        {:error, :store_unavailable}
+    case safe_db(fn ->
+           DB.transaction(fn conn ->
+             touch_in_tx(conn, key, node_id, generation, now_ms, min_extension_ms)
+           end)
+         end) do
+      {:ok, expires_at} when is_integer(expires_at) -> {:ok, expires_at}
+      {:error, reason} when reason in [:not_current, :expired] -> {:error, reason}
+      {:error, _} -> {:error, :store_unavailable}
     end
   end
 
   def touch_node_session(_node_id, _generation, _opts), do: {:error, :not_current}
 
-  defp touch_token_record(
-         token,
-         node_id,
-         generation,
-         head_key,
-         now_ms,
-         min_extension_ms
-       ) do
-    case Store.fetch(@store_namespace, token) do
-      {:ok, info} when is_map(info) ->
-        expires_at = get_field(info, :expires_at_ms)
-        identity = get_field(info, :identity)
-        identity_gen = if is_map(identity), do: get_field(identity, :sessionGeneration)
-        identity_node = if is_map(identity), do: identity_id(identity, "node")
+  defp touch_in_tx(conn, key, node_id, generation, now_ms, min_extension_ms) do
+    with {:ok, head} when is_map(head) <- fetch_head_conn(conn, key),
+         token when is_binary(token) and token != "" <- head_token(head),
+         true <- head_generation(head) == generation,
+         {:ok, info} when is_map(info) <- fetch_token_conn(conn, token) do
+      expires_at = get_field(info, :expires_at_ms)
+      identity = get_field(info, :identity)
+      identity_gen = if is_map(identity), do: get_field(identity, :sessionGeneration)
+      identity_node = if is_map(identity), do: identity_id(identity, "node")
 
-        cond do
-          not is_integer(expires_at) ->
-            {:error, :not_current}
+      cond do
+        not is_integer(expires_at) ->
+          {:error, :not_current}
 
-          identity_node != node_id ->
-            {:error, :not_current}
+        identity_node != node_id ->
+          {:error, :not_current}
 
-          identity_gen != generation ->
-            {:error, :not_current}
+        identity_gen != generation ->
+          {:error, :not_current}
 
-          now_ms >= expires_at ->
-            # Expired token cannot be extended
-            {:error, :expired}
+        now_ms >= expires_at ->
+          {:error, :expired}
 
-          true ->
-            target_expires_at = now_ms + @node_session_ttl_ms
-            gain = target_expires_at - expires_at
+        true ->
+          target_expires_at = now_ms + @node_session_ttl_ms
+          gain = target_expires_at - expires_at
 
-            if gain < min_extension_ms do
-              {:ok, expires_at}
-            else
-              apply_touch_cas(token, info, target_expires_at, head_key, generation)
+          if gain < min_extension_ms do
+            {:ok, expires_at}
+          else
+            updated_info = put_expires_at(info, target_expires_at)
+
+            case Sqlite.exec(
+                   conn,
+                   "UPDATE session_tokens SET token_json = ?1, expires_at_ms = ?2 WHERE token = ?3",
+                   [encode_token_json(updated_info), target_expires_at, token]
+                 ) do
+              :ok -> {:ok, target_expires_at}
+              {:error, _} -> {:error, :store_unavailable}
             end
-        end
-
-      {:ok, nil} ->
-        {:error, :not_current}
-
-      {:ok, _} ->
-        {:error, :not_current}
-
-      {:error, _} ->
-        {:error, :store_unavailable}
+          end
+      end
+    else
+      {:error, _} -> {:error, :store_unavailable}
+      _ -> {:error, :not_current}
     end
   end
 
-  defp apply_touch_cas(token, info, target_expires_at, head_key, generation) do
-    updated_info = put_expires_at(info, target_expires_at)
+  defp do_replace_node_session(token, identity, node_id, opts) do
+    key = head_key("node", node_id)
+    now = System.system_time(:millisecond)
 
-    case Store.compare_and_swap(@store_namespace, token, info, updated_info) do
-      :ok ->
-        case Store.fetch(@head_namespace, head_key) do
-          {:ok, current_head} when is_map(current_head) ->
-            if head_token(current_head) == token and head_generation(current_head) == generation do
-              {:ok, target_expires_at}
-            else
-              {:error, :not_current}
-            end
+    safe_db(fn ->
+      DB.transaction(fn conn ->
+        with {:ok, current} <- fetch_head_conn(conn, key),
+             :ok <- expected_generation(current, opts) do
+          generation = next_generation(current)
+          identity = Map.put(identity, "sessionGeneration", generation)
+          info = token_info(token, identity, opts)
+          head = %{token: token, generation: generation}
 
-          {:ok, _} ->
-            {:error, :not_current}
-
-          {:error, _} ->
-            {:error, :store_unavailable}
+          with :ok <- upsert_token_conn(conn, token, info),
+               :ok <- upsert_head_conn(conn, key, head, now) do
+            {:ok, info}
+          end
         end
+      end)
+    end)
+  end
 
-      {:error, :mismatch} ->
-        {:error, :not_current}
+  defp maybe_invalidate_identity_head_conn(conn, "node", node_id, now) do
+    key = head_key("node", node_id)
+
+    with {:ok, current} <- fetch_head_conn(conn, key) do
+      replacement = %{token: nil, generation: next_generation(current)}
+      upsert_head_conn(conn, key, replacement, now)
+    end
+  end
+
+  defp maybe_invalidate_identity_head_conn(_conn, _type, _identity_id, _now), do: :ok
+
+  defp put_token_row(db, token, info) do
+    safe_db(fn ->
+      DB.write(db, fn conn -> upsert_token_conn(conn, token, info) end)
+    end)
+  end
+
+  defp upsert_token_conn(conn, token, info) do
+    identity = get_field(info, :identity)
+    id_type = identity_type(identity) || "unknown"
+    id_val = stored_identity_id(identity, id_type)
+    now = System.system_time(:millisecond)
+    issued_at = get_field(info, :issued_at_ms) || now
+    expires_at = get_field(info, :expires_at_ms) || now
+
+    Sqlite.exec(
+      conn,
+      """
+      INSERT INTO session_tokens (token, identity_type, identity_id, token_json, issued_at_ms, expires_at_ms)
+      VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+      ON CONFLICT(token) DO UPDATE SET
+        identity_type = excluded.identity_type,
+        identity_id = excluded.identity_id,
+        token_json = excluded.token_json,
+        issued_at_ms = excluded.issued_at_ms,
+        expires_at_ms = excluded.expires_at_ms
+      """,
+      [token, id_type, id_val, encode_token_json(info), issued_at, expires_at]
+    )
+  end
+
+  defp upsert_head_conn(conn, key, head, now_ms) do
+    Sqlite.exec(
+      conn,
+      """
+      INSERT INTO session_token_heads (identity_key, head_json, version, updated_at_ms)
+      VALUES (?1, ?2, 1, ?3)
+      ON CONFLICT(identity_key) DO UPDATE SET
+        head_json = excluded.head_json,
+        version = session_token_heads.version + 1,
+        updated_at_ms = excluded.updated_at_ms
+      """,
+      [key, DB.encode_json!(head), now_ms]
+    )
+  end
+
+  defp fetch_token_row(db, token) do
+    safe_db(fn ->
+      case DB.query_one(db, "SELECT token_json FROM session_tokens WHERE token = ?1", [token]) do
+        {:ok, nil} -> {:ok, nil}
+        {:ok, [json]} -> decode_token_json(json)
+        {:error, reason} -> {:error, reason}
+      end
+    end)
+  end
+
+  defp fetch_token_conn(conn, token) do
+    case Sqlite.query_one(conn, "SELECT token_json FROM session_tokens WHERE token = ?1", [token]) do
+      {:ok, nil} -> {:ok, nil}
+      {:ok, [json]} -> decode_token_json(json)
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  defp fetch_head_row(db, key) do
+    safe_db(fn ->
+      case DB.query_one(db, "SELECT head_json FROM session_token_heads WHERE identity_key = ?1", [
+             key
+           ]) do
+        {:ok, nil} -> {:ok, nil}
+        {:ok, [json]} -> decode_head_json(json)
+        {:error, reason} -> {:error, reason}
+      end
+    end)
+  end
+
+  defp fetch_head_conn(conn, key) do
+    case Sqlite.query_one(
+           conn,
+           "SELECT head_json FROM session_token_heads WHERE identity_key = ?1",
+           [key]
+         ) do
+      {:ok, nil} -> {:ok, nil}
+      {:ok, [json]} -> decode_head_json(json)
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  defp encode_token_json(info) when is_map(info) do
+    DB.encode_json!(info)
+  end
+
+  defp decode_token_json(json) when is_binary(json) do
+    case DB.decode_json(json) do
+      {:ok, %{} = raw} ->
+        {:ok, normalize_token_info(raw)}
+
+      {:ok, other} ->
+        {:ok, other}
 
       {:error, _} ->
-        {:error, :store_unavailable}
+        {:ok, :malformed}
+    end
+  end
+
+  defp normalize_token_info(raw) do
+    base =
+      %{}
+      |> maybe_put_field(:token, raw, "token")
+      |> maybe_put_field(:identity, raw, "identity")
+      |> maybe_put_field(:issued_at_ms, raw, "issued_at_ms")
+      |> maybe_put_field(:expires_at_ms, raw, "expires_at_ms")
+      |> maybe_put_field(:conn_id, raw, "conn_id")
+
+    extra = Map.drop(raw, ["token", "identity", "issued_at_ms", "expires_at_ms", "conn_id"])
+    Map.merge(extra, base)
+  end
+
+  defp maybe_put_field(acc, atom_key, raw, str_key) do
+    if Map.has_key?(raw, str_key) do
+      Map.put(acc, atom_key, Map.get(raw, str_key))
+    else
+      acc
+    end
+  end
+
+  defp decode_head_json(json) when is_binary(json) do
+    case DB.decode_json(json) do
+      {:ok, %{} = raw} ->
+        {:ok,
+         %{
+           token: Map.get(raw, "token"),
+           generation: Map.get(raw, "generation")
+         }}
+
+      {:ok, other} ->
+        {:ok, other}
+
+      {:error, _} ->
+        {:ok, nil}
     end
   end
 
   defp put_expires_at(info, expires_at) do
-    cond do
-      Map.has_key?(info, :expires_at_ms) and Map.has_key?(info, "expires_at_ms") ->
-        info
-        |> Map.put(:expires_at_ms, expires_at)
-        |> Map.put("expires_at_ms", expires_at)
-
-      Map.has_key?(info, "expires_at_ms") ->
-        Map.put(info, "expires_at_ms", expires_at)
-
-      true ->
-        Map.put(info, :expires_at_ms, expires_at)
-    end
-  end
-
-  defp do_replace_node_session(_token, _identity, _node_id, _opts, 0),
-    do: {:error, :concurrent_session_rotation}
-
-  defp do_replace_node_session(token, identity, node_id, opts, attempts_left) do
-    key = head_key("node", node_id)
-
-    with {:ok, current} <- Store.fetch(@head_namespace, key),
-         :ok <- expected_generation(current, opts) do
-      replace_node_head(token, identity, node_id, opts, attempts_left, key, current)
-    end
-  end
-
-  defp replace_node_head(token, identity, node_id, opts, attempts_left, key, current) do
-    generation = next_generation(current)
-    identity = Map.put(identity, "sessionGeneration", generation)
-    token_info = token_info(token, identity, opts)
-
-    with :ok <- Store.put(@store_namespace, token, token_info) do
-      case Store.compare_and_swap(@head_namespace, key, current, %{
-             token: token,
-             generation: generation
-           }) do
-        :ok ->
-          {:ok, token_info}
-
-        {:error, :mismatch} ->
-          Store.delete(@store_namespace, token)
-
-          if Keyword.has_key?(opts, :expected_generation),
-            do: {:error, :stale_session_generation},
-            else: do_replace_node_session(token, identity, node_id, opts, attempts_left - 1)
-
-        {:error, reason} ->
-          Store.delete(@store_namespace, token)
-          {:error, reason}
-      end
-    end
+    info
+    |> Map.delete("expires_at_ms")
+    |> Map.put(:expires_at_ms, expires_at)
   end
 
   defp expected_generation(current, opts) do
@@ -547,11 +659,10 @@ defmodule LemonControlPlane.Auth.TokenStore do
     generation = get_field(identity, :sessionGeneration)
 
     if is_binary(node_id) and node_id != "" do
-      case Store.fetch(@head_namespace, head_key("node", node_id)) do
+      case fetch_head_row(DB, head_key("node", node_id)) do
         {:ok, head} ->
           cond do
             is_nil(head) and is_nil(generation) ->
-              # Compatibility for sessions issued before generation heads existed.
               {:ok, identity}
 
             head_token(head) == token and head_generation(head) == generation ->
@@ -582,24 +693,7 @@ defmodule LemonControlPlane.Auth.TokenStore do
     end
   end
 
-  defp maybe_invalidate_identity_head("node", node_id), do: invalidate_node_head(node_id, 64)
-  defp maybe_invalidate_identity_head(_type, _identity_id), do: :ok
-
-  defp invalidate_node_head(_node_id, 0), do: {:error, :concurrent_session_rotation}
-
-  defp invalidate_node_head(node_id, attempts_left) do
-    key = head_key("node", node_id)
-    current = Store.get(@head_namespace, key)
-    replacement = %{token: nil, generation: next_generation(current)}
-
-    case Store.compare_and_swap(@head_namespace, key, current, replacement) do
-      :ok -> :ok
-      {:error, :mismatch} -> invalidate_node_head(node_id, attempts_left - 1)
-      {:error, reason} -> {:error, reason}
-    end
-  end
-
-  defp head_key(type, identity_id), do: {type, identity_id}
+  defp head_key(type, identity_id), do: "#{type}:#{identity_id}"
 
   defp next_generation(head) do
     case head_generation(head) do
@@ -623,4 +717,48 @@ defmodule LemonControlPlane.Auth.TokenStore do
   defp stored_identity_id(_identity, _type), do: nil
 
   defp identity_id(identity, type), do: stored_identity_id(identity, type)
+
+  defp get_field(map, key) when is_atom(key) do
+    case Map.fetch(map, key) do
+      {:ok, val} -> val
+      :error -> Map.get(map, Atom.to_string(key))
+    end
+  end
+
+  defp ensure_sweep(db) do
+    with pid when is_pid(pid) <- GenServer.whereis(db) do
+      cache_key = {:lemon_db_sweep, pid, @sweep_id}
+
+      if safe_cache_get(cache_key) != true do
+        _ = DB.register_sweep(db, @sweep_id, &DB.sweep_expired(&1, "session_tokens", &2))
+        safe_cache_put(cache_key, true)
+      end
+    end
+
+    :ok
+  rescue
+    _ -> :ok
+  catch
+    :exit, _ -> :ok
+  end
+
+  defp safe_cache_get(key) do
+    RuntimeCache.get(key)
+  rescue
+    ArgumentError -> nil
+  end
+
+  defp safe_cache_put(key, value) do
+    RuntimeCache.put(key, value)
+  rescue
+    ArgumentError -> :ok
+  end
+
+  defp safe_db(fun) do
+    fun.()
+  rescue
+    _ -> {:error, :store_unavailable}
+  catch
+    :exit, _ -> {:error, :store_unavailable}
+  end
 end

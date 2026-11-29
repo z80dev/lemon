@@ -128,7 +128,7 @@ defmodule LemonChannels.Outbox do
   def init(opts) do
     Process.flag(:trap_exit, true)
     :ok = ensure_worker_supervisor_started(opts)
-    store = Keyword.get(opts, :store, LemonCore.Store)
+    store = Keyword.get(opts, :db, Keyword.get(opts, :store, LemonRuntime.DB))
     receipt_limit = positive_option(:max_dedupe_entries, @default_max_dedupe_entries, opts)
 
     case QueueStore.load(store, receipt_limit) do

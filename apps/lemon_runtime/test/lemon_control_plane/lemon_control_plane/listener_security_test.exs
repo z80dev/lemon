@@ -137,7 +137,7 @@ defmodule LemonControlPlane.ListenerSecurityTest do
              LemonControlPlane.Methods.NodePairInvite.handle(%{"nodeName" => name}, ctx)
 
     digest = :crypto.hash(:sha256, invite["inviteCode"]) |> Base.encode16(case: :lower)
-    on_exit(fn -> LemonCore.Store.delete(:node_pair_invites, digest) end)
+    on_exit(fn -> LemonControlPlane.NodeStore.delete_invite_by_digest(digest) end)
     assert {:ok, state} = gateway_connection()
 
     assert {:push, {:text, hello}, connected} =

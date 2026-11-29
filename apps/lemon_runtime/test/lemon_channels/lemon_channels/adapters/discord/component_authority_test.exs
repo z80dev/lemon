@@ -161,13 +161,27 @@ defmodule LemonChannels.Adapters.Discord.ComponentAuthorityTest do
     end
 
     test "/reset clears the user's selection", %{channel_id: channel} do
+      key = session_key(channel, @owner)
       process(resume(channel, @owner, "lemon resume owner-native-session"), %{})
       assert_receive {:interaction_response, _, _}
-      assert %ResumeToken{} = Store.get(:discord_selected_resume, session_key(channel, @owner))
+
+      assert {:ok, [json]} =
+               LemonRuntime.DB.query_one(
+                 "SELECT resume_json FROM channel_selected_resumes WHERE channel = 'discord' AND scope_key = ?1",
+                 [key]
+               )
+
+      assert %{"engine" => "lemon", "value" => "owner-native-session"} =
+               LemonRuntime.DB.decode_json!(json)
 
       process(slash(channel, @owner, "reset", []), %{})
       assert_receive {:interaction_response, _, %{data: %{content: "Started a new session" <> _}}}
-      assert Store.get(:discord_selected_resume, session_key(channel, @owner)) == nil
+
+      assert {:ok, nil} =
+               LemonRuntime.DB.query_one(
+                 "SELECT resume_json FROM channel_selected_resumes WHERE channel = 'discord' AND scope_key = ?1",
+                 [key]
+               )
     end
   end
 

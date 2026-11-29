@@ -5,7 +5,6 @@ defmodule LemonCli.PairingCommandTest do
   alias LemonChannels.Pairing
   alias LemonCli.PairingCommand
   alias LemonControlPlane.Methods.ChannelPairing
-  alias LemonCore.Store
 
   defmodule LocalClient do
     def request("channels.pairing", params) do
@@ -171,11 +170,11 @@ defmodule LemonCli.PairingCommandTest do
     end)
 
     {key, row} =
-      Enum.find(Store.list(:channel_pairing_requests), fn {_key, row} ->
+      Enum.find(Pairing.list_rows(), fn {_key, row} ->
         row.chat_id == "770004"
       end)
 
-    assert :ok = Store.put(:channel_pairing_requests, key, %{row | expires_at: 0})
+    assert :ok = Pairing.put_row_for_test(key, %{row | expires_at: 0})
 
     error =
       capture_io(:stderr, fn ->

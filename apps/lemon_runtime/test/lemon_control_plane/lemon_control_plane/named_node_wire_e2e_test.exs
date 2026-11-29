@@ -217,10 +217,9 @@ defmodule LemonControlPlane.NamedNodeWireE2ETest do
     assert {:ok, _token_info} = TokenStore.store(token, %{"type" => "node", "nodeId" => node_id})
 
     on_exit(fn ->
-      LemonCore.Store.delete(:session_tokens, token)
-      LemonCore.Store.delete(:session_token_heads, {"node", node_id})
-      LemonCore.Store.delete(:nodes_by_name, node_name)
-      LemonCore.Store.delete(:nodes_registry, node_id)
+      TokenStore.revoke(token)
+      TokenStore.delete_node_head(node_id)
+      NodeStore.delete_node(node_id)
     end)
 
     bandit_id = {:named_node_wire_bandit, suffix}
@@ -558,10 +557,9 @@ defmodule LemonControlPlane.NamedNodeWireE2ETest do
 
     on_exit(fn ->
       NativeNamedNodeWireExecutor.clear()
-      LemonCore.Store.delete(:session_tokens, token)
-      LemonCore.Store.delete(:session_token_heads, {"node", node_id})
-      LemonCore.Store.delete(:nodes_by_name, node_name)
-      LemonCore.Store.delete(:nodes_registry, node_id)
+      TokenStore.revoke(token)
+      TokenStore.delete_node_head(node_id)
+      NodeStore.delete_node(node_id)
     end)
 
     bandit_id = {:native_named_node_wire_bandit, suffix}
@@ -687,10 +685,9 @@ defmodule LemonControlPlane.NamedNodeWireE2ETest do
              )
 
     on_exit(fn ->
-      LemonCore.Store.delete(:session_tokens, token)
-      LemonCore.Store.delete(:session_token_heads, {"node", node_id})
-      LemonCore.Store.delete(:nodes_by_name, node_name)
-      LemonCore.Store.delete(:nodes_registry, node_id)
+      TokenStore.revoke(token)
+      TokenStore.delete_node_head(node_id)
+      NodeStore.delete_node(node_id)
     end)
 
     bandit_id = {:sliding_wire_bandit, suffix}
@@ -734,17 +731,18 @@ defmodule LemonControlPlane.NamedNodeWireE2ETest do
     assert_receive {:execution_node_worker, ^worker, {:status, :online, ^node_id}}, 3_000
 
     now = System.system_time(:millisecond)
-    touched_info = LemonCore.Store.get(:session_tokens, token)
+    touched_info = TokenStore.get_info(token)
     assert touched_info.expires_at_ms > initial_info.expires_at_ms
     assert touched_info.expires_at_ms >= now + 6 * 24 * 60 * 60 * 1000
 
     _ = stop_supervised(worker_id)
     assert_eventually(fn -> not LemonAgent.NodeRegistry.online?(node_name) end)
 
-    LemonCore.Store.put(:session_tokens, token, %{
-      touched_info
-      | expires_at_ms: now - 1_000
-    })
+    :ok =
+      TokenStore.put_record(token, %{
+        touched_info
+        | expires_at_ms: now - 1_000
+      })
 
     expired_socket =
       start_wire_socket(suffix, :expired,
@@ -779,10 +777,9 @@ defmodule LemonControlPlane.NamedNodeWireE2ETest do
              )
 
     on_exit(fn ->
-      LemonCore.Store.delete(:session_tokens, token)
-      LemonCore.Store.delete(:session_token_heads, {"node", node_id})
-      LemonCore.Store.delete(:nodes_by_name, node_name)
-      LemonCore.Store.delete(:nodes_registry, node_id)
+      TokenStore.revoke(token)
+      TokenStore.delete_node_head(node_id)
+      NodeStore.delete_node(node_id)
     end)
 
     bandit_id = {:revoke_wire_bandit, suffix}
@@ -939,19 +936,19 @@ defmodule LemonControlPlane.NamedNodeWireE2ETest do
 
     on_exit(fn ->
       TokenStore.revoke_identity("node", node_id)
-      LemonCore.Store.delete(:session_token_heads, {"node", node_id})
+      TokenStore.delete_node_head(node_id)
       NodeStore.release_node_name(node_name, node_id)
-      LemonCore.Store.delete(:nodes_registry, node_id)
+      NodeStore.delete_node(node_id)
     end)
 
     # Expire the current head credential exactly as seven days without contact
     # would, then drop the live socket so the worker reconnects with it.
-    head = LemonCore.Store.get(:session_token_heads, {"node", node_id})
+    head = TokenStore.get_node_head(node_id)
     expired_token = head.token
-    info = LemonCore.Store.get(:session_tokens, expired_token)
+    info = TokenStore.get_info(expired_token)
 
     assert :ok =
-             LemonCore.Store.put(:session_tokens, expired_token, %{
+             TokenStore.put_record(expired_token, %{
                info
                | expires_at_ms: System.system_time(:millisecond) - 1_000
              })

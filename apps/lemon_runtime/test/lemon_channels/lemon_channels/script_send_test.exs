@@ -777,15 +777,7 @@ defmodule LemonChannels.ScriptSendTest do
   end
 
   defp clear_known_targets do
-    TelegramKnownTargetStore.list()
-    |> Enum.each(fn {key, _value} ->
-      Store.delete(:telegram_known_targets, key)
-    end)
-
-    DiscordKnownTargetStore.list()
-    |> Enum.each(fn {key, _value} ->
-      Store.delete(:discord_known_targets, key)
-    end)
+    LemonRuntime.DB.truncate_tables!(["channel_known_targets"])
   end
 
   defp temp_file!(prefix, content) do

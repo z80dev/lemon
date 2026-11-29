@@ -425,9 +425,9 @@ defmodule LemonControlPlane.Methods.KnowledgeMethodsTest do
         })
 
       on_exit(fn ->
-        LemonCore.Store.delete(:nodes_registry, node_id)
-        LemonCore.Store.delete(:nodes_pairing, pairing_id)
-        LemonCore.Store.delete(:nodes_pairing, expired_id)
+        NodeStore.delete_node(node_id)
+        NodeStore.delete_pairing(pairing_id)
+        NodeStore.delete_pairing(expired_id)
       end)
 
       %{node_id: node_id, pairing_id: pairing_id}

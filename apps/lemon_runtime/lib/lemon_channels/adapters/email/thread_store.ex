@@ -3,61 +3,21 @@ defmodule LemonChannels.Adapters.Email.ThreadStore do
   Per-thread state for the email adapter: which thread a message id belongs to,
   and what a reply on that thread needs in order to thread correctly.
 
-  ## Why this exists
-
-  Two independent reasons, either of which would justify it on its own.
-
-  **Stateless resolution cannot stitch a chain it meets out of order.**
-  `LemonChannels.Adapters.Email.thread_id/1` picks the oldest ancestor named in
-  the message itself, which is correct for a well-behaved client. It is wrong
-  the moment the first message the adapter sees is the *middle* of a chain —
-  message C referencing B and A arrives first and seeds thread "A"; if a client
-  then sends B naming only A, both land together only because A happens to be
-  named in both. A client that trims `References` to just its parent breaks
-  that, and the conversation splits in two. Recording `message id → thread id`
-  as messages arrive closes the gap: any later message naming *any* known
-  ancestor joins the existing thread.
-
-  **Outbound has nowhere else to get its headers.**
-  `LemonChannels.OutboundPayload` carries the recipient, a thread id and the id
-  being replied to, but no `Subject` and no `References` chain — nor should it,
-  since those are email's business and not the platform's. Without persisted
-  state a reply would have to invent a subject and send an empty `References`,
-  which is the difference between a reply that lands inside the recipient's
-  existing conversation and one that starts a new one.
-
-  ## Ownership
-
-  Every row is owned by a **scope**: the inbox the mail was addressed to and the
-  authorized sender, as built by `scope/2`. Lookups and writes only ever touch
-  rows of the caller's scope, so one sender who learns (or guesses) another
-  sender's Message-ID cannot join that thread, read its subject and reference
-  chain through the agent's reply, or overwrite them. The inbound half scopes by
-  `{account_id, sender}` of the authorized message and the outbound half by the
-  payload's `{account_id, peer.id}`, which are the same pair for a reply.
-
-  Rows written before scoping existed (keyed by a bare message or thread id)
-  have no owner and are never read: a reply on such a thread starts fresh
-  state rather than adopting metadata just because an id matches.
-
   ## Storage
 
-  Two `LemonCore.Store` tables:
+  Two `LemonRuntime.DB` tables:
 
-    * `:email_message_threads` — `{inbox, sender, message_id} => %{"thread_id" => …}`
-    * `:email_thread_state` — `{inbox, sender, thread_id} => %{"references" => […], "subject" => …}`
+    * `email_message_threads` — scoped `{inbox, sender, message_id} => thread_id`
+    * `email_thread_states` — scoped `{inbox, sender, thread_id} => %{"references" => […], "subject" => …}`
 
-  Every operation degrades to a no-op when no store is running or no scope is
+  Every operation degrades to a no-op when no database is running or no scope is
   known: reads answer `nil`/`%{}` and writes answer without raising, so an
-  adapter in a runtime with no store behaves exactly like the stateless one
+  adapter in a runtime with no database behaves exactly like the stateless one
   rather than failing to accept mail.
   """
 
   alias LemonChannels.Adapters.Email.MessageId
-  alias LemonCore.Store
-
-  @message_thread_table :email_message_threads
-  @thread_state_table :email_thread_state
+  alias LemonRuntime.DB
 
   @type scope :: {inbox :: binary(), sender :: binary()}
 
@@ -97,11 +57,12 @@ defmodule LemonChannels.Adapters.Email.ThreadStore do
   thread's state.
 
   The returned map is authoritative for the send that follows even when the
-  store is unavailable, since it is computed before being written.
+  database is unavailable, since it is computed before being written.
   """
   @spec record_inbound(map(), binary(), scope() | nil) :: map()
   def record_inbound(parsed, thread_id, scope) when is_binary(thread_id) do
     existing = state(scope, thread_id)
+    now = System.system_time(:millisecond)
 
     references =
       MessageId.merge([
@@ -118,11 +79,11 @@ defmodule LemonChannels.Adapters.Email.ThreadStore do
       "subject" => parsed[:subject] || existing["subject"],
       "recipient" => List.first(parsed[:to] || []) || existing["recipient"],
       "sender" => parsed[:from] || existing["sender"],
-      "updated_at_ms" => System.system_time(:millisecond)
+      "updated_at_ms" => now
     }
 
-    _ = put_message_thread(scope, parsed[:message_id], thread_id)
-    _ = put_scoped(@thread_state_table, scope, thread_id, state)
+    _ = put_message_thread(scope, parsed[:message_id], thread_id, now)
+    _ = put_thread_state(scope, thread_id, state, now)
 
     state
   end
@@ -135,19 +96,25 @@ defmodule LemonChannels.Adapters.Email.ThreadStore do
   def record_outbound(scope, thread_id, message_id, references)
       when is_binary(thread_id) and is_binary(message_id) do
     existing = state(scope, thread_id)
+    now = System.system_time(:millisecond)
 
-    _ = put_message_thread(scope, message_id, thread_id)
+    _ = put_message_thread(scope, message_id, thread_id, now)
 
     _ =
-      put_scoped(@thread_state_table, scope, thread_id, %{
-        "thread_id" => thread_id,
-        "references" => MessageId.merge([existing["references"], references, [message_id]]),
-        "last_message_id" => message_id,
-        "subject" => existing["subject"],
-        "recipient" => existing["recipient"],
-        "sender" => existing["sender"],
-        "updated_at_ms" => System.system_time(:millisecond)
-      })
+      put_thread_state(
+        scope,
+        thread_id,
+        %{
+          "thread_id" => thread_id,
+          "references" => MessageId.merge([existing["references"], references, [message_id]]),
+          "last_message_id" => message_id,
+          "subject" => existing["subject"],
+          "recipient" => existing["recipient"],
+          "sender" => existing["sender"],
+          "updated_at_ms" => now
+        },
+        now
+      )
 
     :ok
   end
@@ -159,33 +126,68 @@ defmodule LemonChannels.Adapters.Email.ThreadStore do
   is none (including when `scope` is `nil`).
   """
   @spec state(scope() | nil, binary() | nil) :: map()
-  def state(scope, thread_id) when is_binary(thread_id) do
-    case get_scoped(@thread_state_table, scope, thread_id) do
-      %{} = stored -> normalize_keys(stored)
-      _ -> %{}
+  def state({inbox, sender}, thread_id) when is_binary(thread_id) do
+    case safe_query_one(
+           "SELECT state_json FROM email_thread_states WHERE thread_id = ?1",
+           [scoped_key(inbox, sender, thread_id)]
+         ) do
+      {:ok, [json]} ->
+        case DB.decode_json(json) do
+          {:ok, %{} = stored} -> normalize_keys(stored)
+          _ -> %{}
+        end
+
+      _ ->
+        %{}
     end
   end
 
   def state(_scope, _thread_id), do: %{}
 
-  defp thread_of(scope, message_id) when is_binary(message_id) do
-    case get_scoped(@message_thread_table, scope, message_id) do
-      %{"thread_id" => thread_id} when is_binary(thread_id) and thread_id != "" -> thread_id
+  defp thread_of({inbox, sender}, message_id) when is_binary(message_id) do
+    case safe_query_one(
+           "SELECT thread_id FROM email_message_threads WHERE message_id = ?1",
+           [scoped_key(inbox, sender, message_id)]
+         ) do
+      {:ok, [thread_id]} when is_binary(thread_id) and thread_id != "" -> thread_id
       _ -> nil
     end
   end
 
   defp thread_of(_scope, _message_id), do: nil
 
-  defp put_message_thread(scope, message_id, thread_id)
+  defp put_message_thread({inbox, sender}, message_id, thread_id, now)
        when is_binary(message_id) and is_binary(thread_id) do
-    put_scoped(@message_thread_table, scope, message_id, %{
-      "thread_id" => thread_id,
-      "updated_at_ms" => System.system_time(:millisecond)
-    })
+    safe_exec(
+      """
+      INSERT INTO email_message_threads (message_id, thread_id, updated_at_ms)
+      VALUES (?1, ?2, ?3)
+      ON CONFLICT(message_id) DO UPDATE SET
+        thread_id = excluded.thread_id,
+        updated_at_ms = excluded.updated_at_ms
+      """,
+      [scoped_key(inbox, sender, message_id), thread_id, now]
+    )
   end
 
-  defp put_message_thread(_scope, _message_id, _thread_id), do: :ok
+  defp put_message_thread(_scope, _message_id, _thread_id, _now), do: :ok
+
+  defp put_thread_state({inbox, sender}, thread_id, state, now) do
+    safe_exec(
+      """
+      INSERT INTO email_thread_states (thread_id, state_json, updated_at_ms)
+      VALUES (?1, ?2, ?3)
+      ON CONFLICT(thread_id) DO UPDATE SET
+        state_json = excluded.state_json,
+        updated_at_ms = excluded.updated_at_ms
+      """,
+      [scoped_key(inbox, sender, thread_id), DB.encode_json!(state), now]
+    )
+  end
+
+  defp put_thread_state(_scope, _thread_id, _state, _now), do: :ok
+
+  defp scoped_key(inbox, sender, id), do: DB.encode_json!([inbox, sender, id])
 
   defp normalize_owner(value), do: value |> String.trim() |> String.downcase()
 
@@ -196,25 +198,16 @@ defmodule LemonChannels.Adapters.Email.ThreadStore do
     end)
   end
 
-  defp get_scoped(table, {inbox, sender}, id), do: get(table, {inbox, sender, id})
-  defp get_scoped(_table, _scope, _id), do: nil
-
-  defp put_scoped(table, {inbox, sender}, id, value), do: put(table, {inbox, sender, id}, value)
-  defp put_scoped(_table, _scope, _id, _value), do: :ok
-
-  # The store is optional infrastructure for this adapter, not a dependency of
-  # accepting mail — a failed read or write costs thread continuity, nothing
-  # more, so neither is allowed to propagate.
-  defp get(table, key) do
-    Store.get(table, key)
+  defp safe_query_one(sql, params) do
+    DB.query_one(sql, params)
   rescue
-    _ -> nil
+    _ -> {:error, :unavailable}
   catch
-    :exit, _ -> nil
+    :exit, _ -> {:error, :unavailable}
   end
 
-  defp put(table, key, value) do
-    Store.put(table, key, value)
+  defp safe_exec(sql, params) do
+    DB.exec(sql, params)
   rescue
     _ -> :ok
   catch

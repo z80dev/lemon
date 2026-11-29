@@ -2,12 +2,12 @@ defmodule LemonChannels.SupervisionTest do
   use ExUnit.Case, async: false
 
   alias LemonChannels.{Supervision, SupervisionNotice, SupervisionStore}
-  alias LemonCore.Store
+  alias LemonRuntime.DB
 
   @store __MODULE__.Store
 
   setup do
-    start_supervised!({Store, name: @store, backend: Store.EtsBackend, cached_tables: []})
+    start_supervised!({DB, name: @store, path: :memory, sweep: false})
     :ok
   end
 
@@ -30,10 +30,8 @@ defmodule LemonChannels.SupervisionTest do
     {:ok, identity} = SupervisionNotice.identity(notice)
 
     on_exit(fn ->
-      binding_key = :crypto.hash(:sha256, :erlang.term_to_binary(run_id)) |> Base.encode16()
-      notice_key = :crypto.hash(:sha256, :erlang.term_to_binary(identity)) |> Base.encode16()
-      Store.delete(:channels_supervision_bindings, binding_key)
-      Store.delete(:channels_supervision_notices, notice_key)
+      SupervisionStore.delete_binding(DB, run_id)
+      SupervisionStore.delete_notice(DB, identity)
     end)
 
     assert :ok = Supervision.bind_run(run_id, session, target)
@@ -45,7 +43,7 @@ defmodule LemonChannels.SupervisionTest do
     assert {:error, :supervision_unavailable} = Supervision.notify(target, notice)
 
     assert {:ok, %{delivery_state: :pending, attempts: 0}} =
-             SupervisionStore.notice(Store, identity)
+             SupervisionStore.notice(DB, identity)
 
     assert {:ok, %{delivery_state: :pending}} = Supervision.status(notice)
     refute_receive {:enqueue, _}

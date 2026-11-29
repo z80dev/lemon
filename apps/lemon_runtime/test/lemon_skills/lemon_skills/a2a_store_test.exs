@@ -1,37 +1,12 @@
 defmodule LemonSkills.A2AStoreTest do
   use ExUnit.Case, async: true
 
-  alias LemonCore.{Store}
+  alias LemonRuntime.DB
   alias LemonSkills.A2AStore
-  alias LemonCore.Store.EtsBackend
-
-  defmodule TaskReadFailureBackend do
-    @moduledoc false
-    @behaviour LemonCore.Store.Backend
-
-    @impl true
-    defdelegate init(opts), to: EtsBackend
-    @impl true
-    defdelegate put(state, table, key, value), to: EtsBackend
-    @impl true
-    defdelegate put_new(state, table, key, value), to: EtsBackend
-    @impl true
-    defdelegate delete(state, table, key), to: EtsBackend
-
-    @impl true
-    def get(_state, :a2a_tasks, _key), do: {:error, :disk_read_failed}
-    def get(state, table, key), do: EtsBackend.get(state, table, key)
-
-    @impl true
-    def list(_state, table) when table in [:a2a_tasks, :a2a_messages],
-      do: {:error, :disk_read_failed}
-
-    def list(state, table), do: EtsBackend.list(state, table)
-  end
 
   setup do
     name = :"a2a_store_#{System.unique_integer([:positive])}"
-    start_supervised!({Store, name: name})
+    start_supervised!({DB, name: name, path: :memory, sweep: false})
     %{store: name}
   end
 
@@ -154,8 +129,23 @@ defmodule LemonSkills.A2AStoreTest do
     assert :ok = A2AStore.put_owned_task(alice, %{task | state: "TASK_STATE_COMPLETED"}, opts)
     assert %{state: "TASK_STATE_COMPLETED"} = A2AStore.owned_task("hermes", alice, "t1", opts)
 
-    legacy = %{id: "legacy", direction: :outbound, peer_id: "hermes", agent_id: "default"}
-    :ok = Store.put(store, :a2a_contexts, {:outbound, "hermes", "legacy"}, legacy)
+    legacy = %{
+      "id" => "legacy",
+      "direction" => "outbound",
+      "peer_id" => "hermes",
+      "agent_id" => "default"
+    }
+
+    :ok =
+      DB.exec(
+        store,
+        """
+        INSERT INTO a2a_contexts
+          (direction, peer_id, context_id, agent_id, session_key, turn_count, context_json, version, updated_at_ms)
+        VALUES ('outbound', 'hermes', 'legacy', 'default', NULL, 0, ?1, 1, 1)
+        """,
+        [DB.encode_json!(legacy)]
+      )
 
     assert A2AStore.owned_context("hermes", {"default", "agent:default:main"}, "legacy", opts) ==
              nil
@@ -163,8 +153,24 @@ defmodule LemonSkills.A2AStoreTest do
 
   test "the task table serves inbound records only", %{store: store} do
     opts = [store: store]
-    legacy = %{id: "old", direction: :outbound, peer_id: "hermes", updated_at_ms: 1}
-    :ok = Store.put(store, :a2a_tasks, "old", legacy)
+
+    legacy = %{
+      "id" => "old",
+      "direction" => "outbound",
+      "peer_id" => "hermes",
+      "updated_at_ms" => 1
+    }
+
+    :ok =
+      DB.exec(
+        store,
+        """
+        INSERT INTO a2a_tasks
+          (task_id, direction, peer_id, owner_agent_id, owner_session_key, task_json, version, updated_at_ms)
+        VALUES ('old', 'outbound', 'hermes', NULL, NULL, ?1, 1, 1)
+        """,
+        [DB.encode_json!(legacy)]
+      )
 
     assert A2AStore.get_task("old", opts) == nil
     assert {:error, :not_found} = A2AStore.update_task("old", & &1, opts)
@@ -180,9 +186,8 @@ defmodule LemonSkills.A2AStoreTest do
   end
 
   test "an unreadable task table is an error, never an unknown task or empty inventory" do
-    store = :"a2a_store_failing_#{System.unique_integer([:positive])}"
-    start_supervised!({Store, name: store, backend: TaskReadFailureBackend}, id: store)
-    opts = [store: store]
+    missing = :"a2a_store_missing_#{System.unique_integer([:positive])}"
+    opts = [store: missing]
 
     assert {:error, :store_unavailable} = A2AStore.fetch_task("t1", opts)
     assert {:error, :store_unavailable} = A2AStore.list_tasks("hermes", opts)

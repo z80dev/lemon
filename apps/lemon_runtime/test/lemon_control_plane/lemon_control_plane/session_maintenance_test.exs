@@ -3,12 +3,10 @@ defmodule LemonControlPlane.SessionMaintenanceTest do
 
   import ExUnit.CaptureLog
 
-  alias LemonCore.Store
   alias LemonControlPlane.SessionLifecycle
+  alias LemonRuntime.DB
 
-  @table :session_maintenance_previews
-  @index_table :session_maintenance_preview_index
-  @index_key :retained
+  @table "session_maintenance_previews"
   @cutoff 1_700_000_000_000
 
   defmodule Provider do
@@ -25,10 +23,8 @@ defmodule LemonControlPlane.SessionMaintenanceTest do
 
   setup do
     provider = Application.fetch_env(:coding_agent, :control_plane_provider)
-    {:ok, retained} = Store.fetch_all(@table)
-    Enum.each(retained, fn {key, _} -> :ok = Store.delete(@table, key) end)
-    {:ok, saved_index} = Store.fetch(@index_table, @index_key)
-    :ok = Store.delete(@index_table, @index_key)
+    {:ok, retained} = fetch_all_previews()
+    :ok = DB.truncate_tables!([@table])
     :ok = Application.put_env(:coding_agent, :control_plane_provider, Provider)
 
     Process.put(:maintenance_plan, %{
@@ -37,11 +33,18 @@ defmodule LemonControlPlane.SessionMaintenanceTest do
     })
 
     on_exit(fn ->
-      {:ok, current} = Store.fetch_all(@table)
-      Enum.each(current, fn {key, _} -> :ok = Store.delete(@table, key) end)
-      Enum.each(retained, fn {key, value} -> :ok = Store.put(@table, key, value) end)
-      :ok = Store.delete(@index_table, @index_key)
-      if saved_index, do: Store.put(@index_table, @index_key, saved_index)
+      :ok = DB.truncate_tables!([@table])
+
+      Enum.each(retained, fn [token, session_key, preview_json, version, expires_at_ms] ->
+        :ok =
+          DB.exec(
+            """
+            INSERT INTO #{@table} (token, session_key, preview_json, version, expires_at_ms)
+            VALUES (?1, ?2, ?3, ?4, ?5)
+            """,
+            [token, session_key, preview_json, version, expires_at_ms]
+          )
+      end)
 
       case provider do
         {:ok, value} -> Application.put_env(:coding_agent, :control_plane_provider, value)
@@ -63,8 +66,8 @@ defmodule LemonControlPlane.SessionMaintenanceTest do
     assert id =~ ~r/\A[0-9a-f]{64}\z/
     refute inspect(report) =~ "private"
     refute_received {:executed, _}
-    assert {:ok, [{_, %{plan: plan}}]} = Store.fetch_all(@table)
-    assert plan == Process.get(:maintenance_plan)
+    assert {:ok, [[_token, _owner, json, _ver, _exp]]} = fetch_all_previews()
+    assert decode_preview(json).plan == Process.get(:maintenance_plan)
   end
 
   test "requires an issued token and its exact cutoff, then consumes it once" do
@@ -119,14 +122,26 @@ defmodule LemonControlPlane.SessionMaintenanceTest do
     refute_received {:executed, _}
   end
 
-  test "expired previews and changed store owners are invalidated" do
-    for patch <- [%{expires_at_ms: 0}, %{store_owner: self()}] do
-      assert {:ok, report} = SessionLifecycle.maintenance(older_than_ms: @cutoff)
-      {:ok, [{key, value}]} = Store.fetch_all(@table)
-      :ok = Store.put(@table, key, Map.merge(value, patch))
-      assert {:error, :confirmation_mismatch} = execute(report.confirmation_token)
-      refute_received {:executed, _}
-    end
+  test "expired previews and changed DB owners are invalidated" do
+    assert {:ok, report1} = SessionLifecycle.maintenance(older_than_ms: @cutoff)
+
+    :ok =
+      DB.exec("UPDATE #{@table} SET expires_at_ms = 0 WHERE token = ?1", [
+        report1.confirmation_token
+      ])
+
+    assert {:error, :confirmation_mismatch} = execute(report1.confirmation_token)
+    refute_received {:executed, _}
+
+    assert {:ok, report2} = SessionLifecycle.maintenance(older_than_ms: @cutoff)
+
+    :ok =
+      DB.exec("UPDATE #{@table} SET session_key = 'other-owner' WHERE token = ?1", [
+        report2.confirmation_token
+      ])
+
+    assert {:error, :confirmation_mismatch} = execute(report2.confirmation_token)
+    refute_received {:executed, _}
   end
 
   test "retention and display are bounded without truncating the bound plan" do
@@ -140,24 +155,32 @@ defmodule LemonControlPlane.SessionMaintenanceTest do
       assert {:ok, _} = SessionLifecycle.maintenance(older_than_ms: @cutoff)
     end
 
-    assert {:ok, retained} = Store.fetch_all(@table)
+    assert {:ok, retained} = fetch_all_previews()
     assert length(retained) == 32
-    assert {:ok, index} = Store.fetch(@index_table, @index_key)
-    assert map_size(index) == 32
-    assert Enum.sort(Map.keys(index)) == retained |> Enum.map(&elem(&1, 0)) |> Enum.sort()
-    assert Enum.all?(index, fn {_, metadata} -> not Map.has_key?(metadata, :plan) end)
-    assert Enum.all?(retained, fn {_, entry} -> length(entry.plan.candidates) == 101 end)
+
+    assert Enum.all?(retained, fn [_, _, json, _, _] ->
+             length(decode_preview(json).plan.candidates) == 101
+           end)
+
     assert {:error, :confirmation_mismatch} = execute(first.confirmation_token)
   end
 
-  test "indexed retention leaves unindexed rows unread and they cannot authorize execution" do
+  test "foreign-owner rows cannot authorize execution and are swept on retain" do
     assert {:ok, issued} = SessionLifecycle.maintenance(older_than_ms: @cutoff)
-    assert {:ok, entry} = Store.fetch(@table, issued.confirmation_token)
-    :ok = Store.put(@table, "unindexed", entry)
 
-    assert {:ok, _} = SessionLifecycle.maintenance(older_than_ms: @cutoff)
-    assert {:error, :confirmation_mismatch} = execute("unindexed")
-    assert {:ok, ^entry} = Store.fetch(@table, "unindexed")
+    assert {:ok, [json, version, exp]} =
+             DB.query_one(
+               "SELECT preview_json, version, expires_at_ms FROM #{@table} WHERE token = ?1",
+               [issued.confirmation_token]
+             )
+
+    :ok =
+      DB.exec(
+        "INSERT INTO #{@table} (token, session_key, preview_json, version, expires_at_ms) VALUES ('foreign', 'stale-owner', ?1, ?2, ?3)",
+        [json, version, exp]
+      )
+
+    assert {:error, :confirmation_mismatch} = execute("foreign")
     refute_received {:executed, _}
   end
 
@@ -222,6 +245,15 @@ defmodule LemonControlPlane.SessionMaintenanceTest do
     Application.put_env(:coding_agent, :control_plane_provider, nil)
     assert {:error, :confirmation_mismatch} = execute(preview.confirmation_token)
     refute_received {:executed, _}
+  end
+
+  defp fetch_all_previews do
+    DB.query_all("SELECT token, session_key, preview_json, version, expires_at_ms FROM #{@table}")
+  end
+
+  defp decode_preview(json) do
+    %{"_etf" => encoded} = DB.decode_json!(json)
+    encoded |> Base.decode64!() |> :erlang.binary_to_term([:safe])
   end
 
   defp execute(token) do

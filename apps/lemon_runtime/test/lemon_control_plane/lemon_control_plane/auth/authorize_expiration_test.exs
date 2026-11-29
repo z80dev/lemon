@@ -8,15 +8,12 @@ defmodule LemonControlPlane.Auth.AuthorizeExpirationTest do
   use ExUnit.Case, async: false
 
   alias LemonControlPlane.Auth.{Authorize, TokenStore}
+  alias LemonRuntime.DB
 
   setup do
-    # Clean up token store after each test
     on_exit(fn ->
       try do
-        LemonCore.Store.list(:session_tokens)
-        |> Enum.each(fn {k, _} ->
-          LemonCore.Store.delete(:session_tokens, k)
-        end)
+        DB.truncate_tables!(["session_tokens", "session_token_heads"])
       rescue
         _ -> :ok
       end
@@ -29,16 +26,14 @@ defmodule LemonControlPlane.Auth.AuthorizeExpirationTest do
     test "returns unauthorized error for expired token" do
       token = "expired-auth-token-#{System.unique_integer([:positive])}"
 
-      # Store an expired token
-      LemonCore.Store.put(:session_tokens, token, %{
-        token: token,
-        identity: %{"type" => "node", "nodeId" => "node-123"},
-        issued_at_ms: System.system_time(:millisecond) - 60_000,
-        # Expired
-        expires_at_ms: System.system_time(:millisecond) - 1000
-      })
+      :ok =
+        TokenStore.put_record(token, %{
+          token: token,
+          identity: %{"type" => "node", "nodeId" => "node-123"},
+          issued_at_ms: System.system_time(:millisecond) - 60_000,
+          expires_at_ms: System.system_time(:millisecond) - 1000
+        })
 
-      # Should return unauthorized error, not fall through to params-based auth
       result =
         Authorize.from_params(
           %{
@@ -67,14 +62,14 @@ defmodule LemonControlPlane.Auth.AuthorizeExpirationTest do
     end
 
     test "returns unavailable error when store is down" do
-      pid = Process.whereis(LemonCore.Store)
+      pid = Process.whereis(DB)
 
       if is_pid(pid) do
-        Process.unregister(LemonCore.Store)
+        Process.unregister(DB)
 
         on_exit(fn ->
-          if Process.alive?(pid) and not is_pid(Process.whereis(LemonCore.Store)) do
-            Process.register(pid, LemonCore.Store)
+          if Process.alive?(pid) and not is_pid(Process.whereis(DB)) do
+            Process.register(pid, DB)
           end
         end)
 
@@ -89,14 +84,13 @@ defmodule LemonControlPlane.Auth.AuthorizeExpirationTest do
         assert {:error, {:unavailable, message}} = result
         assert message == "Session store is unavailable"
 
-        Process.register(pid, LemonCore.Store)
+        Process.register(pid, DB)
       end
     end
 
     test "valid token returns auth context successfully" do
       token = "valid-auth-token-#{System.unique_integer([:positive])}"
 
-      # Store a valid token
       {:ok, _} =
         TokenStore.store(token, %{
           "type" => "node",
@@ -117,7 +111,6 @@ defmodule LemonControlPlane.Auth.AuthorizeExpirationTest do
     end
 
     test "empty token falls through to params-based auth" do
-      # Empty token should not trigger token validation error
       {:ok, auth_ctx} =
         Authorize.from_params(
           %{
@@ -127,7 +120,6 @@ defmodule LemonControlPlane.Auth.AuthorizeExpirationTest do
           local?: true
         )
 
-      # Should use params-based auth
       assert auth_ctx.role == :operator
     end
 
@@ -160,17 +152,17 @@ defmodule LemonControlPlane.Auth.AuthorizeExpirationTest do
     end
   end
 
-  describe "from_params/2 with string keys (JSONL reload)" do
+  describe "from_params/2 with string keys (JSON reload)" do
     test "handles expired token with string keys in store" do
       token = "expired-string-auth-#{System.unique_integer([:positive])}"
 
-      # Store with string keys (simulates JSONL reload)
-      LemonCore.Store.put(:session_tokens, token, %{
-        "token" => token,
-        "identity" => %{"type" => "node"},
-        "issued_at_ms" => System.system_time(:millisecond) - 60_000,
-        "expires_at_ms" => System.system_time(:millisecond) - 1000
-      })
+      :ok =
+        TokenStore.put_record(token, %{
+          "token" => token,
+          "identity" => %{"type" => "node"},
+          "issued_at_ms" => System.system_time(:millisecond) - 60_000,
+          "expires_at_ms" => System.system_time(:millisecond) - 1000
+        })
 
       result =
         Authorize.from_params(
@@ -188,12 +180,13 @@ defmodule LemonControlPlane.Auth.AuthorizeExpirationTest do
     test "handles valid token with string keys in store" do
       token = "valid-string-auth-#{System.unique_integer([:positive])}"
 
-      LemonCore.Store.put(:session_tokens, token, %{
-        "token" => token,
-        "identity" => %{"type" => "node", "nodeId" => "node-789"},
-        "issued_at_ms" => System.system_time(:millisecond),
-        "expires_at_ms" => System.system_time(:millisecond) + 60_000
-      })
+      :ok =
+        TokenStore.put_record(token, %{
+          "token" => token,
+          "identity" => %{"type" => "node", "nodeId" => "node-789"},
+          "issued_at_ms" => System.system_time(:millisecond),
+          "expires_at_ms" => System.system_time(:millisecond) + 60_000
+        })
 
       {:ok, auth_ctx} =
         Authorize.from_params(

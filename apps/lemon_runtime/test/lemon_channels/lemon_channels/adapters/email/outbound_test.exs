@@ -688,12 +688,19 @@ defmodule LemonChannels.Adapters.Email.OutboundTest do
 
     defp poison_thread(sender, fields) do
       thread_id = "poisoned-#{System.unique_integer([:positive])}@example.com"
+      scoped_key = LemonRuntime.DB.encode_json!(["agent@lemon.test", sender, thread_id])
+      state_json = LemonRuntime.DB.encode_json!(Map.put(fields, "thread_id", thread_id))
 
       :ok =
-        LemonCore.Store.put(
-          :email_thread_state,
-          {"agent@lemon.test", sender, thread_id},
-          Map.put(fields, "thread_id", thread_id)
+        LemonRuntime.DB.exec(
+          """
+          INSERT INTO email_thread_states (thread_id, state_json, updated_at_ms)
+          VALUES (?1, ?2, ?3)
+          ON CONFLICT(thread_id) DO UPDATE SET
+            state_json = excluded.state_json,
+            updated_at_ms = excluded.updated_at_ms
+          """,
+          [scoped_key, state_json, System.system_time(:millisecond)]
         )
 
       thread_id

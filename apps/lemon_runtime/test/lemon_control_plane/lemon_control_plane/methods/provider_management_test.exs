@@ -282,7 +282,10 @@ defmodule LemonControlPlane.Methods.ProviderManagementTest do
       completion_node()
 
     expiry = System.system_time(:millisecond) - 1
-    assert :ok = LemonCore.Store.put(:session_tokens, token, %{info | expires_at_ms: expiry})
+
+    assert :ok =
+             LemonControlPlane.Auth.TokenStore.put_record(token, %{info | expires_at_ms: expiry})
+
     {:ok, module} = Registry.lookup("node.providers.management.device.complete")
     assert {:error, {:forbidden, _}} = module.handle(params, %{conn_pid: self()})
     refute_received {:node_event, "node.invoke.request", _}
@@ -307,7 +310,10 @@ defmodule LemonControlPlane.Methods.ProviderManagementTest do
       now = System.system_time(:millisecond) + offset
 
       assert :ok =
-               LemonCore.Store.put(:session_tokens, token, %{info | expires_at_ms: now + 3_000})
+               LemonControlPlane.Auth.TokenStore.put_record(token, %{
+                 info
+                 | expires_at_ms: now + 3_000
+               })
 
       {task, invocation, args} = dispatch_completion(params, %{provider_completion_now_ms: now})
       assert args == Map.delete(params, "nodeId")
@@ -318,7 +324,7 @@ defmodule LemonControlPlane.Methods.ProviderManagementTest do
     end
 
     # Current generation remains mandatory independently of the injected clock.
-    assert :ok = LemonCore.Store.put(:session_tokens, token, info)
+    assert :ok = LemonControlPlane.Auth.TokenStore.put_record(token, info)
 
     # A live registry connection from a different credential generation is not authority.
     assert :ok = NodeRegistry.register_session(node, node, self(), generation + 1)
@@ -339,7 +345,7 @@ defmodule LemonControlPlane.Methods.ProviderManagementTest do
     assert details["mutationMayHaveApplied"] == true
 
     assert :ok =
-             LemonCore.Store.put(:session_tokens, token, %{
+             LemonControlPlane.Auth.TokenStore.put_record(token, %{
                info
                | expires_at_ms: System.system_time(:millisecond) - 1
              })

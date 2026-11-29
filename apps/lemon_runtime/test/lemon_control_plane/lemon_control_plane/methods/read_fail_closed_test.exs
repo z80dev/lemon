@@ -133,9 +133,11 @@ defmodule LemonControlPlane.Methods.ReadFailClosedTest do
   end
 
   test "A2A task reads fail closed instead of reporting an unknown task" do
-    assert {:error, -32_603, message} = A2AHandler.handle("GetTask", %{"id" => "t1"}, "hermes")
-    assert message =~ "unavailable"
-    assert {:error, -32_603, _} = A2AHandler.handle("ListTasks", %{}, "hermes")
+    with_unregistered(LemonRuntime.DB, fn ->
+      assert {:error, -32_603, message} = A2AHandler.handle("GetTask", %{"id" => "t1"}, "hermes")
+      assert message =~ "unavailable"
+      assert {:error, -32_603, _} = A2AHandler.handle("ListTasks", %{}, "hermes")
+    end)
   end
 
   def agent_wait,

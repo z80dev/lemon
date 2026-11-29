@@ -101,7 +101,7 @@ defmodule LemonControlPlane.Methods.MemoryTransferTest do
     assert MemoryTransfer.handle(ctx.params, %{}) == {:ok, ctx.receipt}
     refute_receive {:node_event, "node.invoke.request", _}
 
-    journal = Store.get(:control_memory_transfers, ctx.params["mutationId"])
+    journal = LemonControlPlane.MemoryTransfer.get_transfer(ctx.params["mutationId"])
     assert journal["state"] == "completed"
     refute inspect(journal) =~ "private complete memory"
 
@@ -123,7 +123,10 @@ defmodule LemonControlPlane.Methods.MemoryTransferTest do
     reply(request(ctx.target, "apply"), ctx.receipt)
     release = request(ctx.source, "release")
     assert release["args"] == Map.drop(ctx.envelope, ["snapshot", "snapshotDigest"])
-    assert Store.get(:control_memory_transfers, ctx.params["mutationId"])["state"] == "completed"
+
+    assert LemonControlPlane.MemoryTransfer.get_transfer(ctx.params["mutationId"])["state"] ==
+             "completed"
+
     reply(release, %{"released" => true})
     assert Task.await(task) == {:ok, ctx.receipt}
 
@@ -145,7 +148,9 @@ defmodule LemonControlPlane.Methods.MemoryTransferTest do
     reply(request(ctx.target, "status"), ctx.receipt)
     service_error(request(ctx.source, "release"), "memory_unavailable")
     assert Task.await(recovered) == {:ok, ctx.receipt}
-    assert Store.get(:control_memory_transfers, ctx.params["mutationId"])["state"] == "completed"
+
+    assert LemonControlPlane.MemoryTransfer.get_transfer(ctx.params["mutationId"])["state"] ==
+             "completed"
   end
 
   test "uncertain apply reconciles only destination status and never replays", ctx do
@@ -189,7 +194,7 @@ defmodule LemonControlPlane.Methods.MemoryTransferTest do
     reply(request(ctx.target, "preview"), Map.put(preview, "rawMemory", "must never escape"))
     assert Task.await(task) == {:ok, preview}
 
-    refute inspect(Store.get(:control_memory_transfers, ctx.params["mutationId"])) =~
+    refute inspect(LemonControlPlane.MemoryTransfer.get_transfer(ctx.params["mutationId"])) =~
              "must never escape"
 
     refute_receive {:node_event, "node.invoke.request", _}
@@ -304,7 +309,9 @@ defmodule LemonControlPlane.Methods.MemoryTransferTest do
     reply(apply, receipt)
     assert Task.await(task) == {:ok, receipt}
     assert {:ok, %{"node" => "local"}} = ProfileStore.get("transfer-local")
-    refute inspect(Store.get(:control_memory_transfers, params["mutationId"])) =~ "complete-tail"
+
+    refute inspect(LemonControlPlane.MemoryTransfer.get_transfer(params["mutationId"])) =~
+             "complete-tail"
 
     # The frozen local source snapshot is released once the receipt is recorded.
     assert {:error, :not_found} = LemonMemory.Store.transfer_get(store, source_key)
@@ -314,7 +321,7 @@ defmodule LemonControlPlane.Methods.MemoryTransferTest do
     assert MemoryTransferStatus.scopes() == [:read]
     assert Registry.dispatch_mode("memory.transfer.status") == :async
     assert :ok = Schemas.validate("memory.transfer.status", ctx.params)
-    assert Store.get(:control_memory_transfers, ctx.params["mutationId"]) == nil
+    assert LemonControlPlane.MemoryTransfer.get_transfer(ctx.params["mutationId"]) == nil
 
     task =
       Task.async(fn ->
@@ -336,13 +343,13 @@ defmodule LemonControlPlane.Methods.MemoryTransferTest do
 
     reply(inspect_request, unknown)
     assert Task.await(task) == {:ok, unknown}
-    assert Store.get(:control_memory_transfers, ctx.params["mutationId"]) == nil
+    assert LemonControlPlane.MemoryTransfer.get_transfer(ctx.params["mutationId"]) == nil
     refute_receive {:node_event, "node.invoke.request", _}
   end
 
   test "status reads pending and completed target receipts without applying or journaling", ctx do
     intent = ctx.envelope |> Map.drop(["snapshot"]) |> Map.put("state", "prepared")
-    :ok = Store.put(:control_memory_transfers, ctx.params["mutationId"], intent)
+    :ok = LemonControlPlane.MemoryTransfer.put_transfer_record(ctx.params["mutationId"], intent)
 
     pending =
       Map.merge(Map.drop(ctx.receipt, ["copied"]), %{"status" => "pending", "receipt" => nil})
@@ -350,19 +357,19 @@ defmodule LemonControlPlane.Methods.MemoryTransferTest do
     task = Task.async(fn -> MemoryTransferStatus.handle(ctx.params, %{}) end)
     reply(request(ctx.target, "inspect"), pending)
     assert Task.await(task) == {:ok, pending}
-    assert Store.get(:control_memory_transfers, ctx.params["mutationId"]) == intent
+    assert LemonControlPlane.MemoryTransfer.get_transfer(ctx.params["mutationId"]) == intent
 
     completed = Map.merge(pending, %{"status" => "completed", "receipt" => ctx.receipt})
     task = Task.async(fn -> MemoryTransferStatus.handle(ctx.params, %{}) end)
     reply(request(ctx.target, "inspect"), completed)
     assert Task.await(task) == {:ok, completed}
-    assert Store.get(:control_memory_transfers, ctx.params["mutationId"]) == intent
+    assert LemonControlPlane.MemoryTransfer.get_transfer(ctx.params["mutationId"]) == intent
     refute_receive {:node_event, "node.invoke.request", _}
   end
 
   test "read-only status rejects a target receipt for a different source digest", ctx do
     intent = ctx.envelope |> Map.drop(["snapshot"]) |> Map.put("state", "outcome_unknown")
-    :ok = Store.put(:control_memory_transfers, ctx.params["mutationId"], intent)
+    :ok = LemonControlPlane.MemoryTransfer.put_transfer_record(ctx.params["mutationId"], intent)
     changed = Map.put(ctx.receipt, "snapshotDigest", String.duplicate("b", 64))
 
     result =
@@ -371,7 +378,7 @@ defmodule LemonControlPlane.Methods.MemoryTransferTest do
     task = Task.async(fn -> MemoryTransferStatus.handle(ctx.params, %{}) end)
     reply(request(ctx.target, "inspect"), result)
     assert {:error, {:conflict, _, _}} = Task.await(task)
-    assert Store.get(:control_memory_transfers, ctx.params["mutationId"]) == intent
+    assert LemonControlPlane.MemoryTransfer.get_transfer(ctx.params["mutationId"]) == intent
     refute_receive {:node_event, "node.invoke.request", _}
   end
 

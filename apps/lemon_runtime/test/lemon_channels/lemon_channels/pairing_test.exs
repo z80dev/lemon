@@ -2,21 +2,17 @@ defmodule LemonChannels.PairingTest do
   use ExUnit.Case, async: true
 
   alias LemonChannels.Pairing
-  alias LemonCore.Store
+  alias LemonRuntime.DB
 
   setup do
     clock = start_supervised!({Agent, fn -> 1_000_000 end})
 
-    start_supervised!(
-      {Store, name: __MODULE__.Store, backend: Store.EtsBackend, cached_tables: []}
-    )
+    start_supervised!({DB, name: __MODULE__.DB, path: :memory, sweep: false})
 
     server =
       start_supervised!(
         {Pairing,
-         name: __MODULE__.Pairing,
-         store: __MODULE__.Store,
-         clock: fn -> Agent.get(clock, & &1) end}
+         name: __MODULE__.Pairing, db: __MODULE__.DB, clock: fn -> Agent.get(clock, & &1) end}
       )
 
     %{opts: [server: server], clock: clock}
@@ -25,7 +21,7 @@ defmodule LemonChannels.PairingTest do
   test "mints eight unambiguous characters and persists only its digest", %{opts: opts} do
     assert {:ok, code} = Pairing.request("telegram", "123456", "99", "Alice", opts)
     assert code =~ ~r/^[A-HJ-NP-Z2-9]{8}$/
-    [{key, row}] = Store.list(__MODULE__.Store, :channel_pairing_requests)
+    [{key, row}] = Pairing.list_rows(__MODULE__.DB)
     assert byte_size(key) == 64
     assert row.code_hash == key
     refute inspect(row) =~ code
@@ -45,7 +41,7 @@ defmodule LemonChannels.PairingTest do
     assert :pending = Pairing.request("telegram", 123, 99, "Alice", opts)
     Agent.update(clock, &(&1 + 1))
     assert {:ok, ^code} = Pairing.request("telegram", 123, 99, "Alice", opts)
-    assert length(Store.list(__MODULE__.Store, :channel_pairing_requests)) == 1
+    assert length(Pairing.list_rows(__MODULE__.DB)) == 1
   end
 
   test "atomic single use and wrong-platform rejection", %{opts: opts} do
@@ -69,7 +65,7 @@ defmodule LemonChannels.PairingTest do
     assert {:ok, _code} = Pairing.request("discord", 456, 99, "Alice", opts)
     Agent.update(clock, &(&1 + :timer.hours(1)))
     assert {:ok, []} = Pairing.list(opts)
-    assert [] = Store.list(__MODULE__.Store, :channel_pairing_requests)
+    assert [] = Pairing.list_rows(__MODULE__.DB)
   end
 
   test "caps pending requests at three per platform under concurrent admission", %{opts: opts} do
@@ -93,9 +89,7 @@ defmodule LemonChannels.PairingTest do
     server =
       start_supervised!(
         {Pairing,
-         name: __MODULE__.Pairing,
-         store: __MODULE__.Store,
-         clock: fn -> Agent.get(clock, & &1) end}
+         name: __MODULE__.Pairing, db: __MODULE__.DB, clock: fn -> Agent.get(clock, & &1) end}
       )
 
     assert :pending = Pairing.request("telegram", 123, 99, "Alice", server: server)

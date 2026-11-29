@@ -4,19 +4,11 @@ defmodule LemonCli.Setup.DeviceLoginSqliteTest do
   import Bitwise
 
   alias LemonCli.Setup.DeviceLogin
-  alias LemonCore.Store
+  alias LemonRuntime.DB
 
   @filter_bytes 1_048_576
-  @store __MODULE__.PersistentStore
+  @db __MODULE__.PersistentDB
   @service __MODULE__.Service
-
-  # Only provider transport is mocked. The complete Store/SQLite and lifecycle
-  # processes are stopped and recreated against the same isolated directory.
-  defmodule PersistentStore do
-    def fetch(table, key), do: LemonCore.Store.fetch(__MODULE__, table, key)
-    def put(table, key, value), do: LemonCore.Store.put(__MODULE__, table, key, value)
-    def sync, do: LemonCore.Store.sync(__MODULE__)
-  end
 
   setup do
     root =
@@ -50,7 +42,7 @@ defmodule LemonCli.Setup.DeviceLoginSqliteTest do
     assert_guard(fresh["loginId"], 2)
   end
 
-  test "cancel before start survives Store and lifecycle restart without contacting provider",
+  test "cancel before start survives DB and lifecycle restart without contacting provider",
        ctx do
     params = login_binding(high_bit_id("cancelled-before-start"))
     assert {:ok, %{status: "cancelled"}} = DeviceLogin.cancel(params, ctx.opts)
@@ -94,49 +86,52 @@ defmodule LemonCli.Setup.DeviceLoginSqliteTest do
     refute_receive {:mock_sqlite_provider_started, _}, 20
   end
 
-  test "malformed or legacy persisted filters fail closed after SQLite reload", ctx do
-    encoded = Base.encode64(:binary.copy(<<0>>, @filter_bytes))
-    prefix = binary_part(encoded, 0, byte_size(encoded) - 3)
+  test "malformed persisted filters fail closed after SQLite reload", ctx do
+    zeros = :binary.copy(<<0>>, @filter_bytes)
 
     invalid = [
-      %{bits: :binary.copy(<<0>>, @filter_bytes), count: 1},
-      %{bits_base64: "not-base64", count: 1},
-      %{bits_base64: "!" <> binary_part(encoded, 1, byte_size(encoded) - 1), count: 1},
-      %{bits_base64: prefix <> "B==", count: 1},
-      %{bits_base64: Base.encode64(:binary.copy(<<0>>, @filter_bytes + 1)), count: 1},
-      %{bits_base64: encoded, count: -1},
-      %{bits_base64: encoded, count: 100_001},
-      %{bits_base64: encoded, count: 1.0},
-      %{bits_base64: encoded},
-      %{bits_base64: encoded, count: 1, unexpected: true}
+      {1, :binary.copy(<<0>>, @filter_bytes - 1)},
+      {1, :binary.copy(<<0>>, @filter_bytes + 1)},
+      {1, "not-1mib-blob"},
+      {-1, zeros},
+      {100_001, zeros}
     ]
 
-    for {guard, index} <- Enum.with_index(invalid) do
-      assert :ok = PersistentStore.put(:provider_device_login, :spent_ids_v1, guard)
-      assert :ok = PersistentStore.sync()
+    for {{count, blob}, index} <- Enum.with_index(invalid) do
+      assert :ok =
+               DB.exec(
+                 @db,
+                 """
+                 INSERT INTO provider_device_login_filters (guard_key, starts_count, filter_blob, updated_at_ms)
+                 VALUES ('spent_ids_v1', ?1, ?2, 1)
+                 ON CONFLICT(guard_key) DO UPDATE SET
+                   starts_count = excluded.starts_count,
+                   filter_blob = excluded.filter_blob,
+                   updated_at_ms = excluded.updated_at_ms
+                 """,
+                 [count, blob]
+               )
+
+      assert :ok = DB.sync(@db)
       opts = restart_runtime(ctx.root)
       params = login_binding("invalid-guard-#{index}")
       assert {:error, :unavailable} = DeviceLogin.start(params, opts)
       assert {:error, :unavailable} = DeviceLogin.cancel(params, opts)
-      assert {:ok, ^guard} = PersistentStore.fetch(:provider_device_login, :spent_ids_v1)
+
+      assert {:ok, [^count, ^blob]} =
+               DB.query_one(
+                 @db,
+                 "SELECT starts_count, filter_blob FROM provider_device_login_filters WHERE guard_key = 'spent_ids_v1'",
+                 []
+               )
+
       refute_receive {:mock_sqlite_provider_started, _}, 20
     end
   end
 
   defp start_runtime(root) do
-    store =
-      start_supervised!(
-        {Store,
-         name: @store,
-         backend: LemonCore.Store.SqliteBackend,
-         backend_opts: [path: root],
-         cached_tables: []}
-      )
-
-    backend_state = :sys.get_state(store).backend_state
-    on_exit({:sqlite, store}, fn -> LemonCore.Store.SqliteBackend.close(backend_state) end)
-
-    server = start_supervised!({DeviceLogin, name: @service, device_store: PersistentStore})
+    start_supervised!({DB, name: @db, path: root, sweep: false})
+    server = start_supervised!({DeviceLogin, name: @service, device_store: @db})
     parent = self()
 
     [
@@ -154,10 +149,7 @@ defmodule LemonCli.Setup.DeviceLoginSqliteTest do
 
   defp restart_runtime(root) do
     assert :ok = stop_supervised(DeviceLogin)
-    store = Process.whereis(@store)
-    :ok = LemonCore.Store.SqliteBackend.close(:sys.get_state(store).backend_state)
-    on_exit({:sqlite, store}, fn -> :ok end)
-    assert :ok = stop_supervised(Store)
+    assert :ok = stop_supervised(@db)
     start_runtime(root)
   end
 
@@ -184,13 +176,15 @@ defmodule LemonCli.Setup.DeviceLoginSqliteTest do
   end
 
   defp assert_guard(id, count) do
-    assert {:ok, %{bits_base64: encoded, count: ^count} = guard} =
-             PersistentStore.fetch(:provider_device_login, :spent_ids_v1)
+    assert {:ok, [^count, bits]} =
+             DB.query_one(
+               @db,
+               "SELECT starts_count, filter_blob FROM provider_device_login_filters WHERE guard_key = 'spent_ids_v1'",
+               []
+             )
 
-    assert map_size(guard) == 2
-    assert {:ok, bits} = Base.decode64(encoded)
+    assert is_binary(bits)
     assert byte_size(bits) == @filter_bytes
-    assert Base.encode64(bits) == encoded
     assert Enum.any?(positions(id), &(rem(&1, 8) == 7))
 
     for position <- positions(id) do

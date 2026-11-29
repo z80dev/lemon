@@ -13,37 +13,66 @@ defmodule LemonChannels.ChannelAdmissionFailClosedTest do
 
   alias LemonChannels.Telegram.StateStore
   alias LemonChannels.Telegram.TriggerMode, as: TelegramTriggerMode
-  alias LemonCore.{ChatScope, ResumeToken, Store}
+  alias LemonCore.{ChatScope, ResumeToken}
   alias LemonCore.Dedupe.Ets
-  alias LemonCore.Store.EtsBackend
+  alias LemonRuntime.DB
 
   @bot_user_id 1_476_753_643_834_183_690
   @channel_id 1_475_727_417_372_049_419
   @gateway_config_key :gateway_test_config
 
-  # Fails selected `{operation, table}` pairs inside the real Store process.
-  defmodule FaultBackend do
-    @behaviour LemonCore.Store.Backend
+  defp with_table_unavailable(table, fun) when is_binary(table) and is_function(fun, 0) do
+    backup = "#{table}_fault_bak"
+    :ok = DB.exec("ALTER TABLE #{table} RENAME TO #{backup}", [])
 
-    def fail(op, table), do: :persistent_term.put({__MODULE__, op, table}, true)
-    def heal(op, table), do: :persistent_term.erase({__MODULE__, op, table})
-
-    defp faulted(op, table, fun) do
-      if :persistent_term.get({__MODULE__, op, table}, false),
-        do: {:error, :injected_store_failure},
-        else: fun.()
+    try do
+      fun.()
+    after
+      _ = DB.exec("ALTER TABLE #{backup} RENAME TO #{table}", [])
     end
+  end
 
-    defdelegate init(opts), to: EtsBackend
-    defdelegate sync(state), to: EtsBackend
-    defdelegate sweep(state, table, predicate), to: EtsBackend
-    defdelegate compare_and_delete_many(state, entries), to: EtsBackend
+  defp put_discord_selected_resume(key, %ResumeToken{} = token) do
+    now = System.system_time(:millisecond)
 
-    def get(s, t, k), do: faulted(:get, t, fn -> EtsBackend.get(s, t, k) end)
-    def put(s, t, k, v), do: faulted(:put, t, fn -> EtsBackend.put(s, t, k, v) end)
-    def put_new(s, t, k, v), do: faulted(:put_new, t, fn -> EtsBackend.put_new(s, t, k, v) end)
-    def delete(s, t, k), do: faulted(:delete, t, fn -> EtsBackend.delete(s, t, k) end)
-    def list(s, t), do: faulted(:list, t, fn -> EtsBackend.list(s, t) end)
+    json =
+      DB.encode_json!(%{
+        "__type__" => "resume_token",
+        "engine" => token.engine,
+        "value" => token.value
+      })
+
+    DB.exec(
+      """
+      INSERT INTO channel_selected_resumes (channel, scope_key, resume_json, updated_at_ms)
+      VALUES ('discord', ?1, ?2, ?3)
+      ON CONFLICT(channel, scope_key) DO UPDATE SET
+        resume_json = excluded.resume_json,
+        updated_at_ms = excluded.updated_at_ms
+      """,
+      [key, json, now]
+    )
+  end
+
+  defp get_discord_selected_resume(key) do
+    case DB.query_one(
+           "SELECT resume_json FROM channel_selected_resumes WHERE channel = 'discord' AND scope_key = ?1",
+           [key]
+         ) do
+      {:ok, [json]} ->
+        {:ok, %{"engine" => engine, "value" => value}} = DB.decode_json(json)
+        {:ok, %ResumeToken{engine: engine, value: value}}
+
+      {:ok, nil} ->
+        {:ok, nil}
+    end
+  end
+
+  defp delete_discord_selected_resume(key) do
+    DB.exec(
+      "DELETE FROM channel_selected_resumes WHERE channel = 'discord' AND scope_key = ?1",
+      [key]
+    )
   end
 
   defmodule FakeRouter do
@@ -79,9 +108,6 @@ defmodule LemonChannels.ChannelAdmissionFailClosedTest do
   setup do
     start_supervised!({Task.Supervisor, name: LemonChannels.Adapters.Discord.AsyncSupervisor})
 
-    %{backend: EtsBackend} = :sys.get_state(Store)
-    :sys.replace_state(Store, &%{&1 | backend: FaultBackend})
-
     previous_bridge = LemonRouter.TestHelper.snapshot()
     previous_gateway = Application.get_env(:lemon_core, @gateway_config_key)
     previous_test_mode = Application.get_env(:lemon_core, :config_test_mode)
@@ -99,11 +125,6 @@ defmodule LemonChannels.ChannelAdmissionFailClosedTest do
     _ = :ets.delete_all_objects(:lemon_channels_discord_dedupe)
 
     on_exit(fn ->
-      for key <- :persistent_term.get() |> Enum.map(&elem(&1, 0)),
-          match?({FaultBackend, _, _}, key),
-          do: :persistent_term.erase(key)
-
-      :sys.replace_state(Store, &%{&1 | backend: EtsBackend})
       :persistent_term.erase({FakeRouter, :test_pid})
       LemonRouter.TestHelper.restore(previous_bridge)
       restore_env(:lemon_core, @gateway_config_key, previous_gateway)
@@ -125,12 +146,17 @@ defmodule LemonChannels.ChannelAdmissionFailClosedTest do
 
       # The in-memory dedupe state is lost (restart) and the persistent read fails.
       _ = :ets.delete_all_objects(:lemon_channels_discord_dedupe)
-      FaultBackend.fail(:get, :idempotency)
 
-      assert {:noreply, replayed} =
-               Transport.process_event({:discord_event, {:MESSAGE_CREATE, message, nil}}, state)
+      replayed =
+        with_table_unavailable("discord_dedupe", fn ->
+          assert {:noreply, next} =
+                   Transport.process_event(
+                     {:discord_event, {:MESSAGE_CREATE, message, nil}},
+                     state
+                   )
 
-      FaultBackend.heal(:get, :idempotency)
+          next
+        end)
 
       assert replayed.buffers == %{}
       refute_receive {:submit_run, _}, 100
@@ -153,15 +179,15 @@ defmodule LemonChannels.ChannelAdmissionFailClosedTest do
         })
 
       selection = %ResumeToken{engine: "lemon", value: "selected-#{unique_id()}"}
-      :ok = Store.put(:discord_selected_resume, key, selection)
-      on_exit(fn -> Store.delete(:discord_selected_resume, key) end)
+      :ok = put_discord_selected_resume(key, selection)
+      on_exit(fn -> delete_discord_selected_resume(key) end)
 
-      FaultBackend.fail(:get, :discord_selected_resume)
-      _state = submit_and_flush(discord_message(unique_id(), "<@#{@bot_user_id}> continue"))
-      FaultBackend.heal(:get, :discord_selected_resume)
+      with_table_unavailable("channel_selected_resumes", fn ->
+        _state = submit_and_flush(discord_message(unique_id(), "<@#{@bot_user_id}> continue"))
+      end)
 
       refute_receive {:submit_run, _}, 100
-      assert Store.fetch(:discord_selected_resume, key) == {:ok, selection}
+      assert get_discord_selected_resume(key) == {:ok, selection}
 
       # Once readable, the next message resumes the selected session.
       _state = submit_and_flush(discord_message(unique_id(), "<@#{@bot_user_id}> continue"))
@@ -179,32 +205,36 @@ defmodule LemonChannels.ChannelAdmissionFailClosedTest do
       :ok = DiscordTriggerMode.set(thread_scope, "default", :mentions)
 
       on_exit(fn ->
-        Store.delete(:discord_chat_trigger_mode, {"default", @channel_id})
+        DB.exec(
+          "DELETE FROM channel_trigger_modes WHERE channel = 'discord' AND scope_kind = 'chat' AND scope_key = ?1",
+          ["default:#{@channel_id}"]
+        )
+
         DiscordTriggerMode.clear_topic("default", @channel_id, thread_id)
       end)
 
-      FaultBackend.fail(:get, :discord_topic_trigger_mode)
+      with_table_unavailable("channel_trigger_modes", fn ->
+        assert %{mode: :mentions} = DiscordTriggerMode.resolve("default", @channel_id, thread_id)
 
-      assert %{mode: :mentions} = DiscordTriggerMode.resolve("default", @channel_id, thread_id)
+        message =
+          discord_message(unique_id(), "unaddressed chatter")
+          |> Map.put("channel_id", Integer.to_string(thread_id))
 
-      message =
-        discord_message(unique_id(), "unaddressed chatter")
-        |> Map.put("channel_id", Integer.to_string(thread_id))
+        :ok =
+          LemonChannels.Adapters.Discord.ThreadResolver.observe_event(:THREAD_CREATE, %{
+            id: thread_id,
+            parent_id: @channel_id,
+            type: 11
+          })
 
-      :ok =
-        LemonChannels.Adapters.Discord.ThreadResolver.observe_event(:THREAD_CREATE, %{
-          id: thread_id,
-          parent_id: @channel_id,
-          type: 11
-        })
+        assert {:noreply, state} =
+                 Transport.process_event(
+                   {:discord_event, {:MESSAGE_CREATE, message, nil}},
+                   discord_state()
+                 )
 
-      assert {:noreply, state} =
-               Transport.process_event(
-                 {:discord_event, {:MESSAGE_CREATE, message, nil}},
-                 discord_state()
-               )
-
-      assert state.buffers == %{}
+        assert state.buffers == %{}
+      end)
     end
   end
 
@@ -216,14 +246,14 @@ defmodule LemonChannels.ChannelAdmissionFailClosedTest do
       :ok = StateStore.put_selected_resume(key, selection)
       on_exit(fn -> StateStore.delete_selected_resume(key) end)
 
-      FaultBackend.fail(:get, :telegram_selected_resume)
-      submit_telegram(chat_id, "keep going")
-      FaultBackend.heal(:get, :telegram_selected_resume)
+      with_table_unavailable("channel_selected_resumes", fn ->
+        submit_telegram(chat_id, "keep going")
+      end)
 
       refute_receive {:submit_run, _}, 100
       assert_receive {:telegram_failure, text}
       assert text =~ "couldn't queue"
-      assert Store.fetch(:telegram_selected_resume, key) == {:ok, selection}
+      assert StateStore.fetch_selected_resume(key) == {:ok, selection}
 
       submit_telegram(chat_id, "keep going")
       assert_receive {:submit_run, run_request}
@@ -251,34 +281,38 @@ defmodule LemonChannels.ChannelAdmissionFailClosedTest do
         )
 
       on_exit(fn ->
-        Store.delete(:telegram_chat_trigger_mode, {"default", chat_id})
+        DB.exec(
+          "DELETE FROM channel_trigger_modes WHERE channel = 'telegram' AND scope_kind = 'chat' AND scope_key = ?1",
+          ["default:#{chat_id}"]
+        )
+
         TelegramTriggerMode.clear_topic("default", chat_id, topic_id)
       end)
 
-      FaultBackend.fail(:get, :telegram_topic_trigger_mode)
+      with_table_unavailable("channel_trigger_modes", fn ->
+        assert %{mode: :mentions} = TelegramTriggerMode.resolve("default", chat_id, topic_id)
 
-      assert %{mode: :mentions} = TelegramTriggerMode.resolve("default", chat_id, topic_id)
+        inbound = %{
+          peer: %{
+            kind: :group,
+            id: Integer.to_string(chat_id),
+            thread_id: Integer.to_string(topic_id)
+          },
+          raw: %{"message" => %{"text" => "unaddressed chatter", "message_thread_id" => topic_id}},
+          message: %{text: "unaddressed chatter"},
+          meta: %{chat_id: chat_id, topic_id: topic_id}
+        }
 
-      inbound = %{
-        peer: %{
-          kind: :group,
-          id: Integer.to_string(chat_id),
-          thread_id: Integer.to_string(topic_id)
-        },
-        raw: %{"message" => %{"text" => "unaddressed chatter", "message_thread_id" => topic_id}},
-        message: %{text: "unaddressed chatter"},
-        meta: %{chat_id: chat_id, topic_id: topic_id}
-      }
+        state = %{account_id: "default", bot_username: "lemon_bot", bot_id: 99}
+        callbacks = %{extract_chat_ids: fn _ -> {chat_id, topic_id} end}
 
-      state = %{account_id: "default", bot_username: "lemon_bot", bot_id: 99}
-      callbacks = %{extract_chat_ids: fn _ -> {chat_id, topic_id} end}
-
-      assert ChatPreferences.should_ignore_for_trigger?(
-               state,
-               inbound,
-               "unaddressed chatter",
-               callbacks
-             )
+        assert ChatPreferences.should_ignore_for_trigger?(
+                 state,
+                 inbound,
+                 "unaddressed chatter",
+                 callbacks
+               )
+      end)
     end
   end
 
@@ -307,9 +341,8 @@ defmodule LemonChannels.ChannelAdmissionFailClosedTest do
   end
 
   defp discord_receipts do
-    Store.list(:idempotency)
-    |> Enum.filter(fn {key, _value} -> is_binary(key) and String.starts_with?(key, "discord") end)
-    |> Map.new()
+    {:ok, rows} = DB.query_all("SELECT dedupe_key, expires_at_ms FROM discord_dedupe", [])
+    Map.new(rows, fn [k, v] -> {k, v} end)
   end
 
   defp discord_state do

@@ -229,7 +229,7 @@ defmodule LemonGateway.WebhookFlagResolutionTest do
       # Without the payload key both deliveries are independent submissions.
       assert_receive {:flag_submit, _}
 
-      refute Enum.any?(Store.list(Idempotency.table()), fn {_k, v} ->
+      refute Enum.any?(Idempotency.list_entries(), fn {_k, v} ->
                is_map(v) and Map.get(v, :integration_id) == id
              end)
     end

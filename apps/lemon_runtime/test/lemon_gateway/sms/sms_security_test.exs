@@ -17,7 +17,6 @@ defmodule LemonGateway.Sms.SecurityTest do
     SmsWaitForCode
   }
 
-  @tables [:sms_inbox, :sms_inbox_reservation]
   @env_vars ~w(TWILIO_AUTH_TOKEN TWILIO_VALIDATE_WEBHOOK TWILIO_WEBHOOK_URL TWILIO_INBOX_NUMBER
                LEMON_SMS_WEBHOOK_ENABLED LEMON_SMS_WEBHOOK_PORT)
   @url "http://www.example.com/webhooks/twilio/sms"
@@ -42,9 +41,7 @@ defmodule LemonGateway.Sms.SecurityTest do
   end
 
   defp clear_tables do
-    for table <- @tables,
-        {k, _v} <- LemonCore.Store.list(table),
-        do: LemonCore.Store.delete(table, k)
+    LemonRuntime.DB.truncate_tables!(["sms_inbox", "sms_inbox_reservations"])
   end
 
   defp sms_params(sid, body) do

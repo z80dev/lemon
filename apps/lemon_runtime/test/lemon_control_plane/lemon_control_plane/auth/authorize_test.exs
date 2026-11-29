@@ -294,10 +294,7 @@ defmodule LemonControlPlane.Auth.AuthorizeTest do
 
   defp clear_session_tokens do
     try do
-      LemonCore.Store.list(:session_tokens)
-      |> Enum.each(fn {token, _} ->
-        LemonCore.Store.delete(:session_tokens, token)
-      end)
+      LemonRuntime.DB.truncate_tables!(["session_tokens", "session_token_heads"])
     rescue
       _ -> :ok
     end

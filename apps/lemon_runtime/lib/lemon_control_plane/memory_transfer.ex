@@ -9,11 +9,14 @@ defmodule LemonControlPlane.MemoryTransfer do
   """
 
   alias LemonControlPlane.Protocol.Errors
-  alias LemonCore.{JSONPayload, ProfileStore, Store}
+  alias LemonCore.{JSONPayload, ProfileStore, RuntimeCache}
   alias LemonAgent.NodeRegistry
+  alias LemonRuntime.DB
   alias LemonSkills.ProfileMemoryTransfer
 
-  @table :control_memory_transfers
+  @table "control_memory_transfers"
+  @sweep_id :control_memory_transfers_ttl
+  @terminal_retention_ms 7 * 24 * 60 * 60 * 1000
   @timeout_ms 60_000
   @release_timeout_ms 5_000
   @max_payload_bytes 4 * 1_024 * 1_024
@@ -24,6 +27,10 @@ defmodule LemonControlPlane.MemoryTransfer do
                   ~w(snapshotDigest destinationDigest confirmationToken sourceCounts destinationCounts overwrite)
   @service_errors ~w(invalid_id invalid_params invalid_snapshot profile_mismatch node_mismatch unsafe_snapshot snapshot_too_large stale_source stale_destination destination_conflict confirmation_mismatch transfer_conflict transfer_pending outcome_unknown not_found memory_unavailable)
 
+  @doc "Registers the periodic SQL TTL sweep for `control_memory_transfers`."
+  @spec register_sweeps(DB.server()) :: :ok
+  def register_sweeps(db \\ DB), do: ensure_sweep(db)
+
   @spec execute(map(), map()) :: {:ok, map()} | {:error, term()}
   def execute(params, ctx) do
     case validate_params(params) do
@@ -31,9 +38,9 @@ defmodule LemonControlPlane.MemoryTransfer do
         :global.trans(
           {{__MODULE__, journal(ctx), params["mutationId"]}, self()},
           fn ->
-            case Store.get(journal(ctx), @table, params["mutationId"]) do
-              nil -> create(params, ctx)
-              operation when is_map(operation) -> resume(operation, params, ctx)
+            case fetch_transfer(journal(ctx), params["mutationId"]) do
+              {:ok, nil} -> create(params, ctx)
+              {:ok, operation} when is_map(operation) -> resume(operation, params, ctx)
               _ -> error(:memory_unavailable)
             end
           end,
@@ -60,7 +67,7 @@ defmodule LemonControlPlane.MemoryTransfer do
     params = Map.take(params, ~w(profileId nodeId mutationId))
 
     with :ok <- validate_params(params),
-         operation <- Store.get(journal(ctx), @table, params["mutationId"]),
+         {:ok, operation} <- fetch_transfer(journal(ctx), params["mutationId"]),
          :ok <- status_binding(operation, params),
          {:ok, result} <- node_call(params["nodeId"], "inspect", params),
          {:ok, result} <- project_status(operation, params, result) do
@@ -84,8 +91,6 @@ defmodule LemonControlPlane.MemoryTransfer do
       do: :ok,
       else: {:error, :transfer_conflict}
   end
-
-  defp status_binding(_, _), do: {:error, :memory_unavailable}
 
   defp project_status(operation, params, result) when is_map(result) do
     source = result["sourceNodeId"]
@@ -146,7 +151,7 @@ defmodule LemonControlPlane.MemoryTransfer do
         "state" => "unprepared"
       }
 
-      case Store.put_new(journal(ctx), @table, params["mutationId"], operation) do
+      case insert_transfer(journal(ctx), params["mutationId"], operation) do
         :ok -> prepare(operation, params, ctx)
         {:error, :exists} -> error(:transfer_conflict)
         {:error, _} -> error(:memory_unavailable)
@@ -353,7 +358,7 @@ defmodule LemonControlPlane.MemoryTransfer do
   defp persist(operation, update, ctx) do
     next = Map.merge(operation, update)
 
-    case Store.put(journal(ctx), @table, operation["mutationId"], next) do
+    case put_transfer(journal(ctx), operation["mutationId"], next) do
       :ok -> {:ok, next}
       {:error, _} -> {:error, :memory_unavailable}
     end
@@ -558,7 +563,123 @@ defmodule LemonControlPlane.MemoryTransfer do
       is_binary(operation["snapshotDigest"]) and is_binary(params["snapshotDigest"]) and
         operation["snapshotDigest"] != params["snapshotDigest"]
 
-  defp journal(ctx), do: Map.get(ctx, :memory_transfer_journal, Store)
+  defp journal(ctx), do: Map.get(ctx, :memory_transfer_journal, DB)
+
+  @doc false
+  def get_transfer(mutation_id, db \\ DB) when is_binary(mutation_id) do
+    case fetch_transfer(db, mutation_id) do
+      {:ok, operation} -> operation
+      _ -> nil
+    end
+  end
+
+  @doc false
+  def put_transfer_record(mutation_id, operation, db \\ DB)
+      when is_binary(mutation_id) and is_map(operation) do
+    put_transfer(db, mutation_id, operation)
+  end
+
+  defp fetch_transfer(db, mutation_id) do
+    case safe_db(fn ->
+           DB.query_one(
+             db,
+             "SELECT transfer_json FROM #{@table} WHERE transfer_id = ?1",
+             [mutation_id]
+           )
+         end) do
+      {:ok, nil} ->
+        {:ok, nil}
+
+      {:ok, [json]} ->
+        case DB.decode_json(json) do
+          {:ok, %{} = map} -> {:ok, map}
+          _ -> {:error, :memory_unavailable}
+        end
+
+      {:error, _} ->
+        {:error, :memory_unavailable}
+    end
+  end
+
+  defp insert_transfer(db, mutation_id, operation) do
+    ensure_sweep(db)
+    now = System.system_time(:millisecond)
+
+    case safe_db(fn ->
+           DB.exec_changes(
+             db,
+             """
+             INSERT OR IGNORE INTO #{@table} (transfer_id, transfer_json, updated_at_ms, expires_at_ms)
+             VALUES (?1, ?2, ?3, NULL)
+             """,
+             [mutation_id, DB.encode_json!(operation), now]
+           )
+         end) do
+      {:ok, 1} -> :ok
+      {:ok, 0} -> {:error, :exists}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  defp put_transfer(db, mutation_id, next) do
+    ensure_sweep(db)
+    now = System.system_time(:millisecond)
+
+    expires_at_ms =
+      if next["state"] in ["completed", "failed"], do: now + @terminal_retention_ms, else: nil
+
+    safe_db(fn ->
+      DB.exec(
+        db,
+        """
+        INSERT INTO #{@table} (transfer_id, transfer_json, updated_at_ms, expires_at_ms)
+        VALUES (?1, ?2, ?3, ?4)
+        ON CONFLICT(transfer_id) DO UPDATE SET
+          transfer_json = excluded.transfer_json,
+          updated_at_ms = excluded.updated_at_ms,
+          expires_at_ms = excluded.expires_at_ms
+        """,
+        [mutation_id, DB.encode_json!(next), now, expires_at_ms]
+      )
+    end)
+  end
+
+  defp ensure_sweep(db) do
+    with pid when is_pid(pid) <- GenServer.whereis(db) do
+      cache_key = {:lemon_db_sweep, pid, @sweep_id}
+
+      if safe_cache_get(cache_key) != true do
+        _ = DB.register_sweep(db, @sweep_id, &DB.sweep_expired(&1, @table, &2))
+        safe_cache_put(cache_key, true)
+      end
+    end
+
+    :ok
+  rescue
+    _ -> :ok
+  catch
+    :exit, _ -> :ok
+  end
+
+  defp safe_cache_get(key) do
+    RuntimeCache.get(key)
+  rescue
+    ArgumentError -> nil
+  end
+
+  defp safe_cache_put(key, value) do
+    RuntimeCache.put(key, value)
+  rescue
+    ArgumentError -> :ok
+  end
+
+  defp safe_db(fun) do
+    fun.()
+  rescue
+    _ -> {:error, :memory_unavailable}
+  catch
+    :exit, _ -> {:error, :memory_unavailable}
+  end
 
   defp valid_id?(value, max, pattern),
     do: bounded_string?(value, max) and Regex.match?(pattern, value)

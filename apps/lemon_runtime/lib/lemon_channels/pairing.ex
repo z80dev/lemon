@@ -2,7 +2,7 @@ defmodule LemonChannels.Pairing do
   @moduledoc """
   Owner-approved, single-use channel pairing requests.
 
-  Only SHA-256 code digests are persisted in `:channel_pairing_requests`.
+  Only SHA-256 code digests are persisted in `channel_pairing_requests`.
   Plaintext codes live in memory until expiry so a sender can receive the same
   request again after ten minutes. After a runtime restart an existing request
   remains approvable, but cannot be re-displayed; it expires after one hour.
@@ -17,9 +17,11 @@ defmodule LemonChannels.Pairing do
   """
   use GenServer
 
-  alias LemonCore.{Redact, Store}
+  alias LemonCore.{Redact, RuntimeCache, Sqlite}
+  alias LemonRuntime.DB
 
-  @table :channel_pairing_requests
+  @table "channel_pairing_requests"
+  @sweep_id :channel_pairing_requests_ttl
   @alphabet "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
   @ttl_ms :timer.hours(1)
   @live_timeout_ms 15_000
@@ -29,6 +31,10 @@ defmodule LemonChannels.Pairing do
   def start_link(opts \\ []) do
     GenServer.start_link(__MODULE__, opts, name: Keyword.get(opts, :name, __MODULE__))
   end
+
+  @doc "Registers the periodic SQL TTL sweep for `channel_pairing_requests`."
+  @spec register_sweeps(DB.server()) :: :ok
+  def register_sweeps(db \\ DB), do: ensure_sweep(db)
 
   @doc "Mint or reuse a sender's request; `:pending` means no reply is due."
   def request(platform, chat_id, user_id, display_name, opts \\ []) do
@@ -89,11 +95,13 @@ defmodule LemonChannels.Pairing do
 
   @impl true
   def init(opts) do
+    db = Keyword.get(opts, :db, Keyword.get(opts, :store, DB))
+    ensure_sweep(db)
     schedule_sweep()
 
     {:ok,
      %{
-       store: Keyword.get(opts, :store, Store),
+       store: db,
        clock: Keyword.get(opts, :clock, fn -> System.system_time(:millisecond) end),
        pairing_codes: %{}
      }}
@@ -150,13 +158,13 @@ defmodule LemonChannels.Pairing do
       key = digest(platform, code)
 
       result =
-        case Store.take(state.store, @table, key) do
-          %{expires_at: expires_at} = row ->
+        case take_row(state.store, key) do
+          {:ok, %{expires_at: expires_at} = row} ->
             if expires_at > state.clock.(),
               do: {:ok, Map.drop(row, [:code_hash, :last_reply_at])},
               else: {:error, :not_found}
 
-          nil ->
+          {:ok, nil} ->
             {:error, :not_found}
 
           {:error, _} ->
@@ -184,9 +192,11 @@ defmodule LemonChannels.Pairing do
     do: Map.merge(status, %{state: Redact.map(status.state), message: :redacted, log: []})
 
   defp request_reply({key, row}, _rows, _platform, _chat, _user, _name, now, state) do
+    updated = %{row | last_reply_at: now}
+
     with true <- now - row.last_reply_at >= @reply_interval_ms,
          code when is_binary(code) <- state.pairing_codes[key],
-         :ok <- Store.put(state.store, @table, key, %{row | last_reply_at: now}) do
+         :ok <- put_row(state.store, key, updated) do
       {{:ok, code}, state}
     else
       _ -> {:pending, state}
@@ -215,7 +225,7 @@ defmodule LemonChannels.Pairing do
         code_hash: key
       }
 
-      case Store.put_new(state.store, @table, key, row) do
+      case put_new_row(state.store, key, row) do
         :ok -> {{:ok, code}, %{state | pairing_codes: Map.put(state.pairing_codes, key, code)}}
         {:error, _} -> {{:error, :store_unavailable}, state}
       end
@@ -223,26 +233,163 @@ defmodule LemonChannels.Pairing do
   end
 
   defp pending(state, now) do
-    with {:ok, rows} <- Store.fetch_all(state.store, @table),
-         :ok <- sweep_expired(state.store, rows, now) do
-      rows = Enum.filter(rows, fn {_key, row} -> row.expires_at > now end)
+    case safe_db(fn ->
+           DB.transaction(state.store, fn conn ->
+             with :ok <-
+                    Sqlite.exec(
+                      conn,
+                      "DELETE FROM #{@table} WHERE expires_at_ms <= ?1",
+                      [now]
+                    ),
+                  {:ok, rows} <-
+                    Sqlite.query_all(
+                      conn,
+                      "SELECT request_key, request_json FROM #{@table} WHERE expires_at_ms > ?1",
+                      [now]
+                    ) do
+               decoded =
+                 Enum.flat_map(rows, fn [key, json] ->
+                   case decode_row(json) do
+                     {:ok, row} when row.expires_at > now -> [{key, row}]
+                     _ -> []
+                   end
+                 end)
 
-      {:ok, rows,
-       %{state | pairing_codes: Map.take(state.pairing_codes, Enum.map(rows, &elem(&1, 0)))}}
+               {:ok, decoded}
+             end
+           end)
+         end) do
+      {:ok, rows} ->
+        {:ok, rows,
+         %{state | pairing_codes: Map.take(state.pairing_codes, Enum.map(rows, &elem(&1, 0)))}}
+
+      {:error, _} ->
+        {:error, :store_unavailable}
     end
   end
 
-  defp sweep_expired(store, rows, now) do
-    Enum.reduce_while(rows, :ok, fn {key, row}, :ok ->
-      if row.expires_at <= now do
-        case Store.compare_and_delete(store, @table, key, row) do
-          :ok -> {:cont, :ok}
-          {:error, _} = error -> {:halt, error}
+  defp take_row(db, key) do
+    safe_db(fn ->
+      DB.transaction(db, fn conn ->
+        case Sqlite.query_one(
+               conn,
+               "SELECT request_json FROM #{@table} WHERE request_key = ?1",
+               [key]
+             ) do
+          {:ok, nil} ->
+            {:ok, nil}
+
+          {:ok, [json]} ->
+            with :ok <- Sqlite.exec(conn, "DELETE FROM #{@table} WHERE request_key = ?1", [key]) do
+              case decode_row(json) do
+                {:ok, row} -> {:ok, row}
+                :error -> {:ok, nil}
+              end
+            end
+
+          {:error, reason} ->
+            {:error, reason}
         end
-      else
-        {:cont, :ok}
-      end
+      end)
     end)
+  end
+
+  defp put_new_row(db, key, row) do
+    case safe_db(fn ->
+           DB.exec_changes(
+             db,
+             """
+             INSERT OR IGNORE INTO #{@table} (request_key, request_json, version, expires_at_ms)
+             VALUES (?1, ?2, 1, ?3)
+             """,
+             [key, encode_row(row), row.expires_at]
+           )
+         end) do
+      {:ok, 1} -> :ok
+      {:ok, 0} -> {:error, :exists}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  defp put_row(db, key, row) do
+    safe_db(fn ->
+      DB.exec(
+        db,
+        """
+        INSERT INTO #{@table} (request_key, request_json, version, expires_at_ms)
+        VALUES (?1, ?2, 1, ?3)
+        ON CONFLICT(request_key) DO UPDATE SET
+          request_json = excluded.request_json,
+          version = #{@table}.version + 1,
+          expires_at_ms = excluded.expires_at_ms
+        """,
+        [key, encode_row(row), row.expires_at]
+      )
+    end)
+  end
+
+  @doc false
+  def list_rows(db \\ DB) do
+    case safe_db(fn ->
+           DB.query_all(db, "SELECT request_key, request_json FROM #{@table}", [])
+         end) do
+      {:ok, rows} ->
+        Enum.flat_map(rows, fn [key, json] ->
+          case decode_row(json) do
+            {:ok, row} -> [{key, row}]
+            :error -> []
+          end
+        end)
+
+      _ ->
+        []
+    end
+  end
+
+  @doc false
+  def put_row_for_test(db \\ DB, key, row), do: put_row(db, key, row)
+
+  defp encode_row(row) do
+    DB.encode_json!(%{
+      "platform" => row.platform,
+      "chat_id" => row.chat_id,
+      "user_id" => row.user_id,
+      "display_name" => row.display_name,
+      "created_at" => row.created_at,
+      "expires_at" => row.expires_at,
+      "last_reply_at" => row.last_reply_at,
+      "code_hash" => row.code_hash
+    })
+  end
+
+  defp decode_row(json) when is_binary(json) do
+    case DB.decode_json(json) do
+      {:ok,
+       %{
+         "platform" => platform,
+         "chat_id" => chat_id,
+         "user_id" => user_id,
+         "display_name" => display_name,
+         "created_at" => created_at,
+         "expires_at" => expires_at,
+         "last_reply_at" => last_reply_at,
+         "code_hash" => code_hash
+       }} ->
+        {:ok,
+         %{
+           platform: platform,
+           chat_id: chat_id,
+           user_id: user_id,
+           display_name: display_name,
+           created_at: created_at,
+           expires_at: expires_at,
+           last_reply_at: last_reply_at,
+           code_hash: code_hash
+         }}
+
+      _ ->
+        :error
+    end
   end
 
   defp update_live(platform, chat_id, op) do
@@ -296,4 +443,41 @@ defmodule LemonChannels.Pairing do
     do: name |> Redact.text() |> String.replace(~r/[[:cntrl:]]/u, " ") |> String.slice(0, 80)
 
   defp safe_name(_name), do: "Unknown"
+
+  defp ensure_sweep(db) do
+    with pid when is_pid(pid) <- GenServer.whereis(db) do
+      cache_key = {:lemon_db_sweep, pid, @sweep_id}
+
+      if safe_cache_get(cache_key) != true do
+        _ = DB.register_sweep(db, @sweep_id, &DB.sweep_expired(&1, @table, &2))
+        safe_cache_put(cache_key, true)
+      end
+    end
+
+    :ok
+  rescue
+    _ -> :ok
+  catch
+    :exit, _ -> :ok
+  end
+
+  defp safe_cache_get(key) do
+    RuntimeCache.get(key)
+  rescue
+    ArgumentError -> nil
+  end
+
+  defp safe_cache_put(key, value) do
+    RuntimeCache.put(key, value)
+  rescue
+    ArgumentError -> :ok
+  end
+
+  defp safe_db(fun) do
+    fun.()
+  rescue
+    _ -> {:error, :store_unavailable}
+  catch
+    :exit, _ -> {:error, :store_unavailable}
+  end
 end
