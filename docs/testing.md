@@ -27,7 +27,7 @@ scripts/test eval-fast
 scripts/test live-eval
 scripts/test smoke
 scripts/test all
-scripts/test path apps/lemon_core/test/lemon_core/quality --seed 1
+scripts/test path apps/lemon_runtime/test/lemon_core/quality --seed 1
 ```
 
 ## Lanes

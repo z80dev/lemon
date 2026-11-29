@@ -98,12 +98,10 @@ LOCK_DIR="$STATE_DIR/lemon-$PORT.lock"
 export LEMON_CLI_LAUNCHER=release LEMON_LAUNCHER="$SCRIPT_DIR/lemon"
 export LEMON_RUNTIME_PROFILE="${PROFILE#lemon_}"
 
-for port in "$PORT"; do
-  if [[ ! "$port" =~ ^[0-9]{1,5}$ ]] || ((10#$port < 1 || 10#$port > 65535)); then
-    error "invalid port value: $port (expected 1-65535)"
-    exit 2
-  fi
-done
+if [[ ! "$PORT" =~ ^[0-9]{1,5}$ ]] || ((10#$PORT < 1 || 10#$PORT > 65535)); then
+  error "invalid port value: $PORT (expected 1-65535)"
+  exit 2
+fi
 export LEMON_CONTROL_PLANE_PORT="$PORT"
 
 require_curl() {

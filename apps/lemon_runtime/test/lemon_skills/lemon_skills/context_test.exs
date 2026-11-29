@@ -12,10 +12,10 @@ defmodule LemonSkills.ContextTest do
     %{root: root}
   end
 
-  test "the context service ships in lemon_skills, not the published lemon_core package" do
-    assert Application.get_application(Context) == :lemon_skills
-    assert Application.get_application(Context.Document) == :lemon_skills
-    assert Application.get_application(Context.URLFetcher) == :lemon_skills
+  test "the context service ships in lemon_runtime, not the published lemon_core package" do
+    assert Application.get_application(Context) == :lemon_runtime
+    assert Application.get_application(Context.Document) == :lemon_runtime
+    assert Application.get_application(Context.URLFetcher) == :lemon_runtime
 
     {:ok, core_modules} = :application.get_key(:lemon_core, :modules)
 

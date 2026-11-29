@@ -1,4 +1,3 @@
-
 defmodule CodingAgent.Tools.Task.WorktreeTest do
   use CodingAgent.Tools.Task.WorktreeCase, async: true
 

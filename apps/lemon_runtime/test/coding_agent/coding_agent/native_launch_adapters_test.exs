@@ -66,7 +66,10 @@ defmodule CodingAgent.NativeLaunchAdaptersTest do
     adapter = %{
       name: "fake",
       command: python,
-      args: [Path.expand("../../support/coding_agent/fake_dap_adapter.py", __DIR__), Path.join(dir, "dap.jsonl")],
+      args: [
+        Path.expand("../../support/coding_agent/fake_dap_adapter.py", __DIR__),
+        Path.join(dir, "dap.jsonl")
+      ],
       connect_mode: :stdio
     }
 

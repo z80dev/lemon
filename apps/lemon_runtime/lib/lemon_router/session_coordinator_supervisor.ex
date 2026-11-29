@@ -6,8 +6,7 @@ defmodule LemonRouter.SessionCoordinatorSupervisor do
   @spec ensure_started(term(), keyword()) :: {:ok, pid()} | {:error, term()}
   def ensure_started(conversation_key, opts \\ []) do
     spec =
-      {LemonRouter.SessionCoordinator,
-       Keyword.merge(opts, conversation_key: conversation_key)}
+      {LemonRouter.SessionCoordinator, Keyword.merge(opts, conversation_key: conversation_key)}
 
     case DynamicSupervisor.start_child(__MODULE__, spec) do
       {:ok, pid} -> {:ok, pid}

@@ -1,4 +1,3 @@
-
 defmodule CodingAgent.Tools.Task.CowCloneTest do
   use CodingAgent.Tools.Task.WorktreeCase, async: false
 

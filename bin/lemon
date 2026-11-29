@@ -194,13 +194,10 @@ runtime_paths() {
 runtime_paths
 
 validate_runtime_ports() {
-  local port
-  for port in "$PORT"; do
-    if [[ ! "$port" =~ ^[0-9]{1,5}$ ]] || ((10#$port < 1 || 10#$port > 65535)); then
-      error "invalid port value: $port (expected 1-65535)"
-      exit 2
-    fi
-  done
+  if [[ ! "$PORT" =~ ^[0-9]{1,5}$ ]] || ((10#$PORT < 1 || 10#$PORT > 65535)); then
+    error "invalid port value: $PORT (expected 1-65535)"
+    exit 2
+  fi
 }
 
 require_curl() {

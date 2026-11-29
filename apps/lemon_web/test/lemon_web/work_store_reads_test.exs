@@ -120,13 +120,24 @@ defmodule LemonWeb.WorkStoreReadsTest do
   end
 
   defp with_busy_backend(fun) do
-    original = :sys.get_state(Store)
+    original_store = :sys.get_state(Store)
+    db_pid = Process.whereis(LemonRuntime.DB)
+    original_db = :sys.get_state(db_pid)
+    original_name_handle = LemonCore.RuntimeCache.get({LemonCore.Sqlite.Server, LemonRuntime.DB})
+    original_pid_handle = LemonCore.RuntimeCache.get({LemonCore.Sqlite.Server, db_pid})
+
     :sys.replace_state(Store, &%{&1 | backend: BusyBackend, backend_state: %{}})
+    :sys.replace_state(db_pid, &%{&1 | conn: nil})
+    LemonCore.RuntimeCache.put({LemonCore.Sqlite.Server, LemonRuntime.DB}, {:serialized, db_pid})
+    LemonCore.RuntimeCache.put({LemonCore.Sqlite.Server, db_pid}, {:serialized, db_pid})
 
     try do
       fun.()
     after
-      :sys.replace_state(Store, fn _ -> original end)
+      :sys.replace_state(db_pid, fn _ -> original_db end)
+      LemonCore.RuntimeCache.put({LemonCore.Sqlite.Server, LemonRuntime.DB}, original_name_handle)
+      LemonCore.RuntimeCache.put({LemonCore.Sqlite.Server, db_pid}, original_pid_handle)
+      :sys.replace_state(Store, fn _ -> original_store end)
     end
   end
 end

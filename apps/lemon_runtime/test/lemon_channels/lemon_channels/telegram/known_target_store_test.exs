@@ -9,6 +9,7 @@ defmodule LemonChannels.Telegram.KnownTargetStoreTest do
 
     assert :ok = KnownTargetStore.put(key, value)
     assert KnownTargetStore.get(key) == value
+
     assert Enum.any?(KnownTargetStore.list(), fn {stored_key, stored_value} ->
              stored_key == key and stored_value == value
            end)

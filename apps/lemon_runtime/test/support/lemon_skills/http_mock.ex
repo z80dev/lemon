@@ -26,7 +26,9 @@ defmodule LemonSkills.HttpClient.Mock do
   @doc "Start (or restart) the mock agent, clearing all stubs."
   def reset do
     case Process.whereis(@agent_key) do
-      nil -> :ok
+      nil ->
+        :ok
+
       pid ->
         # Idempotent reset across concurrent test setup/teardown.
         try do

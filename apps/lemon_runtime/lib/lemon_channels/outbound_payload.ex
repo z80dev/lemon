@@ -55,9 +55,15 @@ defmodule LemonChannels.OutboundPayload do
   @doc """
   Create a text message payload.
   """
-  @spec text(channel_id :: binary(), account_id :: binary(), peer :: peer(), text :: binary(), opts :: keyword()) :: t()
+  @spec text(
+          channel_id :: binary(),
+          account_id :: binary(),
+          peer :: peer(),
+          text :: binary(),
+          opts :: keyword()
+        ) :: t()
   def text(channel_id, account_id, peer, text, opts \\ []) do
-    new([
+    new(
       channel_id: channel_id,
       account_id: account_id,
       peer: peer,
@@ -68,15 +74,22 @@ defmodule LemonChannels.OutboundPayload do
       meta: opts[:meta],
       notify_pid: opts[:notify_pid],
       notify_ref: opts[:notify_ref]
-    ])
+    )
   end
 
   @doc """
   Create an edit message payload.
   """
-  @spec edit(channel_id :: binary(), account_id :: binary(), peer :: peer(), message_id :: binary(), text :: binary(), opts :: keyword()) :: t()
+  @spec edit(
+          channel_id :: binary(),
+          account_id :: binary(),
+          peer :: peer(),
+          message_id :: binary(),
+          text :: binary(),
+          opts :: keyword()
+        ) :: t()
   def edit(channel_id, account_id, peer, message_id, text, opts \\ []) do
-    new([
+    new(
       channel_id: channel_id,
       account_id: account_id,
       peer: peer,
@@ -86,6 +99,6 @@ defmodule LemonChannels.OutboundPayload do
       meta: opts[:meta],
       notify_pid: opts[:notify_pid],
       notify_ref: opts[:notify_ref]
-    ])
+    )
   end
 end

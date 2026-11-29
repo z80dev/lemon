@@ -194,17 +194,21 @@ defmodule LemonChannels.Telegram.ResumeIndexStore do
   @doc false
   def verify_session_rows_deleted(session_key, rows)
       when is_binary(session_key) and is_list(rows) do
-    with {:ok, []} <- fetch_session_rows(session_key) do
-      Enum.reduce_while(rows, :ok, fn {link_kind, msg_key, _value_json, _updated_at_ms}, :ok ->
-        case fetch_link(link_kind, msg_key) do
-          {:ok, nil} -> {:cont, :ok}
-          {:ok, _remaining} -> {:halt, {:error, :rows_remain}}
-          {:error, _} -> {:halt, {:error, :store_unavailable}}
-        end
-      end)
-    else
-      {:ok, _remaining} -> {:error, :rows_remain}
-      error -> error
+    case fetch_session_rows(session_key) do
+      {:ok, []} ->
+        Enum.reduce_while(rows, :ok, fn {link_kind, msg_key, _value_json, _updated_at_ms}, :ok ->
+          case fetch_link(link_kind, msg_key) do
+            {:ok, nil} -> {:cont, :ok}
+            {:ok, _remaining} -> {:halt, {:error, :rows_remain}}
+            {:error, _} -> {:halt, {:error, :store_unavailable}}
+          end
+        end)
+
+      {:ok, _remaining} ->
+        {:error, :rows_remain}
+
+      error ->
+        error
     end
   end
 

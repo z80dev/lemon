@@ -9,7 +9,11 @@ defmodule LemonChannels.Adapters.Telegram.StatusRenderer do
   def reply_markup(%LemonCore.DeliveryIntent{kind: :tool_status_finalize}),
     do: %{"inline_keyboard" => []}
 
-  def reply_markup(%LemonCore.DeliveryIntent{kind: :tool_status_snapshot, run_id: run_id, controls: controls})
+  def reply_markup(%LemonCore.DeliveryIntent{
+        kind: :tool_status_snapshot,
+        run_id: run_id,
+        controls: controls
+      })
       when is_binary(run_id) and run_id != "" do
     if allow_cancel?(controls) do
       %{

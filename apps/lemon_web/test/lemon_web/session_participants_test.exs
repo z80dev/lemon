@@ -201,14 +201,25 @@ defmodule LemonWeb.SessionParticipantsTest do
 
     assert {:ok, %{verified: true}} = SessionCleanup.reset(s.key)
 
-    assert Store.get(:telegram_msg_session, s.msg_key) == nil
-    assert Store.get(:telegram_msg_resume, s.msg_key) == nil
-    assert Store.get(:discord_selected_resume, s.key) == nil
+    assert LemonChannels.Telegram.ResumeIndexStore.get_session(
+             elem(s.msg_key, 0),
+             elem(s.msg_key, 1),
+             elem(s.msg_key, 2),
+             elem(s.msg_key, 4)
+           ) == nil
+
+    assert LemonChannels.Telegram.ResumeIndexStore.get_resume(
+             elem(s.msg_key, 0),
+             elem(s.msg_key, 1),
+             elem(s.msg_key, 2),
+             elem(s.msg_key, 4)
+           ) == nil
+
+    assert discord_selected_resume(s.key) == nil
     assert LemonRouter.PendingCompactionStore.get(s.key) == nil
 
-    assert Store.get(:telegram_session_model, s.key) == "model"
     assert LemonWeb.SessionCwd.recorded(s.key) == {:ok, "/tmp/participant-cwd"}
-    assert Store.get(:goals, s.key) != nil
+    assert LemonAutomation.GoalStore.get(s.key)[:objective] == "ship it"
     assert [%Document{}] = MemoryStore.search(s.word, scope: :all, limit: 10)
   end
 
@@ -258,14 +269,33 @@ defmodule LemonWeb.SessionParticipantsTest do
         meta: %{}
       })
 
-    :ok = Store.put(:telegram_msg_session, msg_key, key)
-    :ok = Store.put(:telegram_msg_resume, msg_key, token)
-    :ok = Store.put(:telegram_session_model, key, "model")
-    :ok = Store.put(:discord_session_model, key, "model")
-    :ok = Store.put(:discord_selected_resume, key, token)
+    :ok =
+      LemonChannels.Telegram.ResumeIndexStore.put_session(
+        elem(msg_key, 0),
+        elem(msg_key, 1),
+        elem(msg_key, 2),
+        elem(msg_key, 4),
+        key
+      )
+
+    :ok =
+      LemonChannels.Telegram.ResumeIndexStore.put_resume(
+        elem(msg_key, 0),
+        elem(msg_key, 1),
+        elem(msg_key, 2),
+        elem(msg_key, 4),
+        token
+      )
+
+    :ok = put_discord_selected_resume(key, token)
     :ok = LemonRouter.PendingCompactionStore.put(key, %{reason: "test"})
     :ok = LemonRouter.AgentMessagingSessions.put_for_test(key, %{profile_id: "p"})
-    :ok = Store.put(:goals, key, %{objective: "ship it", status: "active"})
+
+    {:ok, _} =
+      LemonAutomation.GoalStore.set(key, "ship it",
+        authority: LemonAutomation.GoalAuthority.operator()
+      )
+
     :ok = LemonWeb.SessionCwd.remember(key, "/tmp/participant-cwd")
     :ok = SessionPins.pin(native_id, "anthropic", nil, "model")
 
@@ -345,14 +375,22 @@ defmodule LemonWeb.SessionParticipantsTest do
 
   defp rows(s) do
     [
-      Store.get(:telegram_msg_session, s.msg_key),
-      Store.get(:telegram_msg_resume, s.msg_key),
-      Store.get(:telegram_session_model, s.key),
-      Store.get(:discord_session_model, s.key),
-      Store.get(:discord_selected_resume, s.key),
+      LemonChannels.Telegram.ResumeIndexStore.get_session(
+        elem(s.msg_key, 0),
+        elem(s.msg_key, 1),
+        elem(s.msg_key, 2),
+        elem(s.msg_key, 4)
+      ),
+      LemonChannels.Telegram.ResumeIndexStore.get_resume(
+        elem(s.msg_key, 0),
+        elem(s.msg_key, 1),
+        elem(s.msg_key, 2),
+        elem(s.msg_key, 4)
+      ),
+      discord_selected_resume(s.key),
       LemonRouter.PendingCompactionStore.get(s.key),
       LemonRouter.AgentMessagingSessions.get_for_test(s.key),
-      Store.get(:goals, s.key),
+      LemonAutomation.GoalStore.get(s.key)[:objective],
       case(LemonWeb.SessionCwd.recorded(s.key),
         do: (
           {:ok, cwd} -> cwd
@@ -361,6 +399,29 @@ defmodule LemonWeb.SessionParticipantsTest do
       ),
       SessionPins.get(s.native_id)
     ]
+  end
+
+  defp put_discord_selected_resume(key, token) do
+    LemonRuntime.DB.exec(
+      """
+      INSERT INTO channel_selected_resumes (channel, scope_key, resume_json, updated_at_ms)
+      VALUES ('discord', ?1, ?2, ?3)
+      ON CONFLICT(channel, scope_key) DO UPDATE SET
+        resume_json = excluded.resume_json,
+        updated_at_ms = excluded.updated_at_ms
+      """,
+      [key, Jason.encode!(%{engine: token.engine, value: token.value}), System.system_time(:millisecond)]
+    )
+  end
+
+  defp discord_selected_resume(key) do
+    case LemonRuntime.DB.query_one(
+           "SELECT resume_json FROM channel_selected_resumes WHERE channel = 'discord' AND scope_key = ?1",
+           [key]
+         ) do
+      {:ok, [json]} -> json
+      _ -> nil
+    end
   end
 
   defp gone?(s), do: Enum.all?(rows(s), &is_nil/1)

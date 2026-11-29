@@ -369,7 +369,7 @@ mix test apps/lemon_runtime/test/coding_agent/coding_agent/tools/lsp_diagnostics
   apps/lemon_runtime/test/coding_agent/coding_agent/tools/lsp_test.exs \
   apps/lemon_runtime/test/coding_agent/coding_agent/tools/lsp_clangd_test.exs \
   apps/lemon_runtime/test/coding_agent/coding_agent/tools/lsp \
-  apps/lemon_lsp/test --seed 1
+  apps/lemon_runtime/test/lemon_lsp --seed 1
 ```
 
 These exercise supervised server startup, framing, server-initiated requests,

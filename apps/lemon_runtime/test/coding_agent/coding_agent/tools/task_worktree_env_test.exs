@@ -1,4 +1,3 @@
-
 defmodule CodingAgent.Tools.TaskWorktreeEnvTest do
   # Mutates the BEAM OS environment, so it cannot run concurrently.
   use CodingAgent.Tools.Task.WorktreeCase, async: false

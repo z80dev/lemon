@@ -294,7 +294,7 @@ Telegram/Discord rendering.
 From the umbrella root:
 
 ```bash
-mix test apps/lemon_media/test apps/lemon_runtime/test/lemon_skills/lemon_skills/tools/media_status_test.exs \
+mix test apps/lemon_runtime/test/lemon_media apps/lemon_runtime/test/lemon_skills/lemon_skills/tools/media_status_test.exs \
   apps/lemon_runtime/test/lemon_skills/lemon_skills/tools/media_generate_image_test.exs \
   apps/lemon_runtime/test/lemon_skills/lemon_skills/tools/media_generate_speech_test.exs \
   apps/lemon_runtime/test/lemon_skills/lemon_skills/tools/media_transcribe_audio_test.exs \

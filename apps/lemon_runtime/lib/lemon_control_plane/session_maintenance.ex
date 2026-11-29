@@ -57,68 +57,70 @@ defmodule LemonControlPlane.SessionMaintenance do
       owner = Process.whereis(DB)
       now = System.system_time(:millisecond)
 
-      with true <- is_pid(owner) do
-        owner_tag = owner_token(owner)
-        token = Base.url_encode64(:crypto.strong_rand_bytes(32), padding: false)
-        expires_at_ms = now + @ttl_ms
-        sequence = System.unique_integer([:positive, :monotonic])
+      case is_pid(owner) do
+        true ->
+          owner_tag = owner_token(owner)
+          token = Base.url_encode64(:crypto.strong_rand_bytes(32), padding: false)
+          expires_at_ms = now + @ttl_ms
+          sequence = System.unique_integer([:positive, :monotonic])
 
-        entry = %{
-          provider: provider,
-          older_than_ms: cutoff,
-          plan: plan,
-          store_owner: owner,
-          expires_at_ms: expires_at_ms,
-          sequence: sequence
-        }
+          entry = %{
+            provider: provider,
+            older_than_ms: cutoff,
+            plan: plan,
+            store_owner: owner,
+            expires_at_ms: expires_at_ms,
+            sequence: sequence
+          }
 
-        preview_json = encode_entry(entry)
+          preview_json = encode_entry(entry)
 
-        case safe_db(fn ->
-               DB.write_durable(owner, fn conn ->
-                 with :ok <-
-                        Sqlite.exec(
-                          conn,
-                          "DELETE FROM #{@table} WHERE expires_at_ms <= ?1 OR session_key != ?2",
-                          [now, owner_tag]
-                        ),
-                      :ok <-
-                        Sqlite.exec(
-                          conn,
-                          """
-                          DELETE FROM #{@table}
-                          WHERE token NOT IN (
-                            SELECT token FROM #{@table}
-                            WHERE session_key = ?1
-                            ORDER BY version DESC
-                            LIMIT ?2
-                          )
-                          """,
-                          [owner_tag, @max_previews - 1]
-                        ),
-                      :ok <-
-                        Sqlite.exec(
-                          conn,
-                          """
-                          INSERT INTO #{@table} (token, session_key, preview_json, version, expires_at_ms)
-                          VALUES (?1, ?2, ?3, ?4, ?5)
-                          """,
-                          [token, owner_tag, preview_json, sequence, expires_at_ms]
-                        ) do
-                   :ok
-                 end
-               end)
-             end) do
-          :ok ->
-            if Process.whereis(DB) == owner,
-              do: {:ok, token},
-              else: {:error, :maintenance_unavailable}
+          case safe_db(fn ->
+                 DB.write_durable(owner, fn conn ->
+                   with :ok <-
+                          Sqlite.exec(
+                            conn,
+                            "DELETE FROM #{@table} WHERE expires_at_ms <= ?1 OR session_key != ?2",
+                            [now, owner_tag]
+                          ),
+                        :ok <-
+                          Sqlite.exec(
+                            conn,
+                            """
+                            DELETE FROM #{@table}
+                            WHERE token NOT IN (
+                              SELECT token FROM #{@table}
+                              WHERE session_key = ?1
+                              ORDER BY version DESC
+                              LIMIT ?2
+                            )
+                            """,
+                            [owner_tag, @max_previews - 1]
+                          ),
+                        :ok <-
+                          Sqlite.exec(
+                            conn,
+                            """
+                            INSERT INTO #{@table} (token, session_key, preview_json, version, expires_at_ms)
+                            VALUES (?1, ?2, ?3, ?4, ?5)
+                            """,
+                            [token, owner_tag, preview_json, sequence, expires_at_ms]
+                          ) do
+                     :ok
+                   end
+                 end)
+               end) do
+            :ok ->
+              if Process.whereis(DB) == owner,
+                do: {:ok, token},
+                else: {:error, :maintenance_unavailable}
 
-          _ ->
-            {:error, :maintenance_unavailable}
-        end
-      else
-        _ -> {:error, :maintenance_unavailable}
+            _ ->
+              {:error, :maintenance_unavailable}
+          end
+
+        false ->
+          {:error, :maintenance_unavailable}
       end
     end)
   end
@@ -144,63 +146,65 @@ defmodule LemonControlPlane.SessionMaintenance do
 
   defp consume(cutoff, token) do
     locked(fn ->
-      with owner when is_pid(owner) <- Process.whereis(DB) do
-        owner_tag = owner_token(owner)
-        now = System.system_time(:millisecond)
+      case Process.whereis(DB) do
+        owner when is_pid(owner) ->
+          owner_tag = owner_token(owner)
+          now = System.system_time(:millisecond)
 
-        case safe_db(fn ->
-               DB.write_durable(owner, fn conn ->
-                 case Sqlite.query_one(
-                        conn,
-                        "SELECT preview_json, session_key, expires_at_ms FROM #{@table} WHERE token = ?1",
-                        [token]
-                      ) do
-                   {:ok, nil} ->
-                     {:error, :confirmation_mismatch}
+          case safe_db(fn ->
+                 DB.write_durable(owner, fn conn ->
+                   case Sqlite.query_one(
+                          conn,
+                          "SELECT preview_json, session_key, expires_at_ms FROM #{@table} WHERE token = ?1",
+                          [token]
+                        ) do
+                     {:ok, nil} ->
+                       {:error, :confirmation_mismatch}
 
-                   {:ok, [preview_json, session_key, expires_at_ms]} ->
-                     # Consume durably before dispatch; never execute after an unknown write.
-                     case Sqlite.exec_changes(
-                            conn,
-                            "DELETE FROM #{@table} WHERE token = ?1",
-                            [token]
-                          ) do
-                       {:ok, 1} ->
-                         {:ok, preview_json, session_key, expires_at_ms}
+                     {:ok, [preview_json, session_key, expires_at_ms]} ->
+                       # Consume durably before dispatch; never execute after an unknown write.
+                       case Sqlite.exec_changes(
+                              conn,
+                              "DELETE FROM #{@table} WHERE token = ?1",
+                              [token]
+                            ) do
+                         {:ok, 1} ->
+                           {:ok, preview_json, session_key, expires_at_ms}
 
-                       {:ok, 0} ->
-                         {:error, :confirmation_mismatch}
+                         {:ok, 0} ->
+                           {:error, :confirmation_mismatch}
 
-                       {:error, _} ->
-                         {:error, :maintenance_unavailable}
-                     end
+                         {:error, _} ->
+                           {:error, :maintenance_unavailable}
+                       end
 
-                   {:error, _} ->
-                     {:error, :maintenance_unavailable}
-                 end
-               end)
-             end) do
-          {:ok, preview_json, session_key, expires_at_ms} ->
-            with {:ok, entry} <- decode_entry(preview_json),
-                 true <- session_key == owner_tag,
-                 true <- entry[:older_than_ms] == cutoff,
-                 true <- entry[:provider] == ControlPlaneProvider.provider(),
-                 true <- entry[:store_owner] == Process.whereis(DB),
-                 true <- is_integer(expires_at_ms) and expires_at_ms > now,
-                 true <- is_integer(entry[:expires_at_ms]) and entry.expires_at_ms > now do
-              {:ok, entry}
-            else
-              _ -> {:error, :confirmation_mismatch}
-            end
+                     {:error, _} ->
+                       {:error, :maintenance_unavailable}
+                   end
+                 end)
+               end) do
+            {:ok, preview_json, session_key, expires_at_ms} ->
+              with {:ok, entry} <- decode_entry(preview_json),
+                   true <- session_key == owner_tag,
+                   true <- entry[:older_than_ms] == cutoff,
+                   true <- entry[:provider] == ControlPlaneProvider.provider(),
+                   true <- entry[:store_owner] == Process.whereis(DB),
+                   true <- is_integer(expires_at_ms) and expires_at_ms > now,
+                   true <- is_integer(entry[:expires_at_ms]) and entry.expires_at_ms > now do
+                {:ok, entry}
+              else
+                _ -> {:error, :confirmation_mismatch}
+              end
 
-          {:error, :confirmation_mismatch} ->
-            {:error, :confirmation_mismatch}
+            {:error, :confirmation_mismatch} ->
+              {:error, :confirmation_mismatch}
 
-          _ ->
-            {:error, :maintenance_unavailable}
-        end
-      else
-        _ -> {:error, :maintenance_unavailable}
+            _ ->
+              {:error, :maintenance_unavailable}
+          end
+
+        _ ->
+          {:error, :maintenance_unavailable}
       end
     end)
   end

@@ -328,37 +328,33 @@ defmodule LemonChannels.Adapters.Discord.ApprovalTest do
         else: Application.put_env(:lemon_channels, :discord_interaction_responder, previous)
     end)
 
-    # Hold the real store on the resolver's completion CAS past the call timeout.
-    store = Process.whereis(LemonCore.Store)
+    # Hold the real DB on the resolver's completion CAS past the call timeout.
     ref = make_ref()
+    stalled? = :atomics.new(1, [])
 
-    hook = fn
-      :armed,
-      {:in,
-       {:"$gen_call", _from,
-        {:generic_compare_and_swap, :exec_approvals_pending, _, %{resolution: _}, _}}},
-      _proc ->
-        send(parent, {ref, :stalled, self()})
+    :ok =
+      LemonRuntime.CoreDB.put_test_hook(fn
+        :transaction, %{table: :exec_approvals_pending, op: :cas, expected: %{resolution: _}} ->
+          if :atomics.compare_exchange(stalled?, 1, 0, 1) == :ok do
+            {:in_db,
+             fn _conn ->
+               send(parent, {ref, :stalled, self()})
 
-        receive do
-          {^ref, :release} -> :done
-        after
-          15_000 -> :done
-        end
+               receive do
+                 {^ref, :release} -> :ok
+               after
+                 15_000 -> :ok
+               end
+             end}
+          else
+            :passthrough
+          end
 
-      state, _event, _proc ->
-        state
-    end
+        _op, _meta ->
+          :passthrough
+      end)
 
-    :ok = :sys.install(store, {hook, :armed})
-
-    on_exit(fn ->
-      try do
-        :sys.remove(store, hook, 20_000)
-      catch
-        :exit, _ -> :ok
-      end
-    end)
+    on_exit(fn -> LemonRuntime.CoreDB.clear_test_hook() end)
 
     interaction = Map.put(c.interaction, :type, 3)
 

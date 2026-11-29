@@ -1,4 +1,6 @@
-Code.require_file(Path.expand("../../../support/coding_agent/probes/live_provider_ownership_probe.exs", __DIR__))
+Code.require_file(
+  Path.expand("../../../support/coding_agent/probes/live_provider_ownership_probe.exs", __DIR__)
+)
 
 defmodule CodingAgent.Session.LiveProviderOwnershipTest do
   use ExUnit.Case, async: false

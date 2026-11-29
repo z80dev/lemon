@@ -123,37 +123,38 @@ defmodule LemonControlPlane.NodeStore do
   def revoke_invite(invite_id) do
     case safe_db(fn ->
            DB.transaction(fn conn ->
-             with {:ok, rows} <-
-                    Sqlite.query_all(conn, "SELECT invite_id, invite_json FROM node_pair_invites") do
-               case Enum.find_value(rows, fn [digest, json] ->
-                      case decode_map(json) do
-                        {:ok, invite} when is_map(invite) ->
-                          if invite_field(invite, :id) == invite_id, do: {digest, invite}
+             case Sqlite.query_all(conn, "SELECT invite_id, invite_json FROM node_pair_invites") do
+               {:ok, rows} ->
+                 case Enum.find_value(rows, fn [digest, json] ->
+                        case decode_map(json) do
+                          {:ok, invite} when is_map(invite) ->
+                            if invite_field(invite, :id) == invite_id, do: {digest, invite}
 
-                        _ ->
-                          nil
-                      end
-                    end) do
-                 {digest, invite} ->
-                   if live_invite?(invite) do
-                     case Sqlite.exec_changes(
-                            conn,
-                            "DELETE FROM node_pair_invites WHERE invite_id = ?1",
-                            [digest]
-                          ) do
-                       {:ok, 1} -> :ok
-                       {:ok, 0} -> {:error, :not_found}
-                       {:error, _} -> {:error, :store_unavailable}
+                          _ ->
+                            nil
+                        end
+                      end) do
+                   {digest, invite} ->
+                     if live_invite?(invite) do
+                       case Sqlite.exec_changes(
+                              conn,
+                              "DELETE FROM node_pair_invites WHERE invite_id = ?1",
+                              [digest]
+                            ) do
+                         {:ok, 1} -> :ok
+                         {:ok, 0} -> {:error, :not_found}
+                         {:error, _} -> {:error, :store_unavailable}
+                       end
+                     else
+                       {:error, :not_found}
                      end
-                   else
-                     {:error, :not_found}
-                   end
 
-                 nil ->
-                   {:error, :not_found}
-               end
-             else
-               {:error, _} -> {:error, :store_unavailable}
+                   nil ->
+                     {:error, :not_found}
+                 end
+
+               {:error, _} ->
+                 {:error, :store_unavailable}
              end
            end)
          end) do

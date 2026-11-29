@@ -43,7 +43,8 @@ defmodule LemonChannels.OutboxReliabilityTest do
                else: module
              )
            )
-         ), do: start_supervised!(module)
+         ),
+         do: start_supervised!(module)
     end
 
     Registry.register(ControlledPlugin)

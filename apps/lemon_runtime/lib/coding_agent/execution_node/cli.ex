@@ -188,7 +188,9 @@ defmodule CodingAgent.ExecutionNode.CLI do
   end
 
   defp start_runtime(opts, deps) do
-    case Keyword.get(deps, :ensure_all_started, &Application.ensure_all_started/1).(:lemon_runtime) do
+    case Keyword.get(deps, :ensure_all_started, &Application.ensure_all_started/1).(
+           :lemon_runtime
+         ) do
       {:ok, _} = success ->
         success
 
