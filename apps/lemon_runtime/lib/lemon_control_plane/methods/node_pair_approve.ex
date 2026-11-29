@@ -137,7 +137,7 @@ defmodule LemonControlPlane.Methods.NodePairApprove do
           enrollment_invite_id: get_field(request, :invite_id)
         })
 
-      case LemonCore.Store.compare_and_swap(:nodes_registry, node_id, node, updated) do
+      case NodeStore.compare_and_swap_node(node_id, node, updated) do
         :ok ->
           issue_challenge(
             pairing_id,

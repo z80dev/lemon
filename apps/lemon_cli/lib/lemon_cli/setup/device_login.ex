@@ -33,6 +33,8 @@ defmodule LemonCli.Setup.DeviceLogin do
 
   alias LemonAi.Auth.OpenAICodexOAuth
   alias LemonCli.Setup.ProviderManagement
+  alias LemonCore.Sqlite
+  alias LemonRuntime.DB
 
   @verification_url "https://auth.openai.com/codex/device"
   @binding_keys ~w(targetId providerId loginId ownerId sessionId)
@@ -46,6 +48,7 @@ defmodule LemonCli.Setup.DeviceLogin do
   @max_starts 100_000
   @guard_table :provider_device_login
   @guard_key :spent_ids_v1
+  @sql_guard_key "spent_ids_v1"
 
   def start_link(opts \\ []) do
     GenServer.start_link(__MODULE__, opts, name: Keyword.get(opts, :name, __MODULE__))
@@ -105,7 +108,7 @@ defmodule LemonCli.Setup.DeviceLogin do
     Process.flag(:sensitive, true)
     Process.flag(:trap_exit, true)
     Process.send_after(self(), :sweep, 60_000)
-    {:ok, %{entries: %{}, store: Keyword.get(opts, :device_store, LemonCore.Store)}}
+    {:ok, %{entries: %{}, store: Keyword.get(opts, :device_store, DB)}}
   end
 
   @impl true
@@ -659,42 +662,93 @@ defmodule LemonCli.Setup.DeviceLogin do
 
   defp spend(store, guard, id) do
     safe(fn ->
-      with :ok <-
-             store.put(@guard_table, @guard_key, %{
-               bits_base64: Base.encode64(mark(guard.bits, id)),
-               count: guard.count + 1
-             }),
-           :ok <- store.sync() do
-        :ok
+      next_bits = mark(guard.bits, id)
+      next_count = guard.count + 1
+
+      if custom_store_module?(store) do
+        with :ok <-
+               store.put(@guard_table, @guard_key, %{
+                 bits_base64: Base.encode64(next_bits),
+                 count: next_count
+               }),
+             :ok <- store.sync() do
+          :ok
+        else
+          _ -> {:error, :unavailable}
+        end
       else
-        _ -> {:error, :unavailable}
+        now_ms = System.system_time(:millisecond)
+
+        case DB.write_durable(store, fn conn ->
+               Sqlite.exec(
+                 conn,
+                 """
+                 INSERT INTO provider_device_login_filters (guard_key, starts_count, filter_blob, updated_at_ms)
+                 VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT(guard_key) DO UPDATE SET
+                   starts_count = excluded.starts_count,
+                   filter_blob = excluded.filter_blob,
+                   updated_at_ms = excluded.updated_at_ms
+                 """,
+                 [@sql_guard_key, next_count, next_bits, now_ms]
+               )
+             end) do
+          :ok -> :ok
+          _ -> {:error, :unavailable}
+        end
       end
     end)
   end
 
   defp read_guard(store) do
     safe(fn ->
-      case store.fetch(@guard_table, @guard_key) do
-        {:ok, nil} ->
-          {:ok, %{bits: :binary.copy(<<0>>, @filter_bytes), count: 0}}
+      if custom_store_module?(store) do
+        case store.fetch(@guard_table, @guard_key) do
+          {:ok, nil} ->
+            {:ok, %{bits: :binary.copy(<<0>>, @filter_bytes), count: 0}}
 
-        {:ok, %{bits_base64: encoded, count: count} = stored}
-        when map_size(stored) == 2 and is_binary(encoded) and
-               byte_size(encoded) == div(@filter_bytes + 2, 3) * 4 and
-               is_integer(count) and count in 0..@max_starts ->
-          with {:ok, bits} <- Base.decode64(encoded),
-               true <- byte_size(bits) == @filter_bytes,
-               true <- Base.encode64(bits) == encoded do
+          {:ok, %{bits_base64: encoded, count: count} = stored}
+          when map_size(stored) == 2 and is_binary(encoded) and
+                 byte_size(encoded) == div(@filter_bytes + 2, 3) * 4 and
+                 is_integer(count) and count in 0..@max_starts ->
+            with {:ok, bits} <- Base.decode64(encoded),
+                 true <- byte_size(bits) == @filter_bytes,
+                 true <- Base.encode64(bits) == encoded do
+              {:ok, %{bits: bits, count: count}}
+            else
+              _ -> {:error, :unavailable}
+            end
+
+          _ ->
+            {:error, :unavailable}
+        end
+      else
+        case DB.query_one(
+               store,
+               "SELECT starts_count, filter_blob FROM provider_device_login_filters WHERE guard_key = ?1",
+               [@sql_guard_key]
+             ) do
+          {:ok, nil} ->
+            {:ok, %{bits: :binary.copy(<<0>>, @filter_bytes), count: 0}}
+
+          {:ok, [count, bits]}
+          when is_integer(count) and count in 0..@max_starts and is_binary(bits) and
+                 byte_size(bits) == @filter_bytes ->
             {:ok, %{bits: bits, count: count}}
-          else
-            _ -> {:error, :unavailable}
-          end
 
-        _ ->
-          {:error, :unavailable}
+          _ ->
+            {:error, :unavailable}
+        end
       end
     end)
   end
+
+  defp custom_store_module?(store) when is_atom(store) and store != DB do
+    Code.ensure_loaded?(store) and function_exported?(store, :fetch, 2) and
+      function_exported?(store, :put, 3) and function_exported?(store, :sync, 0)
+  end
+
+  defp custom_store_module?(_store), do: false
 
   defp positions(id) do
     for <<position::unsigned-32 <- binary_part(:crypto.hash(:sha256, id), 0, 28)>>,

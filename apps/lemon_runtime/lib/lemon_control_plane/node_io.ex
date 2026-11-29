@@ -17,15 +17,15 @@ defmodule LemonControlPlane.NodeIO do
 
     result =
       try do
-        case LemonControlPlane.NodeStore.get_node(node_id) do
-          nil ->
+        case LemonControlPlane.NodeStore.fetch_node(node_id) do
+          {:ok, nil} ->
             {:error,
              Errors.error(:not_found, "Node not found", %{
                "preDispatch" => true,
                "retrySafe" => false
              })}
 
-          node when is_map(node) ->
+          {:ok, node} when is_map(node) ->
             case LemonAgent.NodeRegistry.invoke_node(node_id, method, args,
                    recipient: self(),
                    timeout_ms: timeout_ms,

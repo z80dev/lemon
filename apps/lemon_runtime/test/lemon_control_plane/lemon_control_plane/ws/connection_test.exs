@@ -165,10 +165,10 @@ defmodule LemonControlPlane.WS.ConnectionTest do
 
     on_exit(fn ->
       LemonAgent.NodeRegistry.unregister(node_id, node_pid)
-      LemonCore.Store.delete(:session_tokens, token)
-      LemonCore.Store.delete(:session_token_heads, {"node", node_id})
+      LemonControlPlane.Auth.TokenStore.revoke(token)
+      LemonControlPlane.Auth.TokenStore.delete_node_head(node_id)
       LemonControlPlane.NodeStore.release_node_name(name, node_id)
-      LemonCore.Store.delete(:nodes_registry, node_id)
+      LemonControlPlane.NodeStore.delete_node(node_id)
     end)
 
     assert {:ok, state} =
@@ -542,15 +542,16 @@ defmodule LemonControlPlane.WS.ConnectionTest do
     test "expired token returns UNAUTHORIZED with session_expired reason" do
       token = "ws-expired-token-#{System.unique_integer([:positive])}"
 
-      LemonCore.Store.put(:session_tokens, token, %{
-        token: token,
-        identity: %{"type" => "node", "nodeId" => "expired-node-id"},
-        issued_at_ms: System.system_time(:millisecond) - 60_000,
-        expires_at_ms: System.system_time(:millisecond) - 1_000
-      })
+      :ok =
+        LemonControlPlane.Auth.TokenStore.put_record(token, %{
+          token: token,
+          identity: %{"type" => "node", "nodeId" => "expired-node-id"},
+          issued_at_ms: System.system_time(:millisecond) - 60_000,
+          expires_at_ms: System.system_time(:millisecond) - 1_000
+        })
 
       on_exit(fn ->
-        LemonCore.Store.delete(:session_tokens, token)
+        LemonControlPlane.Auth.TokenStore.revoke(token)
       end)
 
       assert {:ok, state} = Connection.init([])
@@ -609,7 +610,7 @@ defmodule LemonControlPlane.WS.ConnectionTest do
                })
 
       on_exit(fn ->
-        LemonCore.Store.delete(:session_tokens, token)
+        LemonControlPlane.Auth.TokenStore.revoke(token)
       end)
 
       assert {:ok, state} = Connection.init([])
@@ -637,25 +638,24 @@ defmodule LemonControlPlane.WS.ConnectionTest do
     test "an unreadable node registry is UNAVAILABLE, not an unauthorized missing node" do
       node_id = "unreadable-node-#{System.unique_integer([:positive])}"
       token = "unreadable-node-token-#{System.unique_integer([:positive])}"
-      original = :sys.get_state(LemonCore.Store)
-
-      :sys.replace_state(LemonCore.Store, fn state ->
-        {:ok, backend_state} = LemonCore.Store.EtsBackend.init([])
-        %{state | backend: NodeRegistryReadFailureBackend, backend_state: backend_state}
-      end)
-
-      on_exit(fn ->
-        :sys.replace_state(LemonCore.Store, fn current ->
-          Enum.each(current.backend_state, fn {_key, table} -> :ets.delete(table) end)
-          original
-        end)
-      end)
 
       assert {:ok, _} =
                LemonControlPlane.Auth.TokenStore.store(token, %{
                  "type" => "node",
                  "nodeId" => node_id
                })
+
+      on_exit(fn ->
+        LemonControlPlane.Auth.TokenStore.revoke(token)
+      end)
+
+      # Drop nodes_registry temporarily (within a separate isolated DB or trigger)
+      # or simulate an unreadable nodes_registry table via a SQLite trigger/rename.
+      :ok = LemonRuntime.DB.exec("ALTER TABLE nodes_registry RENAME TO nodes_registry_bak")
+
+      on_exit(fn ->
+        _ = LemonRuntime.DB.exec("ALTER TABLE nodes_registry_bak RENAME TO nodes_registry")
+      end)
 
       assert {:ok, state} = Connection.init([])
 
@@ -712,11 +712,11 @@ defmodule LemonControlPlane.WS.ConnectionTest do
                })
 
       on_exit(fn ->
-        LemonCore.Store.delete(:session_tokens, token1)
-        LemonCore.Store.delete(:session_tokens, token2)
+        LemonControlPlane.Auth.TokenStore.revoke(token1)
+        LemonControlPlane.Auth.TokenStore.revoke(token2)
         LemonControlPlane.NodeStore.release_node_name(name, node_id1)
-        LemonCore.Store.delete(:nodes_registry, node_id1)
-        LemonCore.Store.delete(:nodes_registry, node_id2)
+        LemonControlPlane.NodeStore.delete_node(node_id1)
+        LemonControlPlane.NodeStore.delete_node(node_id2)
       end)
 
       assert {:ok, state} = Connection.init([])
@@ -768,10 +768,10 @@ defmodule LemonControlPlane.WS.ConnectionTest do
 
       on_exit(fn ->
         LemonAgent.NodeRegistry.unregister(node_id, node_pid)
-        LemonCore.Store.delete(:session_tokens, token)
-        LemonCore.Store.delete(:session_token_heads, {"node", node_id})
+        LemonControlPlane.Auth.TokenStore.revoke(token)
+        LemonControlPlane.Auth.TokenStore.delete_node_head(node_id)
         LemonControlPlane.NodeStore.release_node_name(name, node_id)
-        LemonCore.Store.delete(:nodes_registry, node_id)
+        LemonControlPlane.NodeStore.delete_node(node_id)
       end)
 
       assert {:ok, state} = Connection.init([])
@@ -791,7 +791,7 @@ defmodule LemonControlPlane.WS.ConnectionTest do
       assert is_reference(connected_state.node_session_touch_timer_ref)
 
       # Token expiry should have been touched to 7 days
-      updated_info = LemonCore.Store.get(:session_tokens, token)
+      updated_info = LemonControlPlane.Auth.TokenStore.get_info(token)
       assert updated_info.expires_at_ms > info.expires_at_ms
 
       # Test handling :node_session_touch message

@@ -108,14 +108,8 @@ defmodule LemonChannels.OutboxTest do
       queued = :queue.to_list(state.queue)
 
       on_exit(fn ->
-        Enum.each(queued, fn entry ->
-          LemonCore.Store.delete(
-            LemonChannels.Outbox.QueueStore.pending_table(),
-            entry.durable_id
-          )
-        end)
-
-        LemonCore.Store.sync()
+        deletes = Enum.map(queued, &LemonChannels.Outbox.QueueStore.pending_delete/1)
+        LemonChannels.Outbox.QueueStore.commit(LemonRuntime.DB, [], deletes)
       end)
 
       assert length(queued) == 1

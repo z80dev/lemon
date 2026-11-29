@@ -12,78 +12,13 @@ defmodule LemonGateway.WebhookTransportTestOrchestrator do
   end
 end
 
-defmodule LemonGateway.WebhookSecondDeleteFailureBackend do
-  @behaviour LemonCore.Store.Backend
-
-  @impl true
-  def init(_opts), do: {:ok, %{data: %{}, delete_count: 0}}
-
-  @impl true
-  def put(state, table, key, value), do: {:ok, put_in(state, [:data, {table, key}], value)}
-
-  @impl true
-  def put_new(state, table, key, value) do
-    if Map.has_key?(state.data, {table, key}),
-      do: {:exists, state},
-      else: put(state, table, key, value)
-  end
-
-  @impl true
-  def get(state, table, key), do: {:ok, Map.get(state.data, {table, key}), state}
-
-  @impl true
-  def delete(%{delete_count: 1}, _table, _key), do: {:error, :injected_second_delete}
-
-  def delete(state, table, key) do
-    {:ok,
-     %{state | data: Map.delete(state.data, {table, key}), delete_count: state.delete_count + 1}}
-  end
-
-  @impl true
-  def list(state, table) do
-    entries = for {{^table, key}, value} <- state.data, do: {key, value}
-    {:ok, entries, state}
-  end
-end
-
-defmodule LemonGateway.WebhookListFailureBackend do
-  @behaviour LemonCore.Store.Backend
-
-  @impl true
-  def init(_opts), do: {:ok, %{data: %{}, fail_table: nil}}
-
-  @impl true
-  def put(state, table, key, value), do: {:ok, put_in(state, [:data, {table, key}], value)}
-
-  @impl true
-  def put_new(state, table, key, value) do
-    if Map.has_key?(state.data, {table, key}),
-      do: {:exists, state},
-      else: put(state, table, key, value)
-  end
-
-  @impl true
-  def get(state, table, key), do: {:ok, Map.get(state.data, {table, key}), state}
-
-  @impl true
-  def delete(state, table, key), do: {:ok, %{state | data: Map.delete(state.data, {table, key})}}
-
-  @impl true
-  def list(%{fail_table: table}, table), do: {:error, :injected_list_failure}
-
-  def list(state, table) do
-    entries = for {{^table, key}, value} <- state.data, do: {key, value}
-    {:ok, entries, state}
-  end
-end
-
 defmodule LemonGateway.WebhookTransportTest do
   use ExUnit.Case, async: false
 
   import ExUnit.CaptureLog
 
-  alias LemonCore.Store
   alias LemonGateway.Transports.Webhook
+  alias LemonRuntime.DB
 
   alias LemonGateway.Transports.Webhook.{
     Config,
@@ -247,7 +182,7 @@ defmodule LemonGateway.WebhookTransportTest do
              Idempotency.context(conn, %{}, integration_id, %{}, Config.config())
 
     assert {:v1, ^digest} = store_key
-    stored = Store.get(Idempotency.table(), store_key)
+    stored = get_entry(store_key)
     assert stored.idempotency_digest == digest
     refute Map.has_key?(ctx, :idempotency_key)
     refute Map.has_key?(stored, :idempotency_key)
@@ -273,7 +208,7 @@ defmodule LemonGateway.WebhookTransportTest do
     assert {:ok, %{store_key: store_key}} =
              Idempotency.context(conn, %{}, integration_id, %{}, config)
 
-    stored = Store.get(Idempotency.table(), store_key)
+    stored = get_entry(store_key)
     lock = {{Idempotency, store_key}, self()}
     assert :global.set_lock(lock, [node()], 0)
 
@@ -282,7 +217,7 @@ defmodule LemonGateway.WebhookTransportTest do
         Task.async(fn -> Idempotency.context(conn, %{}, integration_id, %{}, config) end)
 
       assert {:error, :idempotency_unavailable} = Task.await(contender, 10_000)
-      assert Store.get(Idempotency.table(), store_key) == stored
+      assert get_entry(store_key) == stored
       refute_received {:webhook_submit, _}
     after
       :global.del_lock(lock, [node()])
@@ -323,7 +258,7 @@ defmodule LemonGateway.WebhookTransportTest do
         response_payload: if(state == "completed", do: %{run_id: run_id, status: "complete"})
       }
 
-      assert :ok = Store.put(Idempotency.table(), raw_key, legacy)
+      assert :ok = Idempotency.put_entry(raw_key, legacy)
 
       conn =
         Test.conn(:post, "/webhooks/#{integration_id}", "")
@@ -341,11 +276,10 @@ defmodule LemonGateway.WebhookTransportTest do
           assert payload.status == receipt_state
       end
 
-      assert Store.get(Idempotency.table(), raw_key) == nil
+      assert get_entry(raw_key) == nil
 
       assert [{hashed_key, migrated}] =
-               Idempotency.table()
-               |> Store.list()
+               Idempotency.list_entries()
                |> Enum.filter(fn {_key, entry} -> entry[:run_id] == run_id end)
 
       assert {:v1, _digest} = hashed_key
@@ -370,7 +304,7 @@ defmodule LemonGateway.WebhookTransportTest do
       updated_at_ms: 1
     }
 
-    assert :ok = Store.put(Idempotency.table(), raw_key, legacy)
+    assert :ok = Idempotency.put_entry(raw_key, legacy)
 
     conn =
       Test.conn(:post, "/webhooks/#{integration_id}", "")
@@ -385,10 +319,10 @@ defmodule LemonGateway.WebhookTransportTest do
              retry_safe: false
            }
 
-    assert Store.get(Idempotency.table(), raw_key) == nil
+    assert get_entry(raw_key) == nil
 
     assert [{{:v1, _digest} = hashed_key, migrated}] =
-             Store.list(Idempotency.table())
+             Idempotency.list_entries()
 
     assert migrated.state == "legacy_pending_unknown"
     refute Map.has_key?(migrated, :run_id)
@@ -401,7 +335,7 @@ defmodule LemonGateway.WebhookTransportTest do
     assert {:duplicate, 200, ^ambiguity} =
              Idempotency.context(conn, %{}, integration_id, %{}, Config.config())
 
-    assert Store.get(Idempotency.table(), hashed_key) == migrated
+    assert get_entry(hashed_key) == migrated
     refute_receive {:webhook_submit, _request}
   end
 
@@ -412,7 +346,7 @@ defmodule LemonGateway.WebhookTransportTest do
     raw_key = {integration_id, idempotency_key}
 
     assert :ok =
-             Store.put(Idempotency.table(), raw_key, %{
+             Idempotency.put_entry(raw_key, %{
                idempotency_key: idempotency_key,
                integration_id: integration_id,
                state: "pending",
@@ -477,8 +411,8 @@ defmodule LemonGateway.WebhookTransportTest do
       stored_at_ms: now_ms
     }
 
-    assert :ok = Store.put(Idempotency.table(), raw_key, legacy)
-    assert :ok = Store.put(Idempotency.response_table(), {raw_key, reservation_id}, receipt)
+    assert :ok = Idempotency.put_entry(raw_key, legacy)
+    assert :ok = Idempotency.put_response({raw_key, reservation_id}, receipt)
 
     conn =
       Test.conn(:post, "/webhooks/#{integration_id}", "")
@@ -487,11 +421,11 @@ defmodule LemonGateway.WebhookTransportTest do
     assert {:duplicate, 200, %{run_id: ^run_id, exact: true}} =
              Idempotency.context(conn, %{}, integration_id, %{}, Config.config())
 
-    assert Store.get(Idempotency.table(), raw_key) == nil
-    assert Store.get(Idempotency.response_table(), {raw_key, reservation_id}) == nil
+    assert get_entry(raw_key) == nil
+    assert get_response({raw_key, reservation_id}) == nil
 
     assert [{{{:v1, _digest}, ^reservation_id}, ^receipt}] =
-             Store.list(Idempotency.response_table())
+             Idempotency.list_responses()
   end
 
   test "legacy migration is serialized across concurrent redeliveries" do
@@ -502,7 +436,7 @@ defmodule LemonGateway.WebhookTransportTest do
     raw_key = {integration_id, idempotency_key}
 
     assert :ok =
-             Store.put(Idempotency.table(), raw_key, %{
+             Idempotency.put_entry(raw_key, %{
                idempotency_key: idempotency_key,
                integration_id: integration_id,
                run_id: run_id,
@@ -527,11 +461,10 @@ defmodule LemonGateway.WebhookTransportTest do
       |> Enum.map(&Task.await(&1, 2_000))
 
     assert Enum.all?(results, &match?({:duplicate, 202, %{run_id: ^run_id}}, &1))
-    assert Store.get(Idempotency.table(), raw_key) == nil
+    assert get_entry(raw_key) == nil
 
     assert 1 ==
-             Idempotency.table()
-             |> Store.list()
+             Idempotency.list_entries()
              |> Enum.count(fn {_key, entry} -> entry[:run_id] == run_id end)
   end
 
@@ -552,22 +485,22 @@ defmodule LemonGateway.WebhookTransportTest do
       updated_at_ms: 1
     }
 
-    backend_state = %{
-      data: %{{Idempotency.table(), raw_key} => legacy},
-      delete_count: 1
-    }
+    assert :ok = Idempotency.put_entry(raw_key, legacy)
 
-    original_store_state = :sys.get_state(Store)
+    assert :ok =
+             DB.exec(
+               """
+               CREATE TRIGGER test_fail_raw_webhook_delete
+               BEFORE DELETE ON webhook_idempotency
+               WHEN OLD.idempotency_key NOT LIKE 'v1:%'
+               BEGIN
+                 SELECT RAISE(ABORT, 'injected_raw_delete_failure');
+               END
+               """,
+               []
+             )
 
-    :sys.replace_state(Store, fn state ->
-      %{
-        state
-        | backend: LemonGateway.WebhookSecondDeleteFailureBackend,
-          backend_state: backend_state
-      }
-    end)
-
-    on_exit(fn -> :sys.replace_state(Store, fn _state -> original_store_state end) end)
+    on_exit(fn -> DB.exec("DROP TRIGGER IF EXISTS test_fail_raw_webhook_delete", []) end)
 
     conn =
       Test.conn(:post, "/webhooks/#{integration_id}", "")
@@ -581,11 +514,10 @@ defmodule LemonGateway.WebhookTransportTest do
 
     refute log =~ idempotency_key
 
-    assert Store.get(Idempotency.table(), raw_key) == legacy
+    assert get_entry(raw_key) == legacy
 
     assert [{{:v1, _digest}, hashed}] =
-             Idempotency.table()
-             |> Store.list()
+             Idempotency.list_entries()
              |> Enum.reject(fn {key, _entry} -> key == raw_key end)
 
     assert hashed.run_id == legacy.run_id
@@ -602,7 +534,7 @@ defmodule LemonGateway.WebhookTransportTest do
         raw_key = {integration_id, idempotency_key}
 
         assert :ok =
-                 Store.put(Idempotency.table(), raw_key, %{
+                 Idempotency.put_entry(raw_key, %{
                    idempotency_key: idempotency_key,
                    integration_id: integration_id,
                    run_id: "legacy-sweep-run-#{state}-#{suffix}",
@@ -616,11 +548,10 @@ defmodule LemonGateway.WebhookTransportTest do
       end)
 
     assert :ok = Idempotency.sweep_expired(1_000, 10_000)
-    assert Enum.all?(raw_keys, &(Store.get(Idempotency.table(), &1) == nil))
+    assert Enum.all?(raw_keys, &(get_entry(&1) == nil))
 
     assert 5 ==
-             Idempotency.table()
-             |> Store.list()
+             Idempotency.list_entries()
              |> Enum.count(fn {key, _entry} -> match?({:v1, _digest}, key) end)
   end
 
@@ -652,36 +583,35 @@ defmodule LemonGateway.WebhookTransportTest do
   test "sweep list failure propagates and does not advance its schedule" do
     sweep_key = :last_response_sweep_ms
     original_sweep_ms = :ets.lookup_element(Idempotency, sweep_key, 2)
-    original_store_state = :sys.get_state(Store)
 
     :ets.insert(Idempotency, {sweep_key, 0})
 
     on_exit(fn ->
-      :sys.replace_state(Store, fn _state -> original_store_state end)
-
       if :ets.whereis(Idempotency) != :undefined do
         :ets.insert(Idempotency, {sweep_key, original_sweep_ms})
       end
     end)
 
     Enum.each(
-      [Idempotency.response_table(), Idempotency.table()],
+      ["webhook_idempotency_responses", "webhook_idempotency"],
       fn fail_table ->
-        :sys.replace_state(Store, fn state ->
-          %{
-            state
-            | backend: LemonGateway.WebhookListFailureBackend,
-              backend_state: %{data: %{}, fail_table: fail_table}
-          }
-        end)
+        backup = "#{fail_table}_fault_bak"
+        assert :ok = DB.exec("ALTER TABLE #{fail_table} RENAME TO #{backup}", [])
 
-        assert {:error, :idempotency_unavailable} = Idempotency.sweep_expired(1_000, 1)
+        try do
+          assert {:error, :idempotency_unavailable} = Idempotency.sweep_expired(1_000, 1)
+
+          conn = Test.conn(:post, "/webhooks/no-idempotency", "")
+
+          assert {:ok, nil} =
+                   Idempotency.context(conn, %{}, "no-idempotency", %{}, Config.config())
+
+          assert :ets.lookup(Idempotency, sweep_key) == [{sweep_key, 0}]
+        after
+          _ = DB.exec("ALTER TABLE #{backup} RENAME TO #{fail_table}", [])
+        end
       end
     )
-
-    conn = Test.conn(:post, "/webhooks/no-idempotency", "")
-    assert {:ok, nil} = Idempotency.context(conn, %{}, "no-idempotency", %{}, Config.config())
-    assert :ets.lookup(Idempotency, sweep_key) == [{sweep_key, 0}]
   end
 
   test "sweep watermark belongs to supervision, not the HTTP caller" do
@@ -719,7 +649,7 @@ defmodule LemonGateway.WebhookTransportTest do
     assert {:ok, reservation} =
              Idempotency.context(conn, %{}, "owner-restart", %{}, Config.config())
 
-    entry = Store.get(Idempotency.table(), reservation.store_key)
+    entry = get_entry(reservation.store_key)
     assert is_map(entry)
     old_table = :ets.whereis(Idempotency)
     :ets.insert(Idempotency, {:last_response_sweep_ms, 123})
@@ -737,7 +667,7 @@ defmodule LemonGateway.WebhookTransportTest do
     assert :ets.whereis(Idempotency) != old_table
     assert :ets.info(Idempotency, :owner) == Process.whereis(Idempotency)
     assert :ets.lookup(Idempotency, :last_response_sweep_ms) == [{:last_response_sweep_ms, 0}]
-    assert Store.get(Idempotency.table(), reservation.store_key) == entry
+    assert get_entry(reservation.store_key) == entry
   end
 
   test "an expired pending lease is reclaimed with the same durable run id" do
@@ -751,11 +681,10 @@ defmodule LemonGateway.WebhookTransportTest do
     assert {:ok, first_ctx} =
              Idempotency.context(conn, %{}, integration_id, %{}, Config.config())
 
-    entry = Store.get(Idempotency.table(), first_ctx.store_key)
+    entry = get_entry(first_ctx.store_key)
 
     assert :ok =
-             Store.put(
-               Idempotency.table(),
+             Idempotency.put_entry(
                first_ctx.store_key,
                Map.put(entry, :lease_expires_at_ms, 0)
              )
@@ -809,8 +738,8 @@ defmodule LemonGateway.WebhookTransportTest do
     refute inspect(first_request) =~ idempotency_key
     refute inspect(second_request) =~ idempotency_key
 
-    refute inspect(Store.list(Idempotency.table())) =~ idempotency_key
-    refute inspect(Store.list(Idempotency.response_table())) =~ idempotency_key
+    refute inspect(Idempotency.list_entries()) =~ idempotency_key
+    refute inspect(Idempotency.list_responses()) =~ idempotency_key
     refute Jason.encode!(first_request.meta) =~ idempotency_key
   end
 
@@ -822,7 +751,7 @@ defmodule LemonGateway.WebhookTransportTest do
       |> Conn.put_req_header("idempotency-key", "response-store")
 
     assert {:ok, ctx} = Idempotency.context(conn, %{}, integration_id, %{}, Config.config())
-    assert :ok = Store.delete(Idempotency.table(), ctx.store_key)
+    assert :ok = Idempotency.delete_entry(ctx.store_key)
 
     assert {:error, :idempotency_unavailable} =
              Idempotency.store_response(ctx, 202, %{run_id: ctx.run_id})
@@ -851,11 +780,10 @@ defmodule LemonGateway.WebhookTransportTest do
 
     # This is the durable shape left when the independent response receipt commits
     # but the primary idempotency-row completion update does not.
-    primary = Store.get(Idempotency.table(), ctx.store_key)
+    primary = get_entry(ctx.store_key)
 
     assert :ok =
-             Store.put(
-               Idempotency.table(),
+             Idempotency.put_entry(
                ctx.store_key,
                primary
                |> Map.drop([:response_status, :response_payload])
@@ -878,26 +806,26 @@ defmodule LemonGateway.WebhookTransportTest do
     assert :ok = Idempotency.store_response(ctx, 200, %{run_id: ctx.run_id, exact: true})
 
     receipt_key = {ctx.store_key, ctx.reservation_id}
-    receipt = Store.get(Idempotency.response_table(), receipt_key)
+    receipt = get_response(receipt_key)
 
-    primary = Store.get(Idempotency.table(), ctx.store_key)
+    primary = get_entry(ctx.store_key)
 
     assert :ok =
-             Store.put(Idempotency.table(), ctx.store_key, %{
+             Idempotency.put_entry(ctx.store_key, %{
                primary
                | updated_at_ms: 0
              })
 
     assert :ok = Idempotency.sweep_expired(10, 1)
-    assert Store.get(Idempotency.table(), ctx.store_key) != nil
-    assert Store.get(Idempotency.response_table(), receipt_key) == receipt
+    assert get_entry(ctx.store_key) != nil
+    assert get_response(receipt_key) == receipt
 
     assert :ok =
-             Store.put(Idempotency.response_table(), receipt_key, %{receipt | stored_at_ms: 0})
+             Idempotency.put_response(receipt_key, %{receipt | stored_at_ms: 0})
 
     assert :ok = Idempotency.sweep_expired(10, 1)
-    assert Store.get(Idempotency.response_table(), receipt_key) == nil
-    assert Store.get(Idempotency.table(), ctx.store_key) == nil
+    assert get_response(receipt_key) == nil
+    assert get_entry(ctx.store_key) == nil
 
     assert {:ok, replacement_ctx} =
              Idempotency.context(conn, %{}, integration_id, %{}, Config.config())
@@ -918,36 +846,33 @@ defmodule LemonGateway.WebhookTransportTest do
     assert :ok = Idempotency.store_response(ctx, 200, %{run_id: ctx.run_id, exact: true})
 
     receipt_key = {ctx.store_key, ctx.reservation_id}
-    receipt = Store.get(Idempotency.response_table(), receipt_key)
-    primary = Store.get(Idempotency.table(), ctx.store_key)
+    receipt = get_response(receipt_key)
+    primary = get_entry(ctx.store_key)
 
     expired_receipt = %{receipt | stored_at_ms: 0}
     expired_primary = %{primary | updated_at_ms: 0}
 
-    backend_state = %{
-      data: %{
-        {Idempotency.response_table(), receipt_key} => expired_receipt,
-        {Idempotency.table(), ctx.store_key} => expired_primary
-      },
-      delete_count: 0
-    }
+    assert :ok = Idempotency.put_response(receipt_key, expired_receipt)
+    assert :ok = Idempotency.put_entry(ctx.store_key, expired_primary)
 
-    original_store_state = :sys.get_state(Store)
+    assert :ok =
+             DB.exec(
+               """
+               CREATE TRIGGER test_fail_primary_webhook_delete
+               BEFORE DELETE ON webhook_idempotency
+               BEGIN
+                 SELECT RAISE(ABORT, 'injected_second_delete_failure');
+               END
+               """,
+               []
+             )
 
-    :sys.replace_state(Store, fn state ->
-      %{
-        state
-        | backend: LemonGateway.WebhookSecondDeleteFailureBackend,
-          backend_state: backend_state
-      }
-    end)
-
-    on_exit(fn -> :sys.replace_state(Store, fn _state -> original_store_state end) end)
+    on_exit(fn -> DB.exec("DROP TRIGGER IF EXISTS test_fail_primary_webhook_delete", []) end)
 
     assert {:error, :idempotency_unavailable} = Idempotency.sweep_expired(10, 1)
-    assert Store.get(Idempotency.response_table(), receipt_key) == nil
+    assert get_response(receipt_key) == expired_receipt
 
-    assert Store.get(Idempotency.table(), ctx.store_key) == expired_primary
+    assert get_entry(ctx.store_key) == expired_primary
 
     assert {:duplicate, 200, replay} =
              Idempotency.context(conn, %{}, integration_id, %{}, Config.config())
@@ -982,7 +907,7 @@ defmodule LemonGateway.WebhookTransportTest do
       |> Conn.put_req_header("idempotency-key", "submission-store")
 
     assert {:ok, ctx} = Idempotency.context(conn, %{}, integration_id, %{}, Config.config())
-    assert :ok = Store.delete(Idempotency.table(), ctx.store_key)
+    assert :ok = Idempotency.delete_entry(ctx.store_key)
 
     Application.put_env(
       :lemon_gateway,
@@ -1009,7 +934,7 @@ defmodule LemonGateway.WebhookTransportTest do
              Idempotency.context(conn, %{}, integration_id, %{}, Config.config())
 
     assert :ok =
-             Store.put(Idempotency.table(), ctx.store_key, %{
+             Idempotency.put_entry(ctx.store_key, %{
                integration_id: integration_id,
                idempotency_digest: ctx.idempotency_digest,
                state: "completed"
@@ -1250,7 +1175,7 @@ defmodule LemonGateway.WebhookTransportTest do
              Idempotency.context(header_conn, %{}, integration_id, %{}, Config.config())
 
     assert :ok =
-             Store.put(Idempotency.table(), idempotency_ctx.store_key, %{
+             Idempotency.put_entry(idempotency_ctx.store_key, %{
                run_id: "run-123",
                session_key: "agent:demo:main",
                mode: "async"
@@ -1287,16 +1212,22 @@ defmodule LemonGateway.WebhookTransportTest do
     refute inspect(payload_ctx) =~ "payload-idem"
   end
 
-  defp clear_idempotency_table do
-    Idempotency.table()
-    |> Store.list()
-    |> Enum.each(fn {key, _value} ->
-      Store.delete(Idempotency.table(), key)
-    end)
+  defp get_entry(store_key) do
+    case Idempotency.fetch_entry(store_key) do
+      {:ok, value} -> value
+      _ -> nil
+    end
+  end
 
-    Idempotency.response_table()
-    |> Store.list()
-    |> Enum.each(fn {key, _value} -> Store.delete(Idempotency.response_table(), key) end)
+  defp get_response(receipt_key) do
+    case Idempotency.fetch_response(receipt_key) do
+      {:ok, value} -> value
+      _ -> nil
+    end
+  end
+
+  defp clear_idempotency_table do
+    Idempotency.clear_all()
   end
 
   defp dispatch_webhook(run_id, idempotency_ctx, integration_id \\ "demo") do

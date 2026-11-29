@@ -3,7 +3,7 @@ defmodule LemonChannels.OutboxDurabilityTest do
 
   alias LemonChannels.{OutboundPayload, Outbox, Registry}
   alias LemonChannels.Outbox.{Dedupe, QueueStore}
-  alias LemonCore.Store
+  alias LemonRuntime.DB
 
   @store :outbox_durability_test_store
   @outbox :outbox_durability_test_queue
@@ -41,92 +41,58 @@ defmodule LemonChannels.OutboxDurabilityTest do
     end
   end
 
-  defmodule FaultBackend do
-    @behaviour LemonCore.Store.Backend
-    alias LemonCore.Store.SqliteBackend
+  defmodule FaultDB do
+    use GenServer
+
+    def start_link(opts) do
+      name = Keyword.fetch!(opts, :name)
+      GenServer.start_link(__MODULE__, opts, name: name)
+    end
 
     @impl true
     def init(opts) do
-      with {:ok, backend} <-
-             SqliteBackend.init(path: Keyword.fetch!(opts, :path), ephemeral_tables: []) do
-        {:ok,
-         %{
-           backend: backend,
-           faults: Keyword.fetch!(opts, :faults),
-           observer: Keyword.fetch!(opts, :observer)
-         }}
-      end
+      path = Keyword.fetch!(opts, :path)
+      {:ok, real_db} = DB.start_link(path: path, name: nil, sweep: false)
+
+      {:ok,
+       %{
+         real_db: real_db,
+         faults: Keyword.fetch!(opts, :faults),
+         observer: Keyword.fetch!(opts, :observer)
+       }}
     end
 
     @impl true
-    def put(state, table, key, value) do
+    def handle_call({:write_durable, _fun} = msg, _from, state) do
+      maybe_notify(state, :durable_write)
+
       with :ok <- gate(state, :put),
-           {:ok, backend} <- SqliteBackend.put(state.backend, table, key, value) do
-        {:ok, %{state | backend: backend}}
+           :ok <- gate(state, :durable_write) do
+        {:reply, GenServer.call(state.real_db, msg, 15_000), state}
+      else
+        {:error, reason} -> {:reply, {:error, reason}, state}
       end
     end
 
-    @impl true
-    def put_new(state, table, key, value) do
-      case SqliteBackend.put_new(state.backend, table, key, value) do
-        {:ok, backend} -> {:ok, %{state | backend: backend}}
-        {:exists, backend} -> {:exists, %{state | backend: backend}}
-        {:error, reason} -> {:error, reason}
+    def handle_call(:sync = msg, _from, state) do
+      maybe_notify(state, :checkpoint)
+
+      case gate(state, :sync) do
+        :ok -> {:reply, GenServer.call(state.real_db, msg, 15_000), state}
+        {:error, reason} -> {:reply, {:error, reason}, state}
       end
     end
 
-    @impl true
-    def get(state, table, key) do
-      with {:ok, value, backend} <- SqliteBackend.get(state.backend, table, key) do
-        {:ok, value, %{state | backend: backend}}
-      end
+    def handle_call(msg, _from, state) do
+      {:reply, GenServer.call(state.real_db, msg, 15_000), state}
     end
 
-    @impl true
-    def delete(state, table, key) do
-      with {:ok, backend} <- SqliteBackend.delete(state.backend, table, key) do
-        {:ok, %{state | backend: backend}}
+    defp maybe_notify(state, event) do
+      case :ets.lookup(state.faults, :observe_events) do
+        [{:observe_events, pid}] -> send(pid, {:sqlite_event, event})
+        [] -> :ok
       end
     end
-
-    @impl true
-    def list(state, table) do
-      with {:ok, values, backend} <- SqliteBackend.list(state.backend, table) do
-        {:ok, values, %{state | backend: backend}}
-      end
-    end
-
-    @impl true
-    def sync(state) do
-      with :ok <- gate(state, :sync),
-           {:ok, backend} <- SqliteBackend.sync(state.backend) do
-        {:ok, %{state | backend: backend}}
-      end
-    end
-
-    @impl true
-    def confirm_durable(state) do
-      with {:ok, backend} <- SqliteBackend.confirm_durable(state.backend) do
-        {:ok, %{state | backend: backend}}
-      end
-    end
-
-    @impl true
-    def with_durability(state, operation) do
-      case gate(state, :durable_write) do
-        :ok ->
-          SqliteBackend.with_durability(state.backend, operation)
-
-        {:error, reason} ->
-          SqliteBackend.with_durability(state.backend, fn ->
-            {:reply, _result, next_state} = operation.()
-            {:reply, {:error, reason}, next_state}
-          end)
-      end
-    end
-
-    @impl true
-    def close(state), do: SqliteBackend.close(state.backend)
 
     defp gate(state, operation) do
       case :ets.lookup(state.faults, operation) do
@@ -153,8 +119,9 @@ defmodule LemonChannels.OutboxDurabilityTest do
 
     store_opts = [
       name: @store,
-      backend: FaultBackend,
-      backend_opts: [path: path, faults: faults, observer: self()]
+      path: path,
+      faults: faults,
+      observer: self()
     ]
 
     start_store(store_opts)
@@ -188,7 +155,7 @@ defmodule LemonChannels.OutboxDurabilityTest do
     assert_receive {:attempt, "first", ^first_key, first_worker}
     assert {:ok, _} = Outbox.enqueue(outbox, second)
     refute_receive {:attempt, "second", _, _}, 0
-    assert {:ok, pending} = Store.fetch_all(@store, QueueStore.pending_table())
+    assert {:ok, pending} = QueueStore.list_pending(@store)
     assert length(pending) == 2
 
     worker_monitor = Process.monitor(first_worker)
@@ -207,7 +174,7 @@ defmodule LemonChannels.OutboxDurabilityTest do
     send(second_worker, {:finish, {:ok, :second}})
     second_ref = second.notify_ref
     assert_receive {:durable_result, ^second_ref, {:ok, :second}}
-    assert {:ok, []} = Store.fetch_all(@store, QueueStore.pending_table())
+    assert {:ok, []} = QueueStore.list_pending(@store)
 
     # Remove only this test's volatile keys: the second boot must restore the
     # content-free durable receipts rather than pass on an old ETS marker.
@@ -293,21 +260,7 @@ defmodule LemonChannels.OutboxDurabilityTest do
 
   @tag :tmp_dir
   test "enqueue and delivery completion use durable commits without checkpoints", ctx do
-    owner = self()
-    store_pid = Process.whereis(@store)
-    handler = {__MODULE__, make_ref()}
-
-    :ok =
-      :telemetry.attach_many(
-        handler,
-        [[:lemon, :store, :sqlite, :durable_write], [:lemon, :store, :sqlite, :checkpoint]],
-        fn event, _, _, _ ->
-          if self() == store_pid, do: send(owner, {:sqlite_event, List.last(event)})
-        end,
-        nil
-      )
-
-    on_exit(fn -> :telemetry.detach(handler) end)
+    :ets.insert(ctx.faults, {:observe_events, self()})
     outbox = start_outbox()
     item = payload(ctx, "durable-commit", "peer")
 
@@ -319,8 +272,8 @@ defmodule LemonChannels.OutboxDurabilityTest do
     ref = item.notify_ref
     assert_receive {:durable_result, ^ref, {:ok, :accepted}}
     assert_received {:sqlite_event, :durable_write}
-    assert {:ok, []} = Store.fetch_all(@store, QueueStore.pending_table())
-    assert {:ok, [_receipt]} = Store.fetch_all(@store, QueueStore.receipts_table())
+    assert {:ok, []} = QueueStore.list_pending(@store)
+    assert {:ok, [_receipt]} = QueueStore.list_receipts(@store)
     refute_received {:sqlite_event, :checkpoint}
   end
 
@@ -337,7 +290,7 @@ defmodule LemonChannels.OutboxDurabilityTest do
       assert_receive {:durable_result, ^ref, {:ok, :accepted}}
     end
 
-    assert {:ok, receipts} = Store.fetch_all(@store, QueueStore.receipts_table())
+    assert {:ok, receipts} = QueueStore.list_receipts(@store)
     assert length(receipts) == 2
 
     assert Enum.all?(receipts, fn {_id, receipt} ->
@@ -350,21 +303,28 @@ defmodule LemonChannels.OutboxDurabilityTest do
     monitor = Process.monitor(worker)
     crash(outbox)
     assert_receive {:DOWN, ^monitor, :process, ^worker, _}
-    assert {:ok, [{id, entry}]} = Store.fetch_all(@store, QueueStore.pending_table())
-    assert :ok = Store.put(@store, QueueStore.pending_table(), id, %{entry | expires_at_ms: 0})
+    assert {:ok, [{_id, entry}]} = QueueStore.list_pending(@store)
+
+    assert :ok =
+             QueueStore.commit(
+               @store,
+               [QueueStore.pending_put(%{entry | expires_at_ms: 0})],
+               []
+             )
+
     [{receipt_id, receipt} | _] = receipts
 
     assert :ok =
-             Store.put(@store, QueueStore.receipts_table(), receipt_id, %{
-               receipt
-               | expires_at_ms: 0
-             })
+             QueueStore.commit(
+               @store,
+               [QueueStore.receipt_put({receipt_id, %{receipt | expires_at_ms: 0}})],
+               []
+             )
 
-    assert :ok = Store.sync(@store)
     restored = start_outbox(max_dedupe_entries: 2)
     assert Outbox.stats(restored).queue_depth == 0
-    assert {:ok, []} = Store.fetch_all(@store, QueueStore.pending_table())
-    assert {:ok, remaining_receipts} = Store.fetch_all(@store, QueueStore.receipts_table())
+    assert {:ok, []} = QueueStore.list_pending(@store)
+    assert {:ok, remaining_receipts} = QueueStore.list_receipts(@store)
     assert length(remaining_receipts) == 1
     refute_receive {:attempt, "expires", _, _}, 0
   end
@@ -514,7 +474,7 @@ defmodule LemonChannels.OutboxDurabilityTest do
       failed_at_ms = System.system_time(:millisecond)
       send(worker, {:finish, {:error, {:outcome_unknown, :lost_ack}}})
       assert_receive {:retry_durable, 1_000}, 1_000
-      assert {:ok, records} = Store.fetch_all(@store, QueueStore.pending_table())
+      assert {:ok, records} = QueueStore.list_pending(@store)
 
       {_id, retry} =
         Enum.find(records, fn {_id, entry} ->
@@ -559,7 +519,7 @@ defmodule LemonChannels.OutboxDurabilityTest do
     assert {:ok, _} = Outbox.enqueue(outbox, item)
     assert_receive {:attempt, "chunks", nil, worker}, 1_000
     assert_receive {:chunk_attempt, 0, nil, ^worker}, 1_000
-    assert {:ok, records} = Store.fetch_all(@store, QueueStore.pending_table())
+    assert {:ok, records} = QueueStore.list_pending(@store)
     chunks = records |> Enum.map(&elem(&1, 1)) |> Enum.sort_by(& &1.chunk_index)
     assert length(chunks) == 3
     assert Enum.all?(chunks, &is_nil(&1.payload.idempotency_key))
@@ -570,7 +530,7 @@ defmodule LemonChannels.OutboxDurabilityTest do
     crash(outbox)
     assert_receive {:DOWN, ^monitor, :process, ^worker, _}, 1_000
     _ = start_outbox()
-    assert {:ok, recovered} = Store.fetch_all(@store, QueueStore.pending_table())
+    assert {:ok, recovered} = QueueStore.list_pending(@store)
     recovered = recovered |> Enum.map(&elem(&1, 1)) |> Enum.sort_by(& &1.chunk_index)
     assert Enum.map(recovered, &QueueStore.delivery_key/1) == keys
     assert Enum.all?(recovered, &is_nil(&1.payload.idempotency_key))
@@ -582,12 +542,12 @@ defmodule LemonChannels.OutboxDurabilityTest do
     end
 
     assert_receive {:storage_blocked, :durable_write, store, token}, 1_000
-    send(store, {:continue_storage, token})
-    assert_receive {:storage_blocked, :durable_write, ^store, delete_token}, 1_000
     :ets.delete(ctx.faults, :durable_write)
-    send(store, {:continue_storage, delete_token})
+    send(store, {:continue_storage, token})
+    ref = item.notify_ref
+    assert_receive {:durable_result, ^ref, {:ok, :chunk}}, 1_000
 
-    assert {:ok, []} = Store.fetch_all(@store, QueueStore.pending_table())
+    assert {:ok, []} = QueueStore.list_pending(@store)
   end
 
   @tag :tmp_dir
@@ -596,14 +556,18 @@ defmodule LemonChannels.OutboxDurabilityTest do
     item = %{payload(ctx, "keyless-confirmed", "peer") | idempotency_key: nil}
     assert {:ok, _} = Outbox.enqueue(outbox, item)
     assert_receive {:attempt, "keyless-confirmed", nil, worker}, 1_000
-    assert {:ok, [{_id, entry}]} = Store.fetch_all(@store, QueueStore.pending_table())
+    assert {:ok, [{_id, entry}]} = QueueStore.list_pending(@store)
 
     # Inject the crash window between persisting confirmation and deleting the
     # pending record. Its internal identity must work without changing nil in
     # the original adapter payload.
-    {table, id, receipt} = entry |> QueueStore.receipt() |> QueueStore.receipt_put()
-    assert :ok = Store.put(@store, table, id, receipt)
-    assert :ok = Store.sync(@store)
+    assert :ok =
+             QueueStore.commit(
+               @store,
+               [entry |> QueueStore.receipt() |> QueueStore.receipt_put()],
+               []
+             )
+
     monitor = Process.monitor(worker)
     crash(outbox)
     assert_receive {:DOWN, ^monitor, :process, ^worker, _}, 1_000
@@ -611,7 +575,7 @@ defmodule LemonChannels.OutboxDurabilityTest do
     ref = item.notify_ref
     assert_receive {:durable_result, ^ref, {:error, :duplicate}}, 1_000
     refute_receive {:attempt, "keyless-confirmed", _, _}, 0
-    assert {:ok, []} = Store.fetch_all(@store, QueueStore.pending_table())
+    assert {:ok, []} = QueueStore.list_pending(@store)
   end
 
   @tag :tmp_dir
@@ -630,24 +594,16 @@ defmodule LemonChannels.OutboxDurabilityTest do
       end).queue
       |> :queue.to_list()
 
-    assert :ok =
-             Store.put(
-               @store,
-               QueueStore.pending_table(),
-               expired.durable_id,
-               Map.drop(expired, [:recovered, :worker_pid])
-             )
-
-    assert :ok = Store.sync(@store)
+    assert :ok = QueueStore.commit(@store, [QueueStore.pending_put(expired)], [])
     send(worker, {:finish, {:ok, :head}})
     tail_ref = tail.notify_ref
     assert_receive {:durable_result, ^tail_ref, {:error, :expired}}, 1_000
     refute_receive {:attempt, "expiry-tail", _, _}, 0
-    assert {:ok, []} = Store.fetch_all(@store, QueueStore.pending_table())
+    assert {:ok, []} = QueueStore.list_pending(@store)
   end
 
   defp start_store(opts) do
-    start_supervised!(Supervisor.child_spec({Store, opts}, id: @store, restart: :temporary))
+    start_supervised!(Supervisor.child_spec({FaultDB, opts}, id: @store, restart: :temporary))
   end
 
   defp start_outbox(opts \\ []) do

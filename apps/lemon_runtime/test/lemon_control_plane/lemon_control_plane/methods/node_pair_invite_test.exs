@@ -63,24 +63,30 @@ defmodule LemonControlPlane.Methods.NodePairInviteTest do
         if is_nil(value), do: System.delete_env(key), else: System.put_env(key, value)
       end
 
-      for table <- [:node_pair_invites, :nodes_pairing, :node_challenges, :nodes_registry] do
-        for {key, row} <- LemonCore.Store.list(table) do
-          name = NodeStore.invite_field(row, :node_name) || NodeStore.invite_field(row, :name)
+      for {digest, row} <- NodeStore.list_invites() do
+        name = NodeStore.invite_field(row, :node_name)
 
-          if is_binary(name) and String.starts_with?(name, prefix) do
-            if table == :nodes_registry do
-              TokenStore.revoke_identity("node", key)
-              LemonCore.Store.delete(:session_token_heads, {"node", key})
-              NodeStore.release_node_name(name, key)
-            end
+        if is_binary(name) and String.starts_with?(name, prefix) do
+          NodeStore.delete_invite_by_digest(digest)
+        end
+      end
 
-            code = NodeStore.invite_field(row, :code)
+      for {pairing_id, row} <- NodeStore.list_pairings() do
+        name = NodeStore.invite_field(row, :node_name) || NodeStore.invite_field(row, :name)
 
-            if table == :nodes_pairing and is_binary(code),
-              do: LemonCore.Store.delete(:nodes_pairing_by_code, code)
+        if is_binary(name) and String.starts_with?(name, prefix) do
+          NodeStore.delete_pairing(pairing_id)
+        end
+      end
 
-            LemonCore.Store.delete(table, key)
-          end
+      for {node_id, row} <- NodeStore.list_nodes() do
+        name = NodeStore.invite_field(row, :node_name) || NodeStore.invite_field(row, :name)
+
+        if is_binary(name) and String.starts_with?(name, prefix) do
+          TokenStore.revoke_identity("node", node_id)
+          TokenStore.delete_node_head(node_id)
+          NodeStore.release_node_name(name, node_id)
+          NodeStore.delete_node(node_id)
         end
       end
     end)
@@ -89,7 +95,7 @@ defmodule LemonControlPlane.Methods.NodePairInviteTest do
   end
 
   test "preview classifies the exact advertised URL without issuing credentials", %{name: name} do
-    before = LemonCore.Store.list(:node_pair_invites) |> Enum.sort()
+    before = NodeStore.list_invites() |> Enum.sort()
     Application.put_env(:lemon_control_plane, :port, 4052)
 
     for {url, reachability} <- [
@@ -108,16 +114,16 @@ defmodule LemonControlPlane.Methods.NodePairInviteTest do
              }
     end
 
-    assert Enum.sort(LemonCore.Store.list(:node_pair_invites)) == before
+    assert Enum.sort(NodeStore.list_invites()) == before
 
     Application.put_env(:lemon_control_plane, :public_ws_url, "ws://remote.example/ws")
     assert {:error, preview_error} = NodePairPreview.handle(%{}, @ctx)
     assert {:error, ^preview_error} = NodePairInvite.handle(%{"nodeName" => name}, @ctx)
-    assert Enum.sort(LemonCore.Store.list(:node_pair_invites)) == before
+    assert Enum.sort(NodeStore.list_invites()) == before
   end
 
   test "rejects discarded controller ports before issuing enrollment credentials", %{name: name} do
-    before = LemonCore.Store.list(:node_pair_invites) |> Enum.sort()
+    before = NodeStore.list_invites() |> Enum.sort()
 
     for url <- [
           "wss://controller.example:65536/ws",
@@ -130,7 +136,7 @@ defmodule LemonControlPlane.Methods.NodePairInviteTest do
       assert {:error, _} = NodePairInvite.handle(%{"nodeName" => name}, @ctx)
     end
 
-    assert Enum.sort(LemonCore.Store.list(:node_pair_invites)) == before
+    assert Enum.sort(NodeStore.list_invites()) == before
   end
 
   test "preview reports node gateway unavailable when tokenless loopback operator is enabled" do
@@ -165,20 +171,20 @@ defmodule LemonControlPlane.Methods.NodePairInviteTest do
     name: name
   } do
     Application.put_env(:lemon_control_plane, :allow_unauthenticated_loopback_operator, true)
-    before = LemonCore.Store.list(:node_pair_invites) |> Enum.sort()
+    before = NodeStore.list_invites() |> Enum.sort()
 
     assert {:error, {:unavailable, msg}} =
              NodePairInvite.handle(%{"nodeName" => name, "tunnelPort" => 4052}, @ctx)
 
     assert msg =~ "unauthenticated loopback"
-    assert Enum.sort(LemonCore.Store.list(:node_pair_invites)) == before
+    assert Enum.sort(NodeStore.list_invites()) == before
 
     # Direct enrollment remains independent of tunnel availability.
     assert enrollment_auth(invite(name)).role == :enrollment
   end
 
   test "tunnel ports are bounded integers and rejected before issuing credentials", %{name: name} do
-    before = LemonCore.Store.list(:node_pair_invites) |> Enum.sort()
+    before = NodeStore.list_invites() |> Enum.sort()
 
     assert Schemas.get("node.pair.invite").optional["tunnelPort"] == :integer
     assert :ok = Schemas.validate("node.pair.invite", %{"nodeName" => name})
@@ -197,14 +203,14 @@ defmodule LemonControlPlane.Methods.NodePairInviteTest do
       end
     end
 
-    assert Enum.sort(LemonCore.Store.list(:node_pair_invites)) == before
+    assert Enum.sort(NodeStore.list_invites()) == before
   end
 
   test "tunnel invites require pairing authority before consulting gateway availability", %{
     name: name
   } do
     Application.put_env(:lemon_control_plane, :allow_unauthenticated_loopback_operator, true)
-    before = LemonCore.Store.list(:node_pair_invites) |> Enum.sort()
+    before = NodeStore.list_invites() |> Enum.sort()
 
     for auth <- [
           %{},
@@ -221,7 +227,7 @@ defmodule LemonControlPlane.Methods.NodePairInviteTest do
       refute code == :unavailable
     end
 
-    assert Enum.sort(LemonCore.Store.list(:node_pair_invites)) == before
+    assert Enum.sort(NodeStore.list_invites()) == before
   end
 
   test "preview requires operator pairing authority" do
@@ -322,8 +328,7 @@ defmodule LemonControlPlane.Methods.NodePairInviteTest do
     key = :crypto.hash(:sha256, invite["inviteCode"]) |> Base.encode16(case: :lower)
 
     :ok =
-      LemonCore.Store.put(
-        :node_pair_invites,
+      NodeStore.put_invite_record(
         key,
         Map.put(stored, :expires_at_ms, System.system_time(:millisecond) - 1)
       )
@@ -621,7 +626,7 @@ defmodule LemonControlPlane.Methods.NodePairInviteTest do
     Application.put_env(:lemon_control_plane, :public_ws_url, "ws://127.0.0.1:4040/ws")
     Application.delete_env(:lemon_control_plane, :node_source_checkout)
     params = %{"nodeName" => name, "tunnelPort" => 4052}
-    before = LemonCore.Store.list(:node_pair_invites) |> Enum.sort()
+    before = NodeStore.list_invites() |> Enum.sort()
 
     error =
       "Configure a destination source checkout or an explicit node install version and HTTPS base URL"
@@ -629,7 +634,7 @@ defmodule LemonControlPlane.Methods.NodePairInviteTest do
     assert {:error, {:invalid_request, ^error}} = NodePairInvite.handle(params, @ctx)
     Application.put_env(:lemon_control_plane, :node_install_version, "2099.01.7-private")
     assert {:error, {:invalid_request, ^error}} = NodePairInvite.handle(params, @ctx)
-    assert Enum.sort(LemonCore.Store.list(:node_pair_invites)) == before
+    assert Enum.sort(NodeStore.list_invites()) == before
 
     Application.put_env(
       :lemon_control_plane,
@@ -677,7 +682,7 @@ defmodule LemonControlPlane.Methods.NodePairInviteTest do
                NodePairInvite.handle(%{"nodeName" => name}, @ctx)
     end
 
-    refute Enum.any?(LemonCore.Store.list(:node_pair_invites), fn {_id, row} ->
+    refute Enum.any?(NodeStore.list_invites(), fn {_id, row} ->
              NodeStore.invite_field(row, :node_name) == name
            end)
   end
@@ -1001,7 +1006,7 @@ defmodule LemonControlPlane.Methods.NodePairInviteTest do
     node_id = approved["nodeId"]
     repair = invite(name, %{"nodeId" => node_id})
     auth = enrollment_auth(repair)
-    assert :ok = LemonCore.Store.delete(:nodes_registry, node_id)
+    assert :ok = NodeStore.delete_node(node_id)
     assert :ok = NodeStore.release_node_name(name, node_id)
     assert {:error, {:unauthorized, _}} = enroll(repair, name, auth)
     assert {:error, _} = NodeStore.fetch_invite(repair["inviteCode"])
@@ -1031,8 +1036,7 @@ defmodule LemonControlPlane.Methods.NodePairInviteTest do
     assert {:ok, stored} = NodeStore.fetch_invite(repair["inviteCode"])
 
     assert :ok =
-             LemonCore.Store.put(
-               :node_pair_invites,
+             NodeStore.put_invite_record(
                digest,
                stored |> Jason.encode!() |> Jason.decode!()
              )

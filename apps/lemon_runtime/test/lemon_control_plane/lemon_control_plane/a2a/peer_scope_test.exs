@@ -184,19 +184,28 @@ defmodule LemonControlPlane.A2A.PeerScopeTest do
     # Loopback callers authenticate as peer "local"; seed records under that id.
     legacy_id = "legacy-out-#{System.unique_integer([:positive])}"
 
+    legacy_record = %{
+      "id" => legacy_id,
+      "direction" => "outbound",
+      "peer_id" => "local",
+      "context_id" => "legacy-ctx",
+      "run_id" => nil,
+      "state" => "TASK_STATE_COMPLETED",
+      "answer" => "legacy outbound answer",
+      "error" => nil,
+      "created_at_ms" => 1,
+      "updated_at_ms" => 1
+    }
+
     :ok =
-      LemonCore.Store.put(LemonCore.Store, :a2a_tasks, legacy_id, %{
-        id: legacy_id,
-        direction: :outbound,
-        peer_id: "local",
-        context_id: "legacy-ctx",
-        run_id: nil,
-        state: "TASK_STATE_COMPLETED",
-        answer: "legacy outbound answer",
-        error: nil,
-        created_at_ms: 1,
-        updated_at_ms: 1
-      })
+      LemonRuntime.DB.exec(
+        """
+        INSERT INTO a2a_tasks
+          (task_id, direction, peer_id, owner_agent_id, owner_session_key, task_json, version, updated_at_ms)
+        VALUES (?1, 'outbound', 'local', NULL, NULL, ?2, 1, 1)
+        """,
+        [legacy_id, LemonRuntime.DB.encode_json!(legacy_record)]
+      )
 
     for method <- ~w(GetTask CancelTask SubscribeToTask) do
       response = rpc(method, %{"id" => legacy_id})

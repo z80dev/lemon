@@ -492,7 +492,7 @@ defmodule LemonControlPlane.A2A.RunnerTest do
            }
 
     assert %{state: "TASK_STATE_WORKING"} = A2AStore.get_task(task_id)
-    Store.delete(:a2a_tasks, task_id)
+    LemonRuntime.DB.exec("DELETE FROM a2a_tasks WHERE task_id = ?1", [task_id])
   end
 
   test "default inbound peer runs cannot call kanban; an explicit peer allow-list entry can" do
@@ -618,9 +618,13 @@ defmodule LemonControlPlane.A2A.RunnerTest do
     end
 
     Store.delete(:runs, run_id)
-    Store.delete(:a2a_tasks, task_id)
-    Store.delete(:a2a_messages, message_id)
-    Store.delete(:a2a_contexts, {:inbound, "local", context_id})
+    LemonRuntime.DB.exec("DELETE FROM a2a_tasks WHERE task_id = ?1", [task_id])
+    LemonRuntime.DB.exec("DELETE FROM a2a_messages WHERE message_id = ?1", [message_id])
+
+    LemonRuntime.DB.exec(
+      "DELETE FROM a2a_contexts WHERE direction = 'inbound' AND peer_id = 'local' AND context_id = ?1",
+      [context_id]
+    )
   end
 
   defp restore_env(app, key, nil), do: Application.delete_env(app, key)

@@ -4,7 +4,6 @@ defmodule LemonControlPlane.Methods.SmsInboxClearTest do
   alias LemonControlPlane.Methods.{Registry, SmsInboxClear}
 
   @inbox :"Elixir.LemonGateway.Sms.Inbox"
-  @tables [:sms_inbox, :sms_inbox_reservation]
 
   setup do
     if Process.whereis(Registry) == nil, do: start_supervised!(Registry)
@@ -16,9 +15,7 @@ defmodule LemonControlPlane.Methods.SmsInboxClearTest do
   end
 
   defp clear_tables do
-    for table <- @tables,
-        {k, _} <- LemonCore.Store.list(table),
-        do: LemonCore.Store.delete(table, k)
+    LemonRuntime.DB.truncate_tables!(["sms_inbox", "sms_inbox_reservations"])
   end
 
   test "is an admin-only registered method" do

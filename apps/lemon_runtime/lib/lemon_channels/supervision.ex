@@ -44,7 +44,7 @@ defmodule LemonChannels.Supervision do
   def bind_run(run_id, session_key, target) do
     with :ok <- valid_scope(run_id, session_key),
          {:ok, target} <- SupervisionNotice.target(target) do
-      SupervisionStore.bind(LemonCore.Store, run_id, %{session_key: session_key, target: target})
+      SupervisionStore.bind(LemonRuntime.DB, run_id, %{session_key: session_key, target: target})
     end
   end
 
@@ -59,7 +59,7 @@ defmodule LemonChannels.Supervision do
   @spec target_for_run(binary(), binary()) :: {:ok, target()} | :none | {:error, atom()}
   def target_for_run(run_id, session_key) do
     with :ok <- valid_scope(run_id, session_key) do
-      lookup_target(LemonCore.Store, run_id, session_key)
+      lookup_target(LemonRuntime.DB, run_id, session_key)
     end
   end
 
@@ -75,7 +75,7 @@ defmodule LemonChannels.Supervision do
   def notify(target, notice) do
     with {:ok, target} <- SupervisionNotice.target(target),
          {:ok, identity, text} <- SupervisionNotice.render(notice),
-         {:ok, _record} <- admit_notice(LemonCore.Store, target, identity, text) do
+         {:ok, _record} <- admit_notice(LemonRuntime.DB, target, identity, text) do
       case call(__MODULE__, {:notify, target, identity, text}) do
         {:error, :supervision_unavailable} = error ->
           # If restart raced admission, its initial scan may have missed us.
@@ -100,7 +100,7 @@ defmodule LemonChannels.Supervision do
   @spec status(map() | tuple()) :: {:ok, map()} | :none | {:error, atom()}
   def status(notice) do
     with {:ok, identity} <- SupervisionNotice.identity(notice) do
-      notice_status(LemonCore.Store, identity)
+      notice_status(LemonRuntime.DB, identity)
     end
   end
 
@@ -114,7 +114,7 @@ defmodule LemonChannels.Supervision do
   @impl true
   def init(opts) do
     state = %{
-      store: Keyword.get(opts, :store, LemonCore.Store),
+      store: Keyword.get(opts, :db, Keyword.get(opts, :store, LemonRuntime.DB)),
       enqueue: Keyword.get(opts, :enqueue, &LemonChannels.Outbox.enqueue/1),
       retry_ms: Keyword.get(opts, :retry_ms, 1_000),
       receipt_timeout_ms: Keyword.get(opts, :receipt_timeout_ms, 60_000),
@@ -349,7 +349,6 @@ defmodule LemonChannels.Supervision do
       {:ok, nil} -> origin_target(session_key)
       {:ok, %{session_key: ^session_key, target: target}} -> SupervisionNotice.target(target)
       {:ok, %{session_key: _}} -> {:error, :session_mismatch}
-      {:ok, _} -> {:error, :invalid_binding}
       _ -> {:error, :store_unavailable}
     end
   end

@@ -45,9 +45,12 @@ defmodule LemonChannels.Adapters.Discord.Transport do
     InboundMessage,
     ProjectBindingStore,
     ResumeToken,
+    RuntimeCache,
     SessionKey,
-    Store
+    Sqlite
   }
+
+  alias LemonRuntime.DB
 
   alias Nostrum.Api.{ApplicationCommand, Interaction, Message, Thread, Webhook}
 
@@ -560,48 +563,96 @@ defmodule LemonChannels.Adapters.Discord.Transport do
   # unreadable receipt, or a claim whose write outcome is unknown, never
   # admits the message: replaying a delivered message would submit it twice.
   defp check_and_mark_persistent_dedupe(inbound, key, state) do
+    ensure_discord_dedupe_sweep()
     store_key = persistent_dedupe_key(inbound, key)
-    receipt = %{"inserted_at_ms" => Event.now_ms()}
-    ref = %{memory_key: key, persistent_key: store_key, receipt: receipt}
+    now_ms = Event.now_ms()
+    receipt = %{"inserted_at_ms" => now_ms}
+    receipt_json = DB.encode_json!(receipt)
+    expires_at_ms = now_ms + state.dedupe_ttl_ms
 
-    case Store.put_new(:idempotency, store_key, receipt) do
-      :ok ->
+    ref = %{
+      memory_key: key,
+      persistent_key: store_key,
+      receipt: receipt,
+      receipt_json: receipt_json
+    }
+
+    case safe_discord_db(fn ->
+           DB.exec_changes(
+             """
+             INSERT OR IGNORE INTO discord_dedupe (dedupe_key, value_json, expires_at_ms)
+             VALUES (?1, ?2, ?3)
+             """,
+             [store_key, receipt_json, expires_at_ms]
+           )
+         end) do
+      {:ok, 1} ->
         {:new, ref}
 
-      {:error, :exists} ->
+      {:ok, 0} ->
         renew_expired_dedupe(store_key, ref, state)
 
       {:error, _reason} ->
         # The insert may have landed; nothing was submitted, so drop only our
         # own exact receipt.
-        _ = Store.compare_and_delete(:idempotency, store_key, receipt)
+        _ = delete_exact_discord_dedupe(store_key, receipt_json)
         :unavailable
     end
   end
 
-  defp renew_expired_dedupe(store_key, %{receipt: receipt} = ref, state) do
-    case Store.fetch(:idempotency, store_key) do
-      {:ok, %{"inserted_at_ms" => inserted_at_ms} = existing} when is_integer(inserted_at_ms) ->
-        cond do
-          receipt["inserted_at_ms"] - inserted_at_ms <= state.dedupe_ttl_ms ->
-            :seen
+  defp renew_expired_dedupe(
+         store_key,
+         %{receipt: receipt, receipt_json: receipt_json} = ref,
+         state
+       ) do
+    expires_at_ms = receipt["inserted_at_ms"] + state.dedupe_ttl_ms
 
-          Store.compare_and_swap(:idempotency, store_key, existing, receipt) == :ok ->
-            {:new, ref}
+    case safe_discord_db(fn ->
+           DB.transaction(fn conn ->
+             case Sqlite.query_one(
+                    conn,
+                    "SELECT value_json FROM discord_dedupe WHERE dedupe_key = ?1",
+                    [store_key]
+                  ) do
+               {:ok, [existing_json]} ->
+                 case DB.decode_json(existing_json) do
+                   {:ok, %{"inserted_at_ms" => inserted_at_ms}}
+                   when is_integer(inserted_at_ms) ->
+                     cond do
+                       receipt["inserted_at_ms"] - inserted_at_ms <= state.dedupe_ttl_ms ->
+                         :seen
 
-          true ->
-            :seen
-        end
+                       true ->
+                         case Sqlite.exec_changes(
+                                conn,
+                                """
+                                UPDATE discord_dedupe
+                                SET value_json = ?1, expires_at_ms = ?2
+                                WHERE dedupe_key = ?3 AND value_json = ?4
+                                """,
+                                [receipt_json, expires_at_ms, store_key, existing_json]
+                              ) do
+                           {:ok, 1} -> {:new, ref}
+                           _ -> :seen
+                         end
+                     end
 
-      {:ok, nil} ->
-        # Released after a retry-safe failure; claim again on redelivery.
-        :unavailable
+                   _ ->
+                     :seen
+                 end
 
-      {:ok, _unknown_receipt} ->
-        :seen
+               {:ok, nil} ->
+                 # Released after a retry-safe failure; claim again on redelivery.
+                 :unavailable
 
-      {:error, _reason} ->
-        :unavailable
+               {:error, _reason} ->
+                 :unavailable
+             end
+           end)
+         end) do
+      {:new, _} = claimed -> claimed
+      :seen -> :seen
+      _ -> :unavailable
     end
   end
 
@@ -634,15 +685,121 @@ defmodule LemonChannels.Adapters.Discord.Transport do
 
   defp forget_submission_dedupe(refs) do
     Enum.each(refs, fn
+      %{memory_key: memory_key, persistent_key: persistent_key, receipt_json: receipt_json} ->
+        _ = Ets.forget(@dedupe_table, memory_key)
+        _ = delete_exact_discord_dedupe(persistent_key, receipt_json)
+
       %{memory_key: memory_key, persistent_key: persistent_key, receipt: receipt} ->
         _ = Ets.forget(@dedupe_table, memory_key)
-        _ = Store.compare_and_delete(:idempotency, persistent_key, receipt)
+        _ = delete_exact_discord_dedupe(persistent_key, DB.encode_json!(receipt))
 
       _ ->
         :ok
     end)
 
     :ok
+  end
+
+  defp delete_exact_discord_dedupe(dedupe_key, receipt_json) do
+    safe_discord_db(fn ->
+      DB.exec(
+        "DELETE FROM discord_dedupe WHERE dedupe_key = ?1 AND value_json = ?2",
+        [dedupe_key, receipt_json]
+      )
+    end)
+  end
+
+  defp fetch_discord_selected_resume(session_key) do
+    case safe_discord_db(fn ->
+           DB.query_one(
+             "SELECT resume_json FROM channel_selected_resumes WHERE channel = 'discord' AND scope_key = ?1",
+             [session_key]
+           )
+         end) do
+      {:ok, nil} ->
+        {:ok, nil}
+
+      {:ok, [json]} ->
+        case DB.decode_json(json) do
+          {:ok, %{"__type__" => "resume_token", "engine" => engine, "value" => value}} ->
+            {:ok, %ResumeToken{engine: engine, value: value}}
+
+          {:ok, other} ->
+            {:ok, other}
+
+          {:error, _} ->
+            {:ok, nil}
+        end
+
+      {:error, reason} ->
+        {:error, reason}
+    end
+  end
+
+  defp put_discord_selected_resume(session_key, %ResumeToken{engine: engine, value: value}) do
+    now = System.system_time(:millisecond)
+    json = DB.encode_json!(%{"__type__" => "resume_token", "engine" => engine, "value" => value})
+
+    safe_discord_db(fn ->
+      DB.exec(
+        """
+        INSERT INTO channel_selected_resumes (channel, scope_key, resume_json, updated_at_ms)
+        VALUES ('discord', ?1, ?2, ?3)
+        ON CONFLICT(channel, scope_key) DO UPDATE SET
+          resume_json = excluded.resume_json,
+          updated_at_ms = excluded.updated_at_ms
+        """,
+        [session_key, json, now]
+      )
+    end)
+  end
+
+  defp delete_discord_selected_resume(session_key) do
+    safe_discord_db(fn ->
+      DB.exec(
+        "DELETE FROM channel_selected_resumes WHERE channel = 'discord' AND scope_key = ?1",
+        [session_key]
+      )
+    end)
+  end
+
+  defp ensure_discord_dedupe_sweep do
+    with pid when is_pid(pid) <- GenServer.whereis(DB) do
+      cache_key = {:lemon_db_sweep, pid, :discord_dedupe_ttl}
+
+      if safe_discord_cache_get(cache_key) != true do
+        _ =
+          DB.register_sweep(DB, :discord_dedupe_ttl, &DB.sweep_expired(&1, "discord_dedupe", &2))
+
+        safe_discord_cache_put(cache_key, true)
+      end
+    end
+
+    :ok
+  rescue
+    _ -> :ok
+  catch
+    :exit, _ -> :ok
+  end
+
+  defp safe_discord_cache_get(key) do
+    RuntimeCache.get(key)
+  rescue
+    ArgumentError -> nil
+  end
+
+  defp safe_discord_cache_put(key, value) do
+    RuntimeCache.put(key, value)
+  rescue
+    ArgumentError -> :ok
+  end
+
+  defp safe_discord_db(fun) do
+    fun.()
+  rescue
+    _ -> {:error, :store_unavailable}
+  catch
+    :exit, _ -> {:error, :store_unavailable}
   end
 
   defp handle_inbound_message(state, inbound) do
@@ -796,9 +953,9 @@ defmodule LemonChannels.Adapters.Discord.Transport do
     # unreadable selection is kept and the submission rejected, never dropped.
     meta =
       if is_nil(meta[:resume]) do
-        case LemonCore.Store.fetch(:discord_selected_resume, session_key) do
+        case fetch_discord_selected_resume(session_key) do
           {:ok, %ResumeToken{engine: "lemon"} = resume} ->
-            _ = LemonCore.Store.delete(:discord_selected_resume, session_key)
+            _ = delete_discord_selected_resume(session_key)
             Map.put(meta, :resume, resume)
 
           {:ok, _none_or_vendor} ->
@@ -1424,7 +1581,7 @@ defmodule LemonChannels.Adapters.Discord.Transport do
 
         # Clear state
         _ = safe_delete_chat_state(session_key)
-        _ = LemonCore.Store.delete(:discord_selected_resume, session_key)
+        _ = delete_discord_selected_resume(session_key)
         _ = ModelPolicyAdapter.delete_session_model_override(session_key)
 
         project = extract_project_info(project_result)
@@ -1723,7 +1880,7 @@ defmodule LemonChannels.Adapters.Discord.Transport do
         {n, _} when n >= 1 and n <= length(sessions) ->
           case Enum.at(sessions, n - 1).resume do
             %ResumeToken{engine: "lemon"} = resume ->
-              LemonCore.Store.put(:discord_selected_resume, session_key, resume)
+              put_discord_selected_resume(session_key, resume)
 
               respond_ephemeral(
                 interaction,
@@ -1748,7 +1905,7 @@ defmodule LemonChannels.Adapters.Discord.Transport do
             _ ->
               case ResumeSelection.resolve_resume_selector(selector, sessions) do
                 %ResumeToken{engine: "lemon"} = resume ->
-                  LemonCore.Store.put(:discord_selected_resume, session_key, resume)
+                  put_discord_selected_resume(session_key, resume)
 
                   respond_ephemeral(
                     interaction,

@@ -4,7 +4,7 @@ defmodule LemonChannels.TargetDirectoryTest do
   alias LemonChannels.Discord.KnownTargetStore, as: DiscordKnownTargetStore
   alias LemonChannels.TargetDirectory
   alias LemonChannels.Telegram.KnownTargetStore, as: TelegramKnownTargetStore
-  alias LemonCore.Store
+  alias LemonRuntime.DB
 
   setup do
     clear_known_targets()
@@ -59,10 +59,6 @@ defmodule LemonChannels.TargetDirectoryTest do
   end
 
   defp clear_known_targets do
-    TelegramKnownTargetStore.list()
-    |> Enum.each(fn {key, _value} -> Store.delete(:telegram_known_targets, key) end)
-
-    DiscordKnownTargetStore.list()
-    |> Enum.each(fn {key, _value} -> Store.delete(:discord_known_targets, key) end)
+    DB.truncate_tables!(["channel_known_targets"])
   end
 end

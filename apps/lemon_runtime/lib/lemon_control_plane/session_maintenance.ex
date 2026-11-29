@@ -4,17 +4,23 @@ defmodule LemonControlPlane.SessionMaintenance do
   require Logger
 
   alias CodingAgent.ControlPlaneProvider
-  alias LemonCore.Store
+  alias LemonCore.{RuntimeCache, Sqlite}
+  alias LemonRuntime.DB
 
-  @table :session_maintenance_previews
-  @index_table :session_maintenance_preview_index
-  @index_key :retained
+  @table "session_maintenance_previews"
+  @sweep_id :session_maintenance_previews_ttl
   # Operator-surface policy: ten-minute, single-use previews; at most 32 private
   # plans of 8 MiB each. Display bounds never truncate the authorized plan.
   @ttl_ms 600_000
   @max_previews 32
   @max_plan_bytes 8 * 1024 * 1024
   @display_limit 100
+
+  @doc "Registers the periodic SQL TTL sweep for `session_maintenance_previews`."
+  @spec register_sweeps(DB.server()) :: :ok
+  def register_sweeps(db \\ DB) do
+    ensure_sweep(db)
+  end
 
   def maintenance(opts) do
     cutoff = Keyword.get(opts, :older_than_ms)
@@ -45,81 +51,74 @@ defmodule LemonControlPlane.SessionMaintenance do
   end
 
   defp retain(provider, cutoff, plan) do
+    ensure_sweep(DB)
+
     locked(fn ->
-      owner = Process.whereis(Store)
+      owner = Process.whereis(DB)
       now = System.system_time(:millisecond)
 
-      with true <- is_pid(owner),
-           {:ok, index} <- fetch_index(owner),
-           {:ok, kept} <- trim_index(index, owner, now) do
+      with true <- is_pid(owner) do
+        owner_tag = owner_token(owner)
         token = Base.url_encode64(:crypto.strong_rand_bytes(32), padding: false)
+        expires_at_ms = now + @ttl_ms
+        sequence = System.unique_integer([:positive, :monotonic])
 
         entry = %{
           provider: provider,
           older_than_ms: cutoff,
           plan: plan,
           store_owner: owner,
-          expires_at_ms: now + @ttl_ms,
-          sequence: System.unique_integer([:positive, :monotonic])
+          expires_at_ms: expires_at_ms,
+          sequence: sequence
         }
 
-        # Index first: even an ambiguous write cannot leave an unindexed plan.
-        metadata = Map.take(entry, [:store_owner, :expires_at_ms, :sequence])
+        preview_json = encode_entry(entry)
 
-        with :ok <- write_index(owner, Map.put(kept, token, metadata)),
-             :ok <- Store.put(owner, @table, token, entry, durable: true),
-             true <- Process.whereis(Store) == owner do
-          {:ok, token}
-        else
-          _ -> {:error, :maintenance_unavailable}
+        case safe_db(fn ->
+               DB.write_durable(owner, fn conn ->
+                 with :ok <-
+                        Sqlite.exec(
+                          conn,
+                          "DELETE FROM #{@table} WHERE expires_at_ms <= ?1 OR session_key != ?2",
+                          [now, owner_tag]
+                        ),
+                      :ok <-
+                        Sqlite.exec(
+                          conn,
+                          """
+                          DELETE FROM #{@table}
+                          WHERE token NOT IN (
+                            SELECT token FROM #{@table}
+                            WHERE session_key = ?1
+                            ORDER BY version DESC
+                            LIMIT ?2
+                          )
+                          """,
+                          [owner_tag, @max_previews - 1]
+                        ),
+                      :ok <-
+                        Sqlite.exec(
+                          conn,
+                          """
+                          INSERT INTO #{@table} (token, session_key, preview_json, version, expires_at_ms)
+                          VALUES (?1, ?2, ?3, ?4, ?5)
+                          """,
+                          [token, owner_tag, preview_json, sequence, expires_at_ms]
+                        ) do
+                   :ok
+                 end
+               end)
+             end) do
+          :ok ->
+            if Process.whereis(DB) == owner,
+              do: {:ok, token},
+              else: {:error, :maintenance_unavailable}
+
+          _ ->
+            {:error, :maintenance_unavailable}
         end
       else
         _ -> {:error, :maintenance_unavailable}
-      end
-    end)
-  end
-
-  defp fetch_index(owner) do
-    case Store.fetch(owner, @index_table, @index_key) do
-      {:ok, index} when is_map(index) ->
-        {:ok, index}
-
-      {:ok, nil} ->
-        # Legacy previews share this table but lack index entries. They are
-        # invalid across a Store restart; clear only their keys at first use.
-        with {:ok, keys} <- Store.fetch_keys(owner, @table),
-             :ok <- evict(keys, owner),
-             :ok <- write_index(owner, %{}),
-             do: {:ok, %{}}
-
-      _ ->
-        {:error, :maintenance_unavailable}
-    end
-  end
-
-  defp write_index(owner, index),
-    do: Store.put(owner, @index_table, @index_key, index, durable: true)
-
-  defp trim_index(index, owner, now) do
-    newest =
-      for {token, %{store_owner: ^owner, expires_at_ms: expiry, sequence: seq}} <- index,
-          expiry > now,
-          do: {seq, token}
-
-    kept =
-      newest
-      |> Enum.sort(:desc)
-      |> Enum.take(@max_previews - 1)
-      |> Map.new(fn {_seq, token} -> {token, Map.fetch!(index, token)} end)
-
-    with :ok <- evict(Map.keys(index) -- Map.keys(kept), owner), do: {:ok, kept}
-  end
-
-  defp evict(tokens, owner) do
-    Enum.reduce_while(tokens, :ok, fn token, :ok ->
-      case Store.delete(owner, @table, token, durable: true) do
-        :ok -> {:cont, :ok}
-        _ -> {:halt, {:error, :maintenance_unavailable}}
       end
     end)
   end
@@ -145,29 +144,91 @@ defmodule LemonControlPlane.SessionMaintenance do
 
   defp consume(cutoff, token) do
     locked(fn ->
-      with owner when is_pid(owner) <- Process.whereis(Store),
-           {:ok, index} <- fetch_index(owner),
-           true <- Map.has_key?(index, token),
-           {:ok, entry} when is_map(entry) <- Store.fetch(owner, @table, token),
-           # Consume durably before dispatch; never execute after an unknown write.
-           :ok <- Store.compare_and_delete(owner, @table, token, entry, durable: true),
-           :ok <- write_index(owner, Map.delete(index, token)) do
-        if entry[:older_than_ms] == cutoff and
-             entry[:provider] == ControlPlaneProvider.provider() and
-             entry[:store_owner] == Process.whereis(Store) and
-             is_integer(entry[:expires_at_ms]) and
-             entry.expires_at_ms > System.system_time(:millisecond) do
-          {:ok, entry}
-        else
-          {:error, :confirmation_mismatch}
+      with owner when is_pid(owner) <- Process.whereis(DB) do
+        owner_tag = owner_token(owner)
+        now = System.system_time(:millisecond)
+
+        case safe_db(fn ->
+               DB.write_durable(owner, fn conn ->
+                 case Sqlite.query_one(
+                        conn,
+                        "SELECT preview_json, session_key, expires_at_ms FROM #{@table} WHERE token = ?1",
+                        [token]
+                      ) do
+                   {:ok, nil} ->
+                     {:error, :confirmation_mismatch}
+
+                   {:ok, [preview_json, session_key, expires_at_ms]} ->
+                     # Consume durably before dispatch; never execute after an unknown write.
+                     case Sqlite.exec_changes(
+                            conn,
+                            "DELETE FROM #{@table} WHERE token = ?1",
+                            [token]
+                          ) do
+                       {:ok, 1} ->
+                         {:ok, preview_json, session_key, expires_at_ms}
+
+                       {:ok, 0} ->
+                         {:error, :confirmation_mismatch}
+
+                       {:error, _} ->
+                         {:error, :maintenance_unavailable}
+                     end
+
+                   {:error, _} ->
+                     {:error, :maintenance_unavailable}
+                 end
+               end)
+             end) do
+          {:ok, preview_json, session_key, expires_at_ms} ->
+            with {:ok, entry} <- decode_entry(preview_json),
+                 true <- session_key == owner_tag,
+                 true <- entry[:older_than_ms] == cutoff,
+                 true <- entry[:provider] == ControlPlaneProvider.provider(),
+                 true <- entry[:store_owner] == Process.whereis(DB),
+                 true <- is_integer(expires_at_ms) and expires_at_ms > now,
+                 true <- is_integer(entry[:expires_at_ms]) and entry.expires_at_ms > now do
+              {:ok, entry}
+            else
+              _ -> {:error, :confirmation_mismatch}
+            end
+
+          {:error, :confirmation_mismatch} ->
+            {:error, :confirmation_mismatch}
+
+          _ ->
+            {:error, :maintenance_unavailable}
         end
       else
-        false -> {:error, :confirmation_mismatch}
-        {:ok, nil} -> {:error, :confirmation_mismatch}
-        {:error, :mismatch} -> {:error, :confirmation_mismatch}
         _ -> {:error, :maintenance_unavailable}
       end
     end)
+  end
+
+  defp encode_entry(entry) do
+    DB.encode_json!(%{
+      "older_than_ms" => entry.older_than_ms,
+      "provider" => Atom.to_string(entry.provider),
+      "expires_at_ms" => entry.expires_at_ms,
+      "sequence" => entry.sequence,
+      "_etf" => entry |> :erlang.term_to_binary() |> Base.encode64()
+    })
+  end
+
+  defp decode_entry(json) when is_binary(json) do
+    with {:ok, %{"_etf" => encoded}} when is_binary(encoded) <- DB.decode_json(json),
+         {:ok, bin} <- Base.decode64(encoded),
+         %{} = entry <- :erlang.binary_to_term(bin, [:safe]) do
+      {:ok, entry}
+    else
+      _ -> {:error, :invalid_preview}
+    end
+  rescue
+    ArgumentError -> {:error, :invalid_preview}
+  end
+
+  defp owner_token(pid) when is_pid(pid) do
+    pid |> :erlang.term_to_binary() |> Base.encode64()
   end
 
   defp finish(report, result, success?) when is_map(result) do
@@ -283,5 +344,42 @@ defmodule LemonControlPlane.SessionMaintenance do
       :aborted -> {:error, :maintenance_unavailable}
       result -> result
     end
+  end
+
+  defp ensure_sweep(db) do
+    with pid when is_pid(pid) <- GenServer.whereis(db) do
+      cache_key = {:lemon_db_sweep, pid, @sweep_id}
+
+      if safe_cache_get(cache_key) != true do
+        _ = DB.register_sweep(db, @sweep_id, &DB.sweep_expired(&1, @table, &2))
+        safe_cache_put(cache_key, true)
+      end
+    end
+
+    :ok
+  rescue
+    _ -> :ok
+  catch
+    :exit, _ -> :ok
+  end
+
+  defp safe_cache_get(key) do
+    RuntimeCache.get(key)
+  rescue
+    ArgumentError -> nil
+  end
+
+  defp safe_cache_put(key, value) do
+    RuntimeCache.put(key, value)
+  rescue
+    ArgumentError -> :ok
+  end
+
+  defp safe_db(fun) do
+    fun.()
+  rescue
+    _ -> {:error, :maintenance_unavailable}
+  catch
+    :exit, _ -> {:error, :maintenance_unavailable}
   end
 end

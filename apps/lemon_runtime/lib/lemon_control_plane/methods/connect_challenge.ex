@@ -114,7 +114,7 @@ defmodule LemonControlPlane.Methods.ConnectChallenge do
   defp verify_challenge(challenge, ctx) do
     # A restricted enrollment connection may exchange only the challenge issued
     # for its own invite, not another node's challenge.
-    with {:ok, info} <- LemonCore.Store.fetch(:node_challenges, challenge),
+    with {:ok, info} <- NodeStore.fetch_challenge(challenge),
          true <- challenge_owned?(info, ctx) do
       consume_challenge(challenge)
     else

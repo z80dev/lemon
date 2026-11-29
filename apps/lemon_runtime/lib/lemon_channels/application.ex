@@ -8,8 +8,6 @@ defmodule LemonChannels.Application do
   entrypoints a `LemonChannels.Plugin` author uses to bring an adapter online.
   """
 
-  alias LemonChannels.Telegram.KnownTargetStore
-
   @doc false
   def child_spec(opts) do
     %{
@@ -57,10 +55,6 @@ defmodule LemonChannels.Application do
     ]
 
     opts = [strategy: :one_for_one, name: LemonChannels.Supervisor]
-
-    # Channels own their store tables: the store does not know Telegram
-    # exists, so we ask it to mirror our hot index into its read cache.
-    LemonCore.Store.register_cached_table(KnownTargetStore.table())
 
     :ok =
       LemonCore.SessionLifecycle.Participant.register(:channels, LemonChannels.SessionParticipant,

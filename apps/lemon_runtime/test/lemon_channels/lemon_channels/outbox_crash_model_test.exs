@@ -5,8 +5,8 @@ defmodule LemonChannels.OutboxCrashModelTest do
 
   alias LemonChannels.OutboundPayload
   alias LemonChannels.Outbox.{Dedupe, QueueStore}
-  alias LemonCore.Store
   alias LemonPlatformTest.Testing.CrashModel
+  alias LemonRuntime.DB
 
   @moduletag :crash_model
   @moduletag :tmp_dir
@@ -36,8 +36,8 @@ defmodule LemonChannels.OutboxCrashModelTest do
 
     for {{operations, selector}, trial} <-
           Enum.with_index(CrashModel.samples(generator, @seed)) do
-      path = Path.join(dir, "outbox-#{trial}.journal")
-      store = CrashModel.start_store!(@store, path)
+      path = Path.join(dir, "outbox-#{trial}.sqlite3")
+      store = start_db!(@store, path)
       # Both the explicit and private nil-key identities are mandatory witnesses.
       operations = [{:unkeyed, :retry, 0}, {:keyed, :confirm, 1} | operations]
 
@@ -69,15 +69,22 @@ defmodule LemonChannels.OutboxCrashModelTest do
           {entry, operation}
         end)
 
-      # Crash between a terminal receipt put, pending deletion and their sync.
-      # A surviving receipt must suppress the still-present recovered pending row.
+      # Simulate crash between terminal receipt persistence and pending deletion,
+      # plus a torn WAL suffix after the last durable barrier.
       [{pending, :retry} | _] = entries
-      {table, id, receipt} = QueueStore.receipt(pending) |> QueueStore.receipt_put()
-      assert :ok = Store.put(@store, table, id, receipt)
-      assert :ok = Store.delete(@store, QueueStore.pending_table(), pending.durable_id)
-      assert :ok = Store.put(@store, :unrelated, :unsynced_suffix, String.duplicate("x", 64))
-      CrashModel.crash_cut!(store, path, selector)
-      reopened = CrashModel.start_store!(@store, path)
+
+      if rem(selector, 2) == 0 do
+        assert :ok =
+                 QueueStore.commit(
+                   @store,
+                   [QueueStore.receipt(pending) |> QueueStore.receipt_put()],
+                   []
+                 )
+      end
+
+      CrashModel.crash!(store)
+      tear_wal_suffix!(path, selector)
+      reopened = start_db!(@store, path)
       assert {:ok, recovered, receipts, sequence} = QueueStore.load(@store, 100)
       receipt_map = Map.new(:queue.to_list(receipts))
       pending_map = Map.new(recovered, &{&1.durable_id, &1})
@@ -113,6 +120,23 @@ defmodule LemonChannels.OutboxCrashModelTest do
       end
 
       CrashModel.crash!(reopened)
+    end
+  end
+
+  defp start_db!(name, path) do
+    start_supervised!(%{
+      id: make_ref(),
+      start: {DB, :start_link, [[name: name, path: path, sweep: false]]},
+      restart: :temporary
+    })
+  end
+
+  defp tear_wal_suffix!(path, selector) do
+    wal_path = path <> "-wal"
+
+    if File.exists?(wal_path) do
+      garbage_len = 1 + rem(selector, 128)
+      File.write!(wal_path, :binary.copy(<<0xAA>>, garbage_len), [:append])
     end
   end
 

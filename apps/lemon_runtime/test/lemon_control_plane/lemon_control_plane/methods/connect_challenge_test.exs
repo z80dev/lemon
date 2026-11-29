@@ -13,35 +13,13 @@ defmodule LemonControlPlane.Methods.ConnectChallengeTest do
     # Clean up stores after each test
     on_exit(fn ->
       try do
-        # Clean up node pairing stores
-        LemonCore.Store.list(:nodes_pairing)
-        |> Enum.each(fn {k, _} ->
-          LemonCore.Store.delete(:nodes_pairing, k)
-        end)
-
-        LemonCore.Store.list(:nodes_pairing_by_code)
-        |> Enum.each(fn {k, _} ->
-          LemonCore.Store.delete(:nodes_pairing_by_code, k)
-        end)
-
-        LemonCore.Store.list(:node_challenges)
-        |> Enum.each(fn {k, _} ->
-          LemonCore.Store.delete(:node_challenges, k)
-        end)
-
-        LemonCore.Store.list(:nodes_registry)
-        |> Enum.each(fn {k, _} ->
-          LemonCore.Store.delete(:nodes_registry, k)
-        end)
-
-        LemonCore.Store.list(:nodes_by_name)
-        |> Enum.each(fn {k, _} -> LemonCore.Store.delete(:nodes_by_name, k) end)
-
-        LemonCore.Store.list(:session_tokens)
-        |> Enum.each(fn {k, _} -> LemonCore.Store.delete(:session_tokens, k) end)
-
-        LemonCore.Store.list(:session_token_heads)
-        |> Enum.each(fn {k, _} -> LemonCore.Store.delete(:session_token_heads, k) end)
+        LemonRuntime.DB.truncate_tables!([
+          "nodes_pairing",
+          "node_challenges",
+          "nodes_registry",
+          "session_tokens",
+          "session_token_heads"
+        ])
       rescue
         _ -> :ok
       end
@@ -199,7 +177,7 @@ defmodule LemonControlPlane.Methods.ConnectChallengeTest do
     test "expired node challenge returns error" do
       expired_challenge = "expired-node-challenge-456"
 
-      LemonCore.Store.put(:node_challenges, expired_challenge, %{
+      NodeStore.put_challenge(expired_challenge, %{
         node_id: "node-456",
         node_name: "Old Node",
         expires_at_ms: System.system_time(:millisecond) - 1000
@@ -211,7 +189,7 @@ defmodule LemonControlPlane.Methods.ConnectChallengeTest do
       assert {:unauthorized, "Challenge expired"} = error
 
       # Challenge should be cleaned up
-      assert LemonCore.Store.get(:node_challenges, expired_challenge) == nil
+      assert NodeStore.get_challenge(expired_challenge) == nil
     end
 
     test "expired seven-day session rotates on the same durable node and revokes older sessions" do
@@ -233,8 +211,7 @@ defmodule LemonControlPlane.Methods.ConnectChallengeTest do
       first_info = TokenStore.get_info(first["token"])
       assert first_info.expires_at_ms - first_info.issued_at_ms == 7 * 24 * 60 * 60 * 1_000
 
-      LemonCore.Store.put(
-        :session_tokens,
+      TokenStore.put_record(
         first["token"],
         Map.put(first_info, :expires_at_ms, System.system_time(:millisecond) - 1)
       )
@@ -296,10 +273,7 @@ defmodule LemonControlPlane.Methods.ConnectChallengeTest do
       # Clean up token store after each test
       on_exit(fn ->
         try do
-          LemonCore.Store.list(:session_tokens)
-          |> Enum.each(fn {k, _} ->
-            LemonCore.Store.delete(:session_tokens, k)
-          end)
+          LemonRuntime.DB.truncate_tables!(["session_tokens", "session_token_heads"])
         rescue
           _ -> :ok
         end
@@ -351,7 +325,7 @@ defmodule LemonControlPlane.Methods.ConnectChallengeTest do
       # Manually create an expired token
       expired_token = "expired-session-token-test"
 
-      LemonCore.Store.put(:session_tokens, expired_token, %{
+      TokenStore.put_record(expired_token, %{
         token: expired_token,
         identity: %{"type" => "node", "nodeId" => "node-expired"},
         issued_at_ms: System.system_time(:millisecond) - 1_000_000,

@@ -375,11 +375,10 @@ defmodule LemonChannels.Adapters.Email.WebhookTest do
       assert_receive {:email_submit_blocked, %RunRequest{run_id: run_id}, first_runner}
 
       digest = Base.encode16(:crypto.hash(:sha256, message_id), case: :lower)
-      first_entry = LemonCore.Store.get(:email_inbound_idempotency, digest)
+      first_entry = Webhook.get_idempotency(digest)
 
       assert :ok =
-               LemonCore.Store.put(
-                 :email_inbound_idempotency,
+               Webhook.put_idempotency(
                  digest,
                  Map.put(first_entry, "lease_expires_at_ms", 0)
                )
@@ -389,13 +388,13 @@ defmodule LemonChannels.Adapters.Email.WebhookTest do
 
       send(second_runner, {:release_email_submit, {:ok, run_id}})
       assert Task.await(second_task, 1_000).status == 202
-      accepted_entry = LemonCore.Store.get(:email_inbound_idempotency, digest)
+      accepted_entry = Webhook.get_idempotency(digest)
       assert accepted_entry["state"] == "accepted"
       refute accepted_entry["reservation_id"] == first_entry["reservation_id"]
 
       send(first_runner, {:release_email_submit, {:ok, run_id}})
       assert Task.await(first_task, 1_000).status == 503
-      assert LemonCore.Store.get(:email_inbound_idempotency, digest) == accepted_entry
+      assert Webhook.get_idempotency(digest) == accepted_entry
     end
 
     test "rejects a routable payload without a Message-ID before submission" do
@@ -477,9 +476,8 @@ defmodule LemonChannels.Adapters.Email.WebhookTest do
       assert_received {:routed, %RunRequest{} = first_request}
 
       digest = Base.encode16(:crypto.hash(:sha256, message_id), case: :lower)
-      table = :email_inbound_idempotency
-      receipt = LemonCore.Store.get(table, digest)
-      assert :ok = LemonCore.Store.put(table, digest, %{receipt | "state" => "rejected"})
+      receipt = Webhook.get_idempotency(digest)
+      assert :ok = Webhook.put_idempotency(digest, %{receipt | "state" => "rejected"})
 
       assert %{status: 202} = payload.(second_path) |> Webhook.handle_inbound()
       assert_received {:routed, %RunRequest{} = second_request}
@@ -495,7 +493,6 @@ defmodule LemonChannels.Adapters.Email.WebhookTest do
       route_to(AcceptingRouter)
       message_id = "provider-retry-drift@example.com"
       digest = Base.encode16(:crypto.hash(:sha256, message_id), case: :lower)
-      table = :email_inbound_idempotency
 
       payload = fn attempt, overrides ->
         authorized_payload(message_id)
@@ -510,8 +507,8 @@ defmodule LemonChannels.Adapters.Email.WebhookTest do
       assert %{status: 202} = payload.(1, %{}) |> Webhook.handle_inbound()
       assert_received {:routed, %RunRequest{} = first}
 
-      receipt = LemonCore.Store.get(table, digest)
-      assert :ok = LemonCore.Store.put(table, digest, %{receipt | "state" => "rejected"})
+      receipt = Webhook.get_idempotency(digest)
+      assert :ok = Webhook.put_idempotency(digest, %{receipt | "state" => "rejected"})
 
       assert %{status: 202} = payload.(2, %{}) |> Webhook.handle_inbound()
       assert_received {:routed, %RunRequest{} = retry}
@@ -524,8 +521,8 @@ defmodule LemonChannels.Adapters.Email.WebhookTest do
             {"from", "other@example.com"},
             {"text", "changed body"}
           ] do
-        receipt = LemonCore.Store.get(table, digest)
-        assert :ok = LemonCore.Store.put(table, digest, %{receipt | "state" => "rejected"})
+        receipt = Webhook.get_idempotency(digest)
+        assert :ok = Webhook.put_idempotency(digest, %{receipt | "state" => "rejected"})
         assert %{status: 202} = payload.(3, %{field => value}) |> Webhook.handle_inbound()
         assert_received {:routed, %RunRequest{} = changed}
 
@@ -539,7 +536,6 @@ defmodule LemonChannels.Adapters.Email.WebhookTest do
       route_to(AcceptingRouter)
       message_id = "attachment-semantics@example.com"
       digest = Base.encode16(:crypto.hash(:sha256, message_id), case: :lower)
-      table = :email_inbound_idempotency
       suffix = System.unique_integer([:positive])
       original_path = Path.join(System.tmp_dir!(), "email-original-#{suffix}")
       changed_path = Path.join(System.tmp_dir!(), "email-changed-#{suffix}")
@@ -565,8 +561,8 @@ defmodule LemonChannels.Adapters.Email.WebhookTest do
             {original_path, "other.txt", "text/plain"},
             {original_path, "notes.txt", "application/octet-stream"}
           ] do
-        receipt = LemonCore.Store.get(table, digest)
-        assert :ok = LemonCore.Store.put(table, digest, %{receipt | "state" => "rejected"})
+        receipt = Webhook.get_idempotency(digest)
+        assert :ok = Webhook.put_idempotency(digest, %{receipt | "state" => "rejected"})
         assert %{status: 202} = submit.(path, filename, content_type)
         assert_received {:routed, %RunRequest{} = changed}
 
@@ -634,16 +630,23 @@ defmodule LemonChannels.Adapters.Email.WebhookTest do
     assert conn.status == 403
     assert conn.resp_body == "forbidden"
     refute_received {:routed, _request}
-    assert LemonCore.Store.get(:email_inbound_idempotency, digest(message_id)) == nil
+    assert Webhook.get_idempotency(digest(message_id)) == nil
     assert thread_rows(:email_message_threads, [message_id]) == []
     assert thread_rows(:email_thread_state, thread_ids) == []
   end
 
-  defp thread_rows(table, ids) do
-    for {key, _value} <- LemonCore.Store.list(table),
-        id = if(is_tuple(key), do: elem(key, tuple_size(key) - 1), else: key),
-        id in ids,
-        do: key
+  defp thread_rows(:email_message_threads, ids) do
+    {:ok, rows} =
+      LemonRuntime.DB.query_all("SELECT message_id FROM email_message_threads", [])
+
+    for [key] <- rows, Enum.any?(ids, &String.contains?(key, &1)), do: key
+  end
+
+  defp thread_rows(:email_thread_state, ids) do
+    {:ok, rows} =
+      LemonRuntime.DB.query_all("SELECT thread_id FROM email_thread_states", [])
+
+    for [key] <- rows, Enum.any?(ids, &String.contains?(key, &1)), do: key
   end
 
   describe "sender allowlist" do

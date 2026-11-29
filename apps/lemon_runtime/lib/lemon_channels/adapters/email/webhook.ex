@@ -64,10 +64,39 @@ defmodule LemonChannels.Adapters.Email.Webhook do
   alias LemonChannels.Adapters.Email.SenderAuth
   alias LemonChannels.Runtime
   alias LemonChannels.SubmissionOutcome
-  alias LemonCore.Store
+  alias LemonCore.{RuntimeCache, Sqlite}
+  alias LemonRuntime.DB
 
   @idempotency_table :email_inbound_idempotency
+  @sql_table "email_inbound_idempotency"
+  @sweep_id :email_inbound_idempotency_ttl
+  @retention_ms 24 * 60 * 60 * 1000
   @reservation_lease_ms 60_000
+
+  @doc "Registers the periodic SQL TTL sweep for `email_inbound_idempotency`."
+  @spec register_sweeps(DB.server()) :: :ok
+  def register_sweeps(db \\ DB), do: ensure_sweep(db)
+
+  @doc false
+  def get_idempotency(key) when is_binary(key), do: store_get(DB, key)
+
+  @doc false
+  def put_idempotency(key, entry) when is_binary(key) and is_map(entry) do
+    ensure_sweep(DB)
+    expires_at_ms = System.system_time(:millisecond) + @retention_ms
+
+    DB.exec(
+      """
+      INSERT INTO #{@sql_table} (event_key, record_json, version, expires_at_ms)
+      VALUES (?1, ?2, 1, ?3)
+      ON CONFLICT(event_key) DO UPDATE SET
+        record_json = excluded.record_json,
+        version = #{@sql_table}.version + 1,
+        expires_at_ms = excluded.expires_at_ms
+      """,
+      [key, DB.encode_json!(entry), expires_at_ms]
+    )
+  end
 
   @impl true
   def authorized?(conn) do
@@ -206,7 +235,7 @@ defmodule LemonChannels.Adapters.Email.Webhook do
       "lease_expires_at_ms" => System.system_time(:millisecond) + @reservation_lease_ms
     }
 
-    case store.put_new(@idempotency_table, reservation.key, entry) do
+    case store_put_new(store, reservation.key, entry) do
       :ok ->
         {:new, reservation}
 
@@ -262,7 +291,7 @@ defmodule LemonChannels.Adapters.Email.Webhook do
        ) do
     store = store_module()
 
-    case store.get(@idempotency_table, key) do
+    case store_get(store, key) do
       %{} = existing ->
         if (existing["reservation_id"] || existing[:reservation_id]) == reservation_id do
           replacement =
@@ -270,7 +299,7 @@ defmodule LemonChannels.Adapters.Email.Webhook do
             |> Map.merge(updates)
             |> Map.put("updated_at_ms", System.system_time(:millisecond))
 
-          case store.compare_and_swap(@idempotency_table, key, existing, replacement) do
+          case store_compare_and_swap(store, key, existing, replacement) do
             :ok ->
               :ok
 
@@ -296,7 +325,7 @@ defmodule LemonChannels.Adapters.Email.Webhook do
   defp reclaim_or_duplicate(reservation, pending_entry) do
     store = store_module()
 
-    case store.get(@idempotency_table, reservation.key) do
+    case store_get(store, reservation.key) do
       %{} = existing ->
         state = existing["state"] || existing[:state]
 
@@ -305,8 +334,8 @@ defmodule LemonChannels.Adapters.Email.Webhook do
 
         if state == "rejected" or
              (state == "pending" and lease_expires_at_ms <= System.system_time(:millisecond)) do
-          case store.compare_and_swap(
-                 @idempotency_table,
+          case store_compare_and_swap(
+                 store,
                  reservation.key,
                  existing,
                  pending_entry
@@ -444,5 +473,108 @@ defmodule LemonChannels.Adapters.Email.Webhook do
   defp configured_token, do: Email.Config.webhook_token()
 
   defp store_module,
-    do: Application.get_env(:lemon_channels, :email_webhook_store, Store)
+    do: Application.get_env(:lemon_channels, :email_webhook_store, DB)
+
+  defp store_put_new(DB, key, entry) do
+    ensure_sweep(DB)
+    expires_at_ms = System.system_time(:millisecond) + @retention_ms
+
+    case DB.exec_changes(
+           """
+           INSERT OR IGNORE INTO #{@sql_table} (event_key, record_json, version, expires_at_ms)
+           VALUES (?1, ?2, 1, ?3)
+           """,
+           [key, DB.encode_json!(entry), expires_at_ms]
+         ) do
+      {:ok, 1} -> :ok
+      {:ok, 0} -> {:error, :exists}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  defp store_put_new(store, key, entry), do: store.put_new(@idempotency_table, key, entry)
+
+  defp store_get(DB, key) do
+    case DB.query_one("SELECT record_json FROM #{@sql_table} WHERE event_key = ?1", [key]) do
+      {:ok, [json]} ->
+        case DB.decode_json(json) do
+          {:ok, %{} = map} -> map
+          _ -> nil
+        end
+
+      _ ->
+        nil
+    end
+  end
+
+  defp store_get(store, key), do: store.get(@idempotency_table, key)
+
+  defp store_compare_and_swap(DB, key, existing, replacement) do
+    expires_at_ms = System.system_time(:millisecond) + @retention_ms
+
+    DB.transaction(fn conn ->
+      case Sqlite.query_one(
+             conn,
+             "SELECT record_json, version FROM #{@sql_table} WHERE event_key = ?1",
+             [key]
+           ) do
+        {:ok, [json, version]} ->
+          if DB.decode_json(json) == {:ok, existing} do
+            case Sqlite.exec_changes(
+                   conn,
+                   """
+                   UPDATE #{@sql_table}
+                   SET record_json = ?1, version = version + 1, expires_at_ms = ?2
+                   WHERE event_key = ?3 AND version = ?4
+                   """,
+                   [DB.encode_json!(replacement), expires_at_ms, key, version]
+                 ) do
+              {:ok, 1} -> :ok
+              {:ok, 0} -> {:error, :mismatch}
+              {:error, reason} -> {:error, reason}
+            end
+          else
+            {:error, :mismatch}
+          end
+
+        {:ok, nil} ->
+          {:error, :mismatch}
+
+        {:error, reason} ->
+          {:error, reason}
+      end
+    end)
+  end
+
+  defp store_compare_and_swap(store, key, existing, replacement),
+    do: store.compare_and_swap(@idempotency_table, key, existing, replacement)
+
+  defp ensure_sweep(db) do
+    with pid when is_pid(pid) <- GenServer.whereis(db) do
+      cache_key = {:lemon_db_sweep, pid, @sweep_id}
+
+      if safe_cache_get(cache_key) != true do
+        _ = DB.register_sweep(db, @sweep_id, &DB.sweep_expired(&1, @sql_table, &2))
+        safe_cache_put(cache_key, true)
+      end
+    end
+
+    :ok
+  rescue
+    _ -> :ok
+  catch
+    :exit, _ -> :ok
+  end
+
+  defp safe_cache_get(key) do
+    RuntimeCache.get(key)
+  rescue
+    ArgumentError -> nil
+  end
+
+  defp safe_cache_put(key, value) do
+    RuntimeCache.put(key, value)
+  rescue
+    ArgumentError -> :ok
+  end
 end

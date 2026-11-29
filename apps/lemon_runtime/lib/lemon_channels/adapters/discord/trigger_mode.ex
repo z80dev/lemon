@@ -1,11 +1,10 @@
 defmodule LemonChannels.Adapters.Discord.TriggerMode do
   @moduledoc false
 
-  alias LemonCore.Store
   alias LemonCore.ChatScope
+  alias LemonRuntime.DB
 
-  @chat_table :discord_chat_trigger_mode
-  @topic_table :discord_topic_trigger_mode
+  @channel "discord"
   @default_mode :mentions
 
   @spec resolve(String.t(), integer(), integer() | nil) :: %{
@@ -24,10 +23,10 @@ defmodule LemonChannels.Adapters.Discord.TriggerMode do
       when is_binary(account_id) and is_integer(chat_id) do
     topic =
       if is_integer(topic_id),
-        do: fetch_mode(@topic_table, {account_id, chat_id, topic_id}),
+        do: fetch_mode("topic", topic_scope_key(account_id, chat_id, topic_id)),
         else: {:ok, nil}
 
-    chat = fetch_mode(@chat_table, {account_id, chat_id})
+    chat = fetch_mode("chat", chat_scope_key(account_id, chat_id))
 
     {mode, source} =
       case {topic, chat} do
@@ -50,41 +49,84 @@ defmodule LemonChannels.Adapters.Discord.TriggerMode do
   def resolve(_account_id, _chat_id, _topic_id),
     do: %{mode: @default_mode, chat_mode: nil, topic_mode: nil, source: :default}
 
-  @spec set(ChatScope.t(), String.t(), :all | :mentions) :: :ok
+  @spec set(ChatScope.t(), String.t(), :all | :mentions) :: :ok | {:error, term()}
   def set(%ChatScope{} = scope, account_id, mode)
       when mode in [:all, :mentions] and is_binary(account_id) do
     if is_integer(scope.topic_id) do
-      set_topic_mode(account_id, scope.chat_id, scope.topic_id, mode)
+      set_mode("topic", topic_scope_key(account_id, scope.chat_id, scope.topic_id), mode)
     else
-      set_chat_mode(account_id, scope.chat_id, mode)
+      set_mode("chat", chat_scope_key(account_id, scope.chat_id), mode)
     end
   end
 
-  @spec clear_topic(String.t(), integer(), integer()) :: :ok
+  @spec clear_topic(String.t(), integer(), integer()) :: :ok | {:error, term()}
   def clear_topic(account_id, chat_id, topic_id)
       when is_binary(account_id) and is_integer(chat_id) and is_integer(topic_id) do
-    Store.delete(@topic_table, {account_id, chat_id, topic_id})
+    safe_db(fn ->
+      DB.exec(
+        "DELETE FROM channel_trigger_modes WHERE channel = ?1 AND scope_kind = 'topic' AND scope_key = ?2",
+        [@channel, topic_scope_key(account_id, chat_id, topic_id)]
+      )
+    end)
   end
 
-  defp fetch_mode(table, key) do
-    case Store.fetch(table, key) do
-      {:ok, %{mode: mode}} when mode in [:all, :mentions] -> {:ok, mode}
-      {:ok, mode} when mode in [:all, :mentions] -> {:ok, mode}
-      {:ok, _none} -> {:ok, nil}
-      {:error, _reason} = error -> error
+  defp fetch_mode(scope_kind, scope_key) do
+    case safe_db(fn ->
+           DB.query_one(
+             "SELECT mode_json FROM channel_trigger_modes WHERE channel = ?1 AND scope_kind = ?2 AND scope_key = ?3",
+             [@channel, scope_kind, scope_key]
+           )
+         end) do
+      {:ok, nil} ->
+        {:ok, nil}
+
+      {:ok, [json]} ->
+        {:ok, decode_mode(json)}
+
+      {:error, _reason} ->
+        {:error, :store_unavailable}
+    end
+  end
+
+  defp decode_mode(json) when is_binary(json) do
+    case DB.decode_json(json) do
+      {:ok, %{"mode" => "all"}} -> :all
+      {:ok, %{"mode" => "mentions"}} -> :mentions
+      {:ok, "all"} -> :all
+      {:ok, "mentions"} -> :mentions
+      _ -> nil
     end
   end
 
   defp layer({:ok, mode}), do: mode
   defp layer({:error, _reason}), do: :unavailable
 
-  defp set_chat_mode(account_id, chat_id, mode) do
-    Store.put(@chat_table, {account_id, chat_id}, %{mode: mode, updated_at: now_ms()})
+  defp set_mode(scope_kind, scope_key, mode) do
+    now = System.system_time(:millisecond)
+    json = DB.encode_json!(%{"mode" => Atom.to_string(mode), "updated_at" => now})
+
+    safe_db(fn ->
+      DB.exec(
+        """
+        INSERT INTO channel_trigger_modes (channel, scope_kind, scope_key, mode_json, updated_at_ms)
+        VALUES (?1, ?2, ?3, ?4, ?5)
+        ON CONFLICT(channel, scope_kind, scope_key) DO UPDATE SET
+          mode_json = excluded.mode_json,
+          updated_at_ms = excluded.updated_at_ms
+        """,
+        [@channel, scope_kind, scope_key, json, now]
+      )
+    end)
   end
 
-  defp set_topic_mode(account_id, chat_id, topic_id, mode) do
-    Store.put(@topic_table, {account_id, chat_id, topic_id}, %{mode: mode, updated_at: now_ms()})
-  end
+  defp chat_scope_key(account_id, chat_id), do: "#{account_id}:#{chat_id}"
+  defp topic_scope_key(account_id, chat_id, topic_id), do: "#{account_id}:#{chat_id}:#{topic_id}"
 
-  defp now_ms, do: System.system_time(:millisecond)
+  defp safe_db(fun) do
+    fun.()
+  rescue
+    _ -> {:error, :store_unavailable}
+  catch
+    :exit, _ -> {:error, :store_unavailable}
+  end
 end

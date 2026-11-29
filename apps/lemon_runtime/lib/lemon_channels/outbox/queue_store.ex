@@ -1,17 +1,17 @@
 defmodule LemonChannels.Outbox.QueueStore do
   @moduledoc """
-  Channels-owned durable outbox records over `LemonCore.Store`.
+  Channels-owned durable outbox records backed by `LemonRuntime.DB`.
 
   Pending records include the original payload, FIFO sequence and wall-clock
   retry/expiry times. A missing payload key stays nil; the durable record ID
   supplies its private per-chunk dedupe identity. Confirmation replaces content with a
-  bounded, content-free receipt in a separate table. A successful mutation always
-  crosses the Store durability barrier. The configured Store backend determines
-  crash durability; the in-memory ETS backend remains explicitly ephemeral.
+  bounded, content-free receipt in `channels_outbox_receipts`. A successful mutation
+  always crosses the `LemonRuntime.DB.write_durable/2` (`synchronous=FULL`) barrier.
   """
 
   alias LemonChannels.Outbox.Dedupe
-  alias LemonCore.Store
+  alias LemonCore.{RuntimeCache, Sqlite}
+  alias LemonRuntime.DB
 
   @pending_table :channels_outbox_pending
   @receipts_table :channels_outbox_receipts
@@ -19,16 +19,26 @@ defmodule LemonChannels.Outbox.QueueStore do
   def pending_table, do: @pending_table
   def receipts_table, do: @receipts_table
 
-  def load(store, receipt_limit) do
-    with {:ok, pending} <- Store.fetch_all(store, @pending_table),
-         {:ok, receipts} <- Store.fetch_all(store, @receipts_table) do
+  @doc "Registers periodic SQL TTL sweeps for outbox pending and receipt tables."
+  @spec register_sweeps(DB.server()) :: :ok
+  def register_sweeps(db \\ DB) do
+    ensure_sweep(db, :channels_outbox_pending_ttl, "channels_outbox_pending")
+    ensure_sweep(db, :channels_outbox_receipts_ttl, "channels_outbox_receipts")
+    :ok
+  end
+
+  def load(db, receipt_limit) do
+    register_sweeps(db)
+
+    with {:ok, pending_rows} <- fetch_pending_rows(db),
+         {:ok, receipt_rows} <- fetch_receipt_rows(db) do
       now = System.system_time(:millisecond)
 
       {expired_pending, pending} =
-        Enum.split_with(pending, fn {_id, entry} -> entry.expires_at_ms <= now end)
+        Enum.split_with(pending_rows, fn {_id, entry} -> entry.expires_at_ms <= now end)
 
       {expired_receipts, receipts} =
-        Enum.split_with(receipts, fn {_id, receipt} -> receipt.expires_at_ms < now end)
+        Enum.split_with(receipt_rows, fn {_id, receipt} -> receipt.expires_at_ms < now end)
 
       receipts =
         Enum.sort_by(receipts, fn {_id, receipt} -> {receipt.expires_at_ms, receipt.sequence} end)
@@ -40,7 +50,7 @@ defmodule LemonChannels.Outbox.QueueStore do
         Enum.map(expired_pending, fn {id, _} -> {@pending_table, id} end) ++
           Enum.map(expired_receipts ++ evicted_receipts, fn {id, _} -> {@receipts_table, id} end)
 
-      with :ok <- commit(store, [], deletes) do
+      with :ok <- commit(db, [], deletes) do
         Enum.each(receipts, fn {_id, receipt} ->
           Dedupe.restore(receipt.channel_id, receipt.key, receipt.expires_at_ms - now)
         end)
@@ -60,16 +70,30 @@ defmodule LemonChannels.Outbox.QueueStore do
     end
   end
 
-  def commit(_store, [], []), do: :ok
+  def commit(_db, [], []), do: :ok
 
-  def commit(store, puts, deletes) do
-    with :ok <- write_all(store, puts),
-         :ok <- delete_all(store, deletes),
-         :ok <- Store.confirm_durable(store) do
-      :ok
-    else
+  def commit(db, puts, deletes) do
+    case safe_db(fn ->
+           DB.write_durable(db, fn conn ->
+             with :ok <- write_all(conn, puts),
+                  :ok <- delete_all(conn, deletes) do
+               :ok
+             end
+           end)
+         end) do
+      :ok -> :ok
       _ -> {:error, :outbox_persistence_failed}
     end
+  end
+
+  @doc false
+  def list_pending(db \\ DB) do
+    fetch_pending_rows(db)
+  end
+
+  @doc false
+  def list_receipts(db \\ DB) do
+    fetch_receipt_rows(db)
   end
 
   def pending_put(entry),
@@ -94,21 +118,205 @@ defmodule LemonChannels.Outbox.QueueStore do
   def receipt_put({id, receipt}), do: {@receipts_table, id, receipt}
   def receipt_delete({id, _receipt}), do: {@receipts_table, id}
 
-  defp write_all(store, puts) do
-    Enum.reduce_while(puts, :ok, fn {table, key, value}, :ok ->
-      case Store.put(store, table, key, value, durable: true) do
-        :ok -> {:cont, :ok}
-        _ -> {:halt, {:error, :outbox_persistence_failed}}
-      end
+  defp fetch_pending_rows(db) do
+    case safe_db(fn ->
+           DB.query_all(
+             db,
+             "SELECT durable_id, entry_json FROM channels_outbox_pending ORDER BY sequence ASC",
+             []
+           )
+         end) do
+      {:ok, rows} ->
+        entries =
+          Enum.flat_map(rows, fn [id, json] ->
+            case decode_pending(json) do
+              {:ok, entry} -> [{id, entry}]
+              :error -> []
+            end
+          end)
+
+        {:ok, entries}
+
+      {:error, _} ->
+        {:error, :outbox_store_unavailable}
+    end
+  end
+
+  defp fetch_receipt_rows(db) do
+    case safe_db(fn ->
+           DB.query_all(
+             db,
+             "SELECT receipt_id, receipt_json FROM channels_outbox_receipts ORDER BY expires_at_ms ASC, sequence ASC",
+             []
+           )
+         end) do
+      {:ok, rows} ->
+        receipts =
+          Enum.flat_map(rows, fn [id, json] ->
+            case decode_receipt(json) do
+              {:ok, receipt} -> [{id, receipt}]
+              :error -> []
+            end
+          end)
+
+        {:ok, receipts}
+
+      {:error, _} ->
+        {:error, :outbox_store_unavailable}
+    end
+  end
+
+  defp write_all(conn, puts) do
+    Enum.reduce_while(puts, :ok, fn
+      {@pending_table, key, value}, :ok ->
+        case Sqlite.exec(
+               conn,
+               """
+               INSERT INTO channels_outbox_pending (durable_id, sequence, entry_json, expires_at_ms)
+               VALUES (?1, ?2, ?3, ?4)
+               ON CONFLICT(durable_id) DO UPDATE SET
+                 sequence = excluded.sequence,
+                 entry_json = excluded.entry_json,
+                 expires_at_ms = excluded.expires_at_ms
+               """,
+               [key, value.sequence, encode_pending(value), value.expires_at_ms]
+             ) do
+          :ok -> {:cont, :ok}
+          _ -> {:halt, {:error, :outbox_persistence_failed}}
+        end
+
+      {@receipts_table, key, value}, :ok ->
+        case Sqlite.exec(
+               conn,
+               """
+               INSERT INTO channels_outbox_receipts (receipt_id, sequence, receipt_json, expires_at_ms)
+               VALUES (?1, ?2, ?3, ?4)
+               ON CONFLICT(receipt_id) DO UPDATE SET
+                 sequence = excluded.sequence,
+                 receipt_json = excluded.receipt_json,
+                 expires_at_ms = excluded.expires_at_ms
+               """,
+               [key, value.sequence, encode_receipt(value), value.expires_at_ms]
+             ) do
+          :ok -> {:cont, :ok}
+          _ -> {:halt, {:error, :outbox_persistence_failed}}
+        end
     end)
   end
 
-  defp delete_all(store, deletes) do
-    Enum.reduce_while(deletes, :ok, fn {table, key}, :ok ->
-      case Store.delete(store, table, key, durable: true) do
-        :ok -> {:cont, :ok}
-        _ -> {:halt, {:error, :outbox_persistence_failed}}
-      end
+  defp delete_all(conn, deletes) do
+    Enum.reduce_while(deletes, :ok, fn
+      {@pending_table, key}, :ok ->
+        case Sqlite.exec(
+               conn,
+               "DELETE FROM channels_outbox_pending WHERE durable_id = ?1",
+               [key]
+             ) do
+          :ok -> {:cont, :ok}
+          _ -> {:halt, {:error, :outbox_persistence_failed}}
+        end
+
+      {@receipts_table, key}, :ok ->
+        case Sqlite.exec(
+               conn,
+               "DELETE FROM channels_outbox_receipts WHERE receipt_id = ?1",
+               [key]
+             ) do
+          :ok -> {:cont, :ok}
+          _ -> {:halt, {:error, :outbox_persistence_failed}}
+        end
     end)
+  end
+
+  defp encode_pending(entry) do
+    DB.encode_json!(%{
+      "durable_id" => entry.durable_id,
+      "sequence" => entry.sequence,
+      "channel_id" => entry.payload.channel_id,
+      "account_id" => entry.payload.account_id,
+      "attempts" => entry.attempts,
+      "expires_at_ms" => entry.expires_at_ms,
+      "_etf" => entry |> :erlang.term_to_binary() |> Base.encode64()
+    })
+  end
+
+  defp decode_pending(json) when is_binary(json) do
+    with {:ok, %{"_etf" => encoded}} when is_binary(encoded) <- DB.decode_json(json),
+         {:ok, bin} <- Base.decode64(encoded),
+         %{} = entry <- :erlang.binary_to_term(bin, [:safe]) do
+      {:ok, entry}
+    else
+      _ -> :error
+    end
+  rescue
+    ArgumentError -> :error
+  end
+
+  defp encode_receipt(receipt) do
+    DB.encode_json!(%{
+      "channel_id" => receipt.channel_id,
+      "key" => receipt.key,
+      "expires_at_ms" => receipt.expires_at_ms,
+      "sequence" => receipt.sequence
+    })
+  end
+
+  defp decode_receipt(json) when is_binary(json) do
+    case DB.decode_json(json) do
+      {:ok,
+       %{
+         "channel_id" => channel_id,
+         "key" => key,
+         "expires_at_ms" => expires_at_ms,
+         "sequence" => sequence
+       }} ->
+        {:ok,
+         %{
+           channel_id: channel_id,
+           key: key,
+           expires_at_ms: expires_at_ms,
+           sequence: sequence
+         }}
+
+      _ ->
+        :error
+    end
+  end
+
+  defp ensure_sweep(db, id, table) do
+    with pid when is_pid(pid) <- GenServer.whereis(db) do
+      cache_key = {:lemon_db_sweep, pid, id}
+
+      if safe_cache_get(cache_key) != true do
+        _ = DB.register_sweep(db, id, &DB.sweep_expired(&1, table, &2))
+        safe_cache_put(cache_key, true)
+      end
+    end
+
+    :ok
+  rescue
+    _ -> :ok
+  catch
+    :exit, _ -> :ok
+  end
+
+  defp safe_cache_get(key) do
+    RuntimeCache.get(key)
+  rescue
+    ArgumentError -> nil
+  end
+
+  defp safe_cache_put(key, value) do
+    RuntimeCache.put(key, value)
+  rescue
+    ArgumentError -> :ok
+  end
+
+  defp safe_db(fun) do
+    fun.()
+  rescue
+    _ -> {:error, :outbox_store_unavailable}
+  catch
+    :exit, _ -> {:error, :outbox_store_unavailable}
   end
 end

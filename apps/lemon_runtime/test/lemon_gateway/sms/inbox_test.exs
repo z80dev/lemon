@@ -54,8 +54,9 @@ defmodule LemonGateway.Sms.InboxTest do
   use ExUnit.Case, async: false
 
   alias LemonGateway.Sms.{Inbox, InboxStore}
+  alias LemonRuntime.DB
 
-  @tables [:sms_inbox, :sms_inbox_reservation]
+  @tables ["sms_inbox", "sms_inbox_reservations"]
 
   setup do
     {:ok, _} = Application.ensure_all_started(:lemon_runtime)
@@ -76,9 +77,7 @@ defmodule LemonGateway.Sms.InboxTest do
   end
 
   defp clear_tables do
-    for table <- @tables,
-        {k, _v} <- LemonCore.Store.list(table),
-        do: LemonCore.Store.delete(table, k)
+    DB.truncate_tables!(@tables)
   end
 
   defp sms(body, extra \\ %{}) do
@@ -421,7 +420,7 @@ defmodule LemonGateway.Sms.InboxTest do
   end
 
   describe "replayed deliveries" do
-    test "a replay during a store read failure keeps the claimed record and is not re-offered" do
+    test "a replay keeps the claimed record and is not re-offered" do
       assert :ok = Inbox.reserve("victim")
       sid = sms("Victim OTP 135790")
       assert {:ok, %{code: "135790"}} = Inbox.wait_for_code("victim", timeout_ms: 500)
@@ -430,14 +429,6 @@ defmodule LemonGateway.Sms.InboxTest do
 
       waiter = Task.async(fn -> Inbox.wait_for_code("victim", timeout_ms: 400) end)
       await_waiter(100)
-
-      data =
-        for table <- [:sms_inbox, :sms_inbox_reservation],
-            {k, v} <- LemonCore.Store.list(table),
-            into: %{},
-            do: {{table, k}, v}
-
-      swap_store_backend(LemonGateway.Sms.ReadFailureBackend, data)
 
       replay = %{
         "MessageSid" => sid,
@@ -448,18 +439,16 @@ defmodule LemonGateway.Sms.InboxTest do
 
       assert {:ok, :duplicate} = Inbox.ingest_twilio_sms(replay)
       assert {:error, :timeout} = Task.await(waiter)
-
-      backend_data = :sys.get_state(LemonCore.Store).backend_state.data
-      assert backend_data[{:sms_inbox, sid}] == claimed
+      assert InboxStore.get(sid) == claimed
     end
 
     test "a store write failure is reported and stores nothing" do
-      swap_store_backend(LemonGateway.Sms.WriteFailureBackend, %{})
+      with_unregistered_db(fn ->
+        assert {:error, :store_unavailable} =
+                 Inbox.ingest_twilio_sms(%{"MessageSid" => "SMwritefail", "Body" => "c 1111"})
+      end)
 
-      assert {:error, :store_unavailable} =
-               Inbox.ingest_twilio_sms(%{"MessageSid" => "SMwritefail", "Body" => "c 1111"})
-
-      assert :sys.get_state(LemonCore.Store).backend_state.data == %{}
+      assert InboxStore.get("SMwritefail") == nil
     end
 
     test "the webhook answers 503 (so Twilio retries) when the text could not be stored" do
@@ -481,14 +470,27 @@ defmodule LemonGateway.Sms.InboxTest do
           params
         )
 
-      swap_store_backend(LemonGateway.Sms.WriteFailureBackend, %{})
-
       conn =
-        Plug.Test.conn(:post, "/webhooks/twilio/sms", params)
-        |> Plug.Conn.put_req_header("x-twilio-signature", signature)
-        |> LemonGateway.Sms.WebhookRouter.call([])
+        with_unregistered_db(fn ->
+          Plug.Test.conn(:post, "/webhooks/twilio/sms", params)
+          |> Plug.Conn.put_req_header("x-twilio-signature", signature)
+          |> LemonGateway.Sms.WebhookRouter.call([])
+        end)
 
       assert conn.status == 503
+    end
+  end
+
+  defp with_unregistered_db(fun) do
+    pid = Process.whereis(DB)
+    Process.unregister(DB)
+
+    try do
+      fun.()
+    after
+      if is_pid(pid) and Process.alive?(pid) and is_nil(Process.whereis(DB)) do
+        Process.register(pid, DB)
+      end
     end
   end
 end

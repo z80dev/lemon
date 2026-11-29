@@ -1,6 +1,7 @@
 defmodule LemonSkills.A2AStore do
   @moduledoc """
-  Typed persistent storage for A2A peer contexts, tasks, and messages.
+  Typed persistent storage for A2A peer contexts, tasks, and messages backed by
+  `LemonRuntime.DB`.
 
   Remote context identifiers are never used as Lemon session keys. Callers
   store an independently-derived private session key in the context record.
@@ -10,13 +11,9 @@ defmodule LemonSkills.A2AStore do
   created for another owner, and for legacy records that predate ownership.
   """
 
-  alias LemonCore.{Id, Store}
+  alias LemonCore.{Id, Sqlite}
+  alias LemonRuntime.DB
 
-  @contexts :a2a_contexts
-  @tasks :a2a_tasks
-  @outbound_tasks :a2a_outbound_tasks
-  @messages :a2a_messages
-  @defaults :a2a_session_default_contexts
   @max_list 1_000
 
   @type direction :: :inbound | :outbound
@@ -31,33 +28,65 @@ defmodule LemonSkills.A2AStore do
       when direction in [:inbound, :outbound] and is_binary(peer_id) and is_map(attrs) do
     context_id = Map.get(attrs, :context_id) || Map.get(attrs, "context_id") || Id.uuid7()
     now = now_ms()
+    agent_id = Map.get(attrs, :agent_id) || Map.get(attrs, "agent_id") || "default"
+    session_key = Map.get(attrs, :session_key) || Map.get(attrs, "session_key")
+    turn_count = Map.get(attrs, :turn_count) || Map.get(attrs, "turn_count") || 0
 
     context = %{
       id: context_id,
       direction: direction,
       peer_id: peer_id,
-      session_key: Map.get(attrs, :session_key) || Map.get(attrs, "session_key"),
-      agent_id: Map.get(attrs, :agent_id) || Map.get(attrs, "agent_id") || "default",
-      turn_count: Map.get(attrs, :turn_count) || Map.get(attrs, "turn_count") || 0,
+      session_key: session_key,
+      agent_id: agent_id,
+      turn_count: turn_count,
       created_at_ms: now,
       updated_at_ms: now
     }
 
-    case Store.put_new(
-           store(opts),
-           @contexts,
-           context_key(direction, peer_id, context_id),
-           context
-         ) do
-      :ok -> {:ok, context}
-      {:error, :exists} -> {:ok, get_context(direction, peer_id, context_id, opts)}
+    db = db(opts)
+    dir_str = direction_to_string(direction)
+
+    case safe_db(fn ->
+           DB.exec_changes(
+             db,
+             """
+             INSERT OR IGNORE INTO a2a_contexts
+               (direction, peer_id, context_id, agent_id, session_key, turn_count, context_json, version, updated_at_ms)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 1, ?8)
+             """,
+             [
+               dir_str,
+               peer_id,
+               context_id,
+               agent_id,
+               session_key,
+               turn_count,
+               encode_context(context),
+               now
+             ]
+           )
+         end) do
+      {:ok, 1} -> {:ok, context}
+      {:ok, 0} -> {:ok, get_context(direction, peer_id, context_id, opts)}
       {:error, reason} -> {:error, reason}
     end
   end
 
   @spec get_context(direction(), binary(), binary(), keyword()) :: map() | nil
   def get_context(direction, peer_id, context_id, opts \\ []) do
-    Store.get(store(opts), @contexts, context_key(direction, peer_id, context_id))
+    case safe_db(fn ->
+           DB.query_one(
+             db(opts),
+             """
+             SELECT context_json FROM a2a_contexts
+             WHERE direction = ?1 AND peer_id = ?2 AND context_id = ?3
+             """,
+             [direction_to_string(direction), peer_id, context_id]
+           )
+         end) do
+      {:ok, [json]} -> decode_context(json)
+      _ -> nil
+    end
   end
 
   @spec ensure_context(direction(), binary(), binary(), map(), keyword()) ::
@@ -74,13 +103,27 @@ defmodule LemonSkills.A2AStore do
   owner's default conversation with `peer_id`.
   """
   @spec new_owned_context(binary(), owner(), keyword()) :: {:ok, map()} | {:error, term()}
-  def new_owned_context(peer_id, {agent_id, session_key} = owner, opts \\ [])
+  def new_owned_context(peer_id, {agent_id, session_key}, opts \\ [])
       when is_binary(peer_id) and owner?(agent_id, session_key) do
     attrs = %{agent_id: agent_id, session_key: session_key}
+    now = now_ms()
 
     with {:ok, %{agent_id: ^agent_id, session_key: ^session_key} = context} <-
            create_context(:outbound, peer_id, attrs, opts),
-         :ok <- Store.put(store(opts), @defaults, default_key(peer_id, owner), context.id) do
+         :ok <-
+           safe_db(fn ->
+             DB.exec(
+               db(opts),
+               """
+               INSERT INTO a2a_session_default_contexts (peer_id, agent_id, session_key, context_id, updated_at_ms)
+               VALUES (?1, ?2, ?3, ?4, ?5)
+               ON CONFLICT(peer_id, agent_id, session_key) DO UPDATE SET
+                 context_id = excluded.context_id,
+                 updated_at_ms = excluded.updated_at_ms
+               """,
+               [peer_id, agent_id, session_key, context.id, now]
+             )
+           end) do
       {:ok, context}
     else
       {:ok, _foreign} -> {:error, :foreign_context}
@@ -102,42 +145,101 @@ defmodule LemonSkills.A2AStore do
   @spec default_context(binary(), owner(), keyword()) :: map() | nil
   def default_context(peer_id, {agent_id, session_key} = owner, opts \\ [])
       when is_binary(peer_id) and owner?(agent_id, session_key) do
-    case Store.get(store(opts), @defaults, default_key(peer_id, owner)) do
-      context_id when is_binary(context_id) -> owned_context(peer_id, owner, context_id, opts)
-      _ -> nil
+    case safe_db(fn ->
+           DB.query_one(
+             db(opts),
+             """
+             SELECT context_id FROM a2a_session_default_contexts
+             WHERE peer_id = ?1 AND agent_id = ?2 AND session_key = ?3
+             """,
+             [peer_id, agent_id, session_key]
+           )
+         end) do
+      {:ok, [context_id]} when is_binary(context_id) ->
+        owned_context(peer_id, owner, context_id, opts)
+
+      _ ->
+        nil
     end
   end
 
   @spec increment_turn(direction(), binary(), binary(), keyword()) ::
           {:ok, map()} | {:error, term()}
   def increment_turn(direction, peer_id, context_id, opts \\ []) do
-    key = context_key(direction, peer_id, context_id)
-    server = store(opts)
+    dir_str = direction_to_string(direction)
 
-    case Store.get(server, @contexts, key) do
-      nil ->
-        {:error, :not_found}
+    safe_db(fn ->
+      DB.transaction(db(opts), fn conn ->
+        case Sqlite.query_one(
+               conn,
+               """
+               SELECT context_json FROM a2a_contexts
+               WHERE direction = ?1 AND peer_id = ?2 AND context_id = ?3
+               """,
+               [dir_str, peer_id, context_id]
+             ) do
+          {:ok, nil} ->
+            {:error, :not_found}
 
-      current ->
-        replacement = %{current | turn_count: current.turn_count + 1, updated_at_ms: now_ms()}
+          {:ok, [json]} ->
+            current = decode_context(json)
+            now = now_ms()
+            replacement = %{current | turn_count: current.turn_count + 1, updated_at_ms: now}
 
-        case Store.compare_and_swap(server, @contexts, key, current, replacement) do
-          :ok -> {:ok, replacement}
-          {:error, :mismatch} -> increment_turn(direction, peer_id, context_id, opts)
-          {:error, reason} -> {:error, reason}
+            case Sqlite.exec(
+                   conn,
+                   """
+                   UPDATE a2a_contexts
+                   SET turn_count = ?1, context_json = ?2, version = version + 1, updated_at_ms = ?3
+                   WHERE direction = ?4 AND peer_id = ?5 AND context_id = ?6
+                   """,
+                   [
+                     replacement.turn_count,
+                     encode_context(replacement),
+                     now,
+                     dir_str,
+                     peer_id,
+                     context_id
+                   ]
+                 ) do
+              :ok -> {:ok, replacement}
+              {:error, reason} -> {:error, reason}
+            end
+
+          {:error, reason} ->
+            {:error, reason}
         end
-    end
+      end)
+    end)
   end
 
   @doc """
-  Stores an inbound task. The task table is the inbound A2A surface; outbound
-  tasks live in the owner-scoped table (`put_owned_task/3`).
+  Stores an inbound task. The inbound task surface never returns outbound
+  tasks (`put_owned_task/3`).
   """
   @spec put_task(map(), keyword()) :: :ok | {:error, term()}
   def put_task(task, opts \\ []) when is_map(task) do
     case normalize_task(task) do
       %{direction: :inbound, id: id} = record when is_binary(id) ->
-        Store.put(store(opts), @tasks, id, record)
+        safe_db(fn ->
+          DB.exec(
+            db(opts),
+            """
+            INSERT INTO a2a_tasks
+              (task_id, direction, peer_id, owner_agent_id, owner_session_key, task_json, version, updated_at_ms)
+            VALUES (?1, 'inbound', ?2, NULL, NULL, ?3, 1, ?4)
+            ON CONFLICT(task_id) DO UPDATE SET
+              direction = 'inbound',
+              peer_id = excluded.peer_id,
+              owner_agent_id = NULL,
+              owner_session_key = NULL,
+              task_json = excluded.task_json,
+              version = a2a_tasks.version + 1,
+              updated_at_ms = excluded.updated_at_ms
+            """,
+            [id, record.peer_id || "", encode_task(record), record.updated_at_ms]
+          )
+        end)
 
       _ ->
         {:error, :invalid_task}
@@ -145,8 +247,8 @@ defmodule LemonSkills.A2AStore do
   end
 
   @doc """
-  Returns an inbound task. Legacy outbound records still in the task table are
-  never returned, so no inbound lookup, list, subscription or cancel sees them.
+  Returns an inbound task. Outbound records are never returned, so no inbound
+  lookup, list, subscription or cancel sees them.
   """
   @spec get_task(binary(), keyword()) :: map() | nil
   def get_task(task_id, opts \\ []) do
@@ -161,31 +263,52 @@ defmodule LemonSkills.A2AStore do
   rather than an unknown task. Peer-facing reads use this.
   """
   @spec fetch_task(binary(), keyword()) :: {:ok, map() | nil} | {:error, :store_unavailable}
-  def fetch_task(task_id, opts \\ []), do: inbound_task(store(opts), task_id)
+  def fetch_task(task_id, opts \\ []), do: inbound_task(db(opts), task_id)
 
   @spec update_task(binary(), (map() -> map()), keyword()) :: {:ok, map()} | {:error, term()}
   def update_task(task_id, fun, opts \\ []) when is_function(fun, 1) do
-    server = store(opts)
+    safe_db(fn ->
+      DB.transaction(db(opts), fn conn ->
+        case Sqlite.query_one(
+               conn,
+               "SELECT task_json FROM a2a_tasks WHERE task_id = ?1 AND direction = 'inbound'",
+               [task_id]
+             ) do
+          {:ok, nil} ->
+            {:error, :not_found}
 
-    case inbound_task(server, task_id) do
-      {:ok, nil} ->
-        {:error, :not_found}
+          {:ok, [json]} ->
+            current = decode_task(json)
 
-      {:ok, current} ->
-        replacement =
-          current
-          |> fun.()
-          |> Map.merge(%{direction: :inbound, updated_at_ms: now_ms()})
+            if current && current.direction == :inbound do
+              now = now_ms()
 
-        case Store.compare_and_swap(server, @tasks, task_id, current, replacement) do
-          :ok -> {:ok, replacement}
-          {:error, :mismatch} -> update_task(task_id, fun, opts)
-          {:error, reason} -> {:error, reason}
+              replacement =
+                current
+                |> fun.()
+                |> Map.merge(%{direction: :inbound, updated_at_ms: now})
+
+              case Sqlite.exec(
+                     conn,
+                     """
+                     UPDATE a2a_tasks
+                     SET peer_id = ?1, task_json = ?2, version = version + 1, updated_at_ms = ?3
+                     WHERE task_id = ?4 AND direction = 'inbound'
+                     """,
+                     [replacement.peer_id || "", encode_task(replacement), now, task_id]
+                   ) do
+                :ok -> {:ok, replacement}
+                {:error, reason} -> {:error, reason}
+              end
+            else
+              {:error, :not_found}
+            end
+
+          {:error, reason} ->
+            {:error, reason}
         end
-
-      {:error, _reason} = error ->
-        error
-    end
+      end)
+    end)
   end
 
   @doc "A peer's newest inbound tasks, or `{:error, :store_unavailable}` when unreadable."
@@ -193,21 +316,50 @@ defmodule LemonSkills.A2AStore do
   def list_tasks(peer_id, opts \\ []) do
     limit = opts |> Keyword.get(:limit, 100) |> min(@max_list) |> max(1)
 
-    with {:ok, entries} <- Store.fetch_all(store(opts), @tasks) do
-      {:ok,
-       entries
-       |> Enum.map(&elem(&1, 1))
-       |> Enum.filter(&(&1.direction == :inbound and &1.peer_id == peer_id))
-       |> Enum.sort_by(&{&1.updated_at_ms, &1.id}, :desc)
-       |> Enum.take(limit)}
+    case safe_db(fn ->
+           DB.query_all(
+             db(opts),
+             """
+             SELECT task_json FROM a2a_tasks
+             WHERE direction = 'inbound' AND peer_id = ?1
+             ORDER BY updated_at_ms DESC, task_id DESC
+             LIMIT ?2
+             """,
+             [peer_id, limit]
+           )
+         end) do
+      {:ok, rows} ->
+        tasks =
+          rows
+          |> Enum.map(fn [json] -> decode_task(json) end)
+          |> Enum.filter(&(is_map(&1) and &1.direction == :inbound and &1.peer_id == peer_id))
+
+        {:ok, tasks}
+
+      {:error, _} ->
+        {:error, :store_unavailable}
     end
   end
 
   defp inbound_task(server, task_id) do
-    case Store.fetch(server, @tasks, task_id) do
-      {:ok, %{direction: :inbound} = task} -> {:ok, task}
-      {:ok, _absent_or_outbound} -> {:ok, nil}
-      {:error, _reason} = error -> error
+    case safe_db(fn ->
+           DB.query_one(
+             server,
+             "SELECT task_json FROM a2a_tasks WHERE task_id = ?1 AND direction = 'inbound'",
+             [task_id]
+           )
+         end) do
+      {:ok, [json]} ->
+        case decode_task(json) do
+          %{direction: :inbound} = task -> {:ok, task}
+          _ -> {:ok, nil}
+        end
+
+      {:ok, nil} ->
+        {:ok, nil}
+
+      {:error, _} ->
+        {:error, :store_unavailable}
     end
   end
 
@@ -226,7 +378,7 @@ defmodule LemonSkills.A2AStore do
       |> Map.merge(%{direction: :outbound, agent_id: agent_id, session_key: session_key})
 
     if is_binary(record.peer_id) and is_binary(record.id) do
-      put_owned_task_record({record.peer_id, record.id}, record, store(opts))
+      put_owned_task_record(record, db(opts))
     else
       {:error, :invalid_task}
     end
@@ -236,42 +388,84 @@ defmodule LemonSkills.A2AStore do
   @spec owned_task(binary(), owner(), binary(), keyword()) :: map() | nil
   def owned_task(peer_id, {agent_id, session_key}, task_id, opts \\ [])
       when is_binary(peer_id) and owner?(agent_id, session_key) and is_binary(task_id) do
-    case Store.get(store(opts), @outbound_tasks, {peer_id, task_id}) do
-      %{agent_id: ^agent_id, session_key: ^session_key} = task -> task
-      _ -> nil
+    key = outbound_task_key(peer_id, task_id)
+
+    case safe_db(fn ->
+           DB.query_one(
+             db(opts),
+             """
+             SELECT task_json FROM a2a_tasks
+             WHERE task_id = ?1 AND direction = 'outbound'
+               AND peer_id = ?2 AND owner_agent_id = ?3 AND owner_session_key = ?4
+             """,
+             [key, peer_id, agent_id, session_key]
+           )
+         end) do
+      {:ok, [json]} ->
+        case decode_task(json) do
+          %{agent_id: ^agent_id, session_key: ^session_key} = task -> task
+          _ -> nil
+        end
+
+      _ ->
+        nil
     end
   end
 
-  defp put_owned_task_record(
-         key,
-         %{agent_id: agent_id, session_key: session_key} = record,
-         server
-       ) do
-    case Store.put_new(server, @outbound_tasks, key, record) do
-      :ok ->
-        :ok
+  defp put_owned_task_record(%{agent_id: agent_id, session_key: session_key} = record, server) do
+    key = outbound_task_key(record.peer_id, record.id)
 
-      {:error, :exists} ->
-        case Store.get(server, @outbound_tasks, key) do
-          %{agent_id: ^agent_id, session_key: ^session_key} = current ->
-            replacement = %{record | created_at_ms: current.created_at_ms}
+    safe_db(fn ->
+      DB.transaction(server, fn conn ->
+        case Sqlite.query_one(
+               conn,
+               "SELECT owner_agent_id, owner_session_key, task_json FROM a2a_tasks WHERE task_id = ?1",
+               [key]
+             ) do
+          {:ok, nil} ->
+            Sqlite.exec(
+              conn,
+              """
+              INSERT INTO a2a_tasks
+                (task_id, direction, peer_id, owner_agent_id, owner_session_key, task_json, version, updated_at_ms)
+              VALUES (?1, 'outbound', ?2, ?3, ?4, ?5, 1, ?6)
+              """,
+              [
+                key,
+                record.peer_id,
+                agent_id,
+                session_key,
+                encode_task(record),
+                record.updated_at_ms
+              ]
+            )
 
-            case Store.compare_and_swap(server, @outbound_tasks, key, current, replacement) do
-              :ok -> :ok
-              {:error, :mismatch} -> put_owned_task_record(key, record, server)
-              {:error, reason} -> {:error, reason}
-            end
+          {:ok, [^agent_id, ^session_key, json]} ->
+            current = decode_task(json)
 
-          %{} ->
+            replacement =
+              if is_map(current),
+                do: %{record | created_at_ms: current.created_at_ms},
+                else: record
+
+            Sqlite.exec(
+              conn,
+              """
+              UPDATE a2a_tasks
+              SET task_json = ?1, version = version + 1, updated_at_ms = ?2
+              WHERE task_id = ?3
+              """,
+              [encode_task(replacement), replacement.updated_at_ms, key]
+            )
+
+          {:ok, _other_owner} ->
             {:error, :foreign_task}
 
-          nil ->
-            put_owned_task_record(key, record, server)
+          {:error, reason} ->
+            {:error, reason}
         end
-
-      {:error, reason} ->
-        {:error, reason}
-    end
+      end)
+    end)
   end
 
   @spec append_message(map(), keyword()) :: {:ok, map()} | {:error, term()}
@@ -280,7 +474,7 @@ defmodule LemonSkills.A2AStore do
 
     message = %{
       id: id,
-      direction: Map.get(attrs, :direction) || Map.get(attrs, "direction"),
+      direction: normalize_direction(Map.get(attrs, :direction) || Map.get(attrs, "direction")),
       peer_id: Map.get(attrs, :peer_id) || Map.get(attrs, "peer_id"),
       context_id: Map.get(attrs, :context_id) || Map.get(attrs, "context_id"),
       task_id: Map.get(attrs, :task_id) || Map.get(attrs, "task_id"),
@@ -289,24 +483,57 @@ defmodule LemonSkills.A2AStore do
       created_at_ms: Map.get(attrs, :created_at_ms) || now_ms()
     }
 
-    case Store.put_new(store(opts), @messages, id, message) do
-      :ok ->
-        {:ok, message}
+    safe_db(fn ->
+      DB.transaction(db(opts), fn conn ->
+        case Sqlite.query_one(
+               conn,
+               "SELECT message_json FROM a2a_messages WHERE message_id = ?1 LIMIT 1",
+               [id]
+             ) do
+          {:ok, [json]} ->
+            case decode_message(json) do
+              %{} = existing -> {:ok, existing}
+              _ -> {:error, :message_unavailable}
+            end
 
-      {:error, :exists} ->
-        case get_message(id, opts) do
-          %{} = existing -> {:ok, existing}
-          _ -> {:error, :message_unavailable}
+          {:ok, nil} ->
+            case Sqlite.exec(
+                   conn,
+                   """
+                   INSERT INTO a2a_messages (peer_id, message_id, task_id, message_json, created_at_ms)
+                   VALUES (?1, ?2, ?3, ?4, ?5)
+                   """,
+                   [
+                     message.peer_id || "",
+                     id,
+                     message.task_id || "",
+                     encode_message(message),
+                     message.created_at_ms
+                   ]
+                 ) do
+              :ok -> {:ok, message}
+              {:error, reason} -> {:error, reason}
+            end
+
+          {:error, reason} ->
+            {:error, reason}
         end
-
-      {:error, reason} ->
-        {:error, reason}
-    end
+      end)
+    end)
   end
 
   @spec get_message(binary(), keyword()) :: map() | nil
   def get_message(message_id, opts \\ []) when is_binary(message_id) do
-    Store.get(store(opts), @messages, message_id)
+    case safe_db(fn ->
+           DB.query_one(
+             db(opts),
+             "SELECT message_json FROM a2a_messages WHERE message_id = ?1 LIMIT 1",
+             [message_id]
+           )
+         end) do
+      {:ok, [json]} -> decode_message(json)
+      _ -> nil
+    end
   end
 
   @doc """
@@ -320,14 +547,31 @@ defmodule LemonSkills.A2AStore do
     limit = opts |> Keyword.get(:limit, 100) |> min(@max_list) |> max(1)
     direction = Keyword.get(opts, :direction)
 
-    with {:ok, entries} <- Store.fetch_all(store(opts), @messages) do
-      {:ok,
-       entries
-       |> Enum.map(&elem(&1, 1))
-       |> Enum.filter(&(&1.peer_id == peer_id and &1.context_id == context_id))
-       |> Enum.filter(&(is_nil(direction) or &1.direction == direction))
-       |> Enum.sort_by(&{&1.created_at_ms, &1.id}, :asc)
-       |> Enum.take(-limit)}
+    case safe_db(fn ->
+           DB.query_all(
+             db(opts),
+             """
+             SELECT message_json FROM a2a_messages
+             WHERE peer_id = ?1
+             ORDER BY created_at_ms ASC, message_id ASC
+             """,
+             [peer_id]
+           )
+         end) do
+      {:ok, rows} ->
+        messages =
+          rows
+          |> Enum.map(fn [json] -> decode_message(json) end)
+          |> Enum.filter(fn msg ->
+            is_map(msg) and msg.peer_id == peer_id and msg.context_id == context_id and
+              (is_nil(direction) or msg.direction == direction)
+          end)
+          |> Enum.take(-limit)
+
+        {:ok, messages}
+
+      {:error, _} ->
+        {:error, :store_unavailable}
     end
   end
 
@@ -336,7 +580,7 @@ defmodule LemonSkills.A2AStore do
 
     %{
       id: Map.get(task, :id) || Map.get(task, "id"),
-      direction: Map.get(task, :direction) || Map.get(task, "direction"),
+      direction: normalize_direction(Map.get(task, :direction) || Map.get(task, "direction")),
       peer_id: Map.get(task, :peer_id) || Map.get(task, "peer_id"),
       context_id: Map.get(task, :context_id) || Map.get(task, "context_id"),
       run_id: Map.get(task, :run_id) || Map.get(task, "run_id"),
@@ -352,8 +596,151 @@ defmodule LemonSkills.A2AStore do
     }
   end
 
-  defp context_key(direction, peer_id, context_id), do: {direction, peer_id, context_id}
-  defp default_key(peer_id, {agent_id, session_key}), do: {agent_id, session_key, peer_id}
-  defp store(opts), do: Keyword.get(opts, :store, Store)
+  defp encode_context(context) do
+    DB.encode_json!(%{
+      "id" => context.id,
+      "direction" => direction_to_string(context.direction),
+      "peer_id" => context.peer_id,
+      "session_key" => context.session_key,
+      "agent_id" => context.agent_id,
+      "turn_count" => context.turn_count,
+      "created_at_ms" => context.created_at_ms,
+      "updated_at_ms" => context.updated_at_ms
+    })
+  end
+
+  defp decode_context(json) when is_binary(json) do
+    case DB.decode_json(json) do
+      {:ok, %{} = raw} ->
+        %{
+          id: raw["id"],
+          direction: normalize_direction(raw["direction"]),
+          peer_id: raw["peer_id"],
+          session_key: raw["session_key"],
+          agent_id: raw["agent_id"],
+          turn_count: raw["turn_count"] || 0,
+          created_at_ms: raw["created_at_ms"],
+          updated_at_ms: raw["updated_at_ms"]
+        }
+
+      _ ->
+        nil
+    end
+  end
+
+  defp encode_task(task) do
+    base = %{
+      "id" => task.id,
+      "direction" => direction_to_string(task.direction),
+      "peer_id" => task.peer_id,
+      "context_id" => task.context_id,
+      "run_id" => task.run_id,
+      "state" => task.state,
+      "answer" => task.answer,
+      "error" => task.error,
+      "runner_lease_id" => task.runner_lease_id,
+      "runner_lease_expires_at_ms" => task.runner_lease_expires_at_ms,
+      "created_at_ms" => task.created_at_ms,
+      "updated_at_ms" => task.updated_at_ms
+    }
+
+    base =
+      if Map.has_key?(task, :agent_id),
+        do: Map.put(base, "agent_id", task.agent_id),
+        else: base
+
+    base =
+      if Map.has_key?(task, :session_key),
+        do: Map.put(base, "session_key", task.session_key),
+        else: base
+
+    DB.encode_json!(base)
+  end
+
+  defp decode_task(json) when is_binary(json) do
+    case DB.decode_json(json) do
+      {:ok, %{} = raw} ->
+        base = %{
+          id: raw["id"],
+          direction: normalize_direction(raw["direction"]),
+          peer_id: raw["peer_id"],
+          context_id: raw["context_id"],
+          run_id: raw["run_id"],
+          state: raw["state"],
+          answer: raw["answer"],
+          error: raw["error"],
+          runner_lease_id: raw["runner_lease_id"],
+          runner_lease_expires_at_ms: raw["runner_lease_expires_at_ms"],
+          created_at_ms: raw["created_at_ms"],
+          updated_at_ms: raw["updated_at_ms"]
+        }
+
+        base =
+          if Map.has_key?(raw, "agent_id"),
+            do: Map.put(base, :agent_id, raw["agent_id"]),
+            else: base
+
+        if Map.has_key?(raw, "session_key"),
+          do: Map.put(base, :session_key, raw["session_key"]),
+          else: base
+
+      _ ->
+        nil
+    end
+  end
+
+  defp encode_message(message) do
+    DB.encode_json!(%{
+      "id" => message.id,
+      "direction" => direction_to_string(message.direction),
+      "peer_id" => message.peer_id,
+      "context_id" => message.context_id,
+      "task_id" => message.task_id,
+      "role" => message.role,
+      "text" => message.text,
+      "created_at_ms" => message.created_at_ms
+    })
+  end
+
+  defp decode_message(json) when is_binary(json) do
+    case DB.decode_json(json) do
+      {:ok, %{} = raw} ->
+        %{
+          id: raw["id"],
+          direction: normalize_direction(raw["direction"]),
+          peer_id: raw["peer_id"],
+          context_id: raw["context_id"],
+          task_id: raw["task_id"],
+          role: raw["role"],
+          text: raw["text"] || "",
+          created_at_ms: raw["created_at_ms"]
+        }
+
+      _ ->
+        nil
+    end
+  end
+
+  defp direction_to_string(:inbound), do: "inbound"
+  defp direction_to_string(:outbound), do: "outbound"
+  defp direction_to_string(dir) when is_binary(dir), do: dir
+  defp direction_to_string(nil), do: nil
+
+  defp normalize_direction(:inbound), do: :inbound
+  defp normalize_direction("inbound"), do: :inbound
+  defp normalize_direction(:outbound), do: :outbound
+  defp normalize_direction("outbound"), do: :outbound
+  defp normalize_direction(other), do: other
+
+  defp outbound_task_key(peer_id, task_id), do: "outbound:#{peer_id}:#{task_id}"
+  defp db(opts), do: Keyword.get(opts, :db, Keyword.get(opts, :store, DB))
   defp now_ms, do: System.system_time(:millisecond)
+
+  defp safe_db(fun) do
+    fun.()
+  rescue
+    _ -> {:error, :store_unavailable}
+  catch
+    :exit, _ -> {:error, :store_unavailable}
+  end
 end
