@@ -1,7 +1,7 @@
 defmodule LemonRouter.RestartCarryoverTest do
   use ExUnit.Case, async: false
 
-  alias LemonCore.{ExecutionCommand, RunRequest, Store}
+  alias LemonCore.{ExecutionCommand, RunRequest}
   alias LemonRouter.{RestartCarryover, SessionCoordinator, Submission}
 
   # Stands in for RunProcess: registered like one, and answers a restart
@@ -76,8 +76,8 @@ defmodule LemonRouter.RestartCarryoverTest do
   end
 
   defp clear_carryover do
-    {:ok, rows} = Store.fetch_all(RestartCarryover.table())
-    Enum.each(rows, fn {key, _} -> Store.delete(RestartCarryover.table(), key) end)
+    {:ok, rows} = RestartCarryover.fetch_all()
+    Enum.each(rows, fn {key, _} -> RestartCarryover.delete_carryover(key) end)
   end
 
   test "admission belongs to the supervised owner, not the drain caller" do
@@ -133,7 +133,7 @@ defmodule LemonRouter.RestartCarryoverTest do
              submit(key, "Too late", outcomes, ctx.run_supervisor)
 
     assert {:ok, [{_key, %{items: [continue, replay]}}]} =
-             Store.fetch_all(RestartCarryover.table())
+             RestartCarryover.fetch_all()
 
     assert %{kind: :continue, outcome: :clean, interrupted_run_id: ^active_id} = continue
     assert continue.request.prompt =~ "Continue the task from where you stopped"
@@ -160,7 +160,7 @@ defmodule LemonRouter.RestartCarryoverTest do
     replay_run_id = replay.request.run_id
     assert_received {:submitted, %RunRequest{run_id: ^continue_run_id}}
     assert_received {:submitted, %RunRequest{run_id: ^replay_run_id, prompt: "Then add a test"}}
-    assert {:ok, []} = Store.fetch_all(RestartCarryover.table())
+    assert {:ok, []} = RestartCarryover.fetch_all()
   end
 
   test "a run still inside an action at the deadline continues as uncertain", ctx do
@@ -172,7 +172,7 @@ defmodule LemonRouter.RestartCarryoverTest do
     assert {:ok, %{uncertain: 1, carried: 1}} =
              RestartCarryover.drain(:work, drain_ctx(0, 3_500))
 
-    assert {:ok, [{_key, %{items: [continue]}}]} = Store.fetch_all(RestartCarryover.table())
+    assert {:ok, [{_key, %{items: [continue]}}]} = RestartCarryover.fetch_all()
     assert continue.outcome == :uncertain
     assert continue.request.prompt =~ "`bash: make deploy` was still running"
     assert continue.request.prompt =~ "Do not repeat it automatically"
@@ -191,7 +191,7 @@ defmodule LemonRouter.RestartCarryoverTest do
              RestartCarryover.drain(:work, drain_ctx(0, 2_000))
 
     assert {:ok, [{_key, %{items: [%{kind: :replay} = item]}}]} =
-             Store.fetch_all(RestartCarryover.table())
+             RestartCarryover.fetch_all()
 
     assert item.request.prompt == "Summarize"
   end
@@ -208,7 +208,7 @@ defmodule LemonRouter.RestartCarryoverTest do
     assert {:ok, %{carried: 1}} = RestartCarryover.drain(:work, drain_ctx(0, 2_000))
 
     assert {:ok, [{_key, %{items: [_continue, %{kind: :replay} = replay]}}]} =
-             Store.fetch_all(RestartCarryover.table())
+             RestartCarryover.fetch_all()
 
     assert replay.request.prompt == "Also check\nthe logs"
   end
@@ -224,7 +224,7 @@ defmodule LemonRouter.RestartCarryoverTest do
       submit(key, "Call me back", outcomes, ctx.run_supervisor, meta: %{callback: fn -> :ok end})
 
     assert {:ok, %{skipped: 1, carried: 1}} = RestartCarryover.drain(:work, drain_ctx(0, 2_000))
-    assert {:ok, [{_key, %{items: [continue]}}]} = Store.fetch_all(RestartCarryover.table())
+    assert {:ok, [{_key, %{items: [continue]}}]} = RestartCarryover.fetch_all()
     assert continue.request.prompt =~ "> Reply to me"
     refute Map.has_key?(continue.request.meta, :conn_pid)
   end
@@ -237,7 +237,7 @@ defmodule LemonRouter.RestartCarryoverTest do
     }
 
     :ok =
-      Store.put(RestartCarryover.table(), {1, 0}, %{
+      RestartCarryover.put_carryover({1, 0}, %{
         items: [%{kind: :replay, outcome: :queued, request: request}],
         version: 1,
         recorded_at_ms: 1,
@@ -248,10 +248,10 @@ defmodule LemonRouter.RestartCarryoverTest do
              RestartCarryover.replay(submit: fn _ -> {:error, :outcome_unknown} end)
 
     assert {:ok, [{_, %{attempts: 1, items: [%{request: %{run_id: "run_fixed"}}]}}]} =
-             Store.fetch_all(RestartCarryover.table())
+             RestartCarryover.fetch_all()
 
     assert {:ok, %{submitted: 1}} = RestartCarryover.replay(submit: &{:ok, &1.run_id})
-    assert {:ok, []} = Store.fetch_all(RestartCarryover.table())
+    assert {:ok, []} = RestartCarryover.fetch_all()
   end
 
   defp submit(key, prompt, outcomes, run_supervisor, opts \\ []) do

@@ -179,7 +179,7 @@ defmodule CodingAgent.TaskRuntime.Restore do
   # The durable abort fence is authoritative even before its signal reaches
   # the resumed session. A failed read is never evidence of an absent fence.
   defp parent_authorized?(run_id) do
-    LemonCore.Store.fetch(:router_abort_tombstones, run_id) == {:ok, nil}
+    LemonRouter.AdmissionStore.fetch_abort_tombstone(run_id) == {:ok, nil}
   end
 
   defp launch(record, opts) do

@@ -6,17 +6,17 @@ defmodule LemonCore.RunHistoryCorruptionTest do
 
   @session "agent:history:main"
 
-  defp insert_raw(path, session_key, started_at_ms, run_id, blob) do
+  defp insert_raw(path, session_key, started_at_ms, run_id, corrupt_json) do
     {:ok, conn} = Sqlite3.open(path)
     :ok = Sqlite3.execute(conn, "PRAGMA busy_timeout=5000")
 
     {:ok, stmt} =
       Sqlite3.prepare(
         conn,
-        "INSERT INTO run_history (session_key, started_at_ms, run_id, value_blob) VALUES (?1, ?2, ?3, ?4)"
+        "INSERT INTO run_history (session_key, started_at_ms, run_id, summary_json, events_json) VALUES (?1, ?2, ?3, ?4, ?5)"
       )
 
-    :ok = Sqlite3.bind(stmt, [session_key, started_at_ms, run_id, {:blob, blob}])
+    :ok = Sqlite3.bind(stmt, [session_key, started_at_ms, run_id, corrupt_json, "[]"])
     :done = Sqlite3.step(conn, stmt)
     :ok = Sqlite3.release(conn, stmt)
     :ok = Sqlite3.close(conn)
@@ -42,7 +42,7 @@ defmodule LemonCore.RunHistoryCorruptionTest do
 
     # Corrupt the database at rest, then reopen it.
     stop_supervised!(name)
-    insert_raw(path, @session, 2_000, "run_corrupt", <<131, 255, 0, 1>>)
+    insert_raw(path, @session, 2_000, "run_corrupt", "{not-valid-json")
     start_history(name, tmp_dir)
 
     assert {:error, :corrupt_history} = GenServer.call(name, {:get, @session, 50})
@@ -60,9 +60,8 @@ defmodule LemonCore.RunHistoryCorruptionTest do
     assert {:ok, [{"run_1", _}]} = RunHistoryStore.fetch(name, @session, [])
     assert {:ok, 1} = RunHistoryStore.fetch_count(name, @session)
 
-    %{conn: conn, stmts: stmts} = :sys.get_state(name)
-    Enum.each(Map.values(stmts), &Sqlite3.release(conn, &1))
-    :ok = Sqlite3.close(conn)
+    %{db: db} = :sys.get_state(name)
+    :ok = GenServer.stop(db)
 
     assert {:error, _reason} = GenServer.call(name, {:get, @session, 50})
     assert {:error, _reason} = RunHistoryStore.fetch(name, @session, [])

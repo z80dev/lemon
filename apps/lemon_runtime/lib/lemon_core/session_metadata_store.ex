@@ -1,6 +1,6 @@
 defmodule LemonCore.SessionMetadataStore do
   @moduledoc """
-  Typed persistence for operator-managed session metadata.
+  Typed persistence for operator-managed session metadata in `LemonRuntime.DB`.
 
   Conversation content and run history continue to belong to
   `LemonCore.RunStore`. This store contains only lifecycle annotations that do
@@ -8,9 +8,9 @@ defmodule LemonCore.SessionMetadataStore do
   state.
   """
 
-  alias LemonCore.Store
+  alias LemonCore.Sqlite
+  alias LemonRuntime.CoreDB
 
-  @table :session_metadata_v1
   @max_patch_attempts 5
 
   @type metadata :: %{
@@ -26,35 +26,44 @@ defmodule LemonCore.SessionMetadataStore do
   @doc "Fetch lifecycle metadata, returning defaults when none has been stored."
   @spec get(String.t()) :: metadata()
   def get(session_key) when is_binary(session_key) do
-    session_key
-    |> stored()
-    |> normalize(session_key)
+    case fetch_row(session_key) do
+      {:ok, {value, _version}} -> normalize(value, session_key)
+      _ -> normalize(nil, session_key)
+    end
   end
 
   @doc """
-  Fetch stored lifecycle metadata: `{:ok, nil}` only when the Store confirms no
+  Fetch stored lifecycle metadata: `{:ok, nil}` only when storage confirms no
   annotation exists, `{:error, :store_unavailable}` when it cannot answer.
   """
   @spec fetch(String.t()) :: {:ok, metadata() | nil} | {:error, :store_unavailable}
   def fetch(session_key) when is_binary(session_key) do
-    case Store.fetch(@table, session_key) do
-      {:ok, nil} -> {:ok, nil}
-      {:ok, value} -> {:ok, normalize(value, session_key)}
-      {:error, _reason} = error -> error
+    case fetch_row(session_key) do
+      {:ok, {nil, _version}} -> {:ok, nil}
+      {:ok, {value, _version}} -> {:ok, normalize(value, session_key)}
+      {:error, _reason} -> {:error, :store_unavailable}
     end
   end
 
   @doc "List stored metadata records. Sessions without annotations are omitted."
   @spec list() :: [{String.t(), metadata()}]
   def list do
-    Store.list(@table)
-    |> Enum.flat_map(fn
-      {session_key, value} when is_binary(session_key) ->
-        [{session_key, normalize(value, session_key)}]
+    case CoreDB.query_all("SELECT session_key, metadata_json FROM session_metadata") do
+      {:ok, rows} ->
+        Enum.flat_map(rows, fn
+          [session_key, json] when is_binary(session_key) ->
+            case CoreDB.decode_json(json) do
+              {:ok, value} -> [{session_key, normalize(value, session_key)}]
+              _ -> []
+            end
 
-      _other ->
+          _other ->
+            []
+        end)
+
+      _ ->
         []
-    end)
+    end
   end
 
   @doc "Atomically merge validated lifecycle fields into one session record."
@@ -89,17 +98,17 @@ defmodule LemonCore.SessionMetadataStore do
   """
   @spec list_acp() :: {:ok, [{String.t(), map()}]} | {:error, :store_unavailable}
   def list_acp do
-    case Store.fetch_all(@table) do
-      {:ok, entries} ->
+    case CoreDB.query_all("SELECT session_key, metadata_json FROM session_metadata") do
+      {:ok, rows} ->
         {:ok,
-         Enum.flat_map(entries, fn
-           {session_key, value} when is_binary(session_key) ->
-             case normalize(value, session_key) do
-               %{acp: %{session_id: session_id} = acp} when is_binary(session_id) ->
-                 [{session_id, acp}]
-
-               _ ->
-                 []
+         Enum.flat_map(rows, fn
+           [session_key, json] when is_binary(session_key) ->
+             with {:ok, value} <- CoreDB.decode_json(json),
+                  %{acp: %{session_id: session_id} = acp} when is_binary(session_id) <-
+                    normalize(value, session_key) do
+               [{session_id, acp}]
+             else
+               _ -> []
              end
 
            _other ->
@@ -128,18 +137,33 @@ defmodule LemonCore.SessionMetadataStore do
 
   @doc "Delete lifecycle metadata for a session."
   @spec delete(String.t()) :: :ok | {:error, term()}
-  def delete(session_key) when is_binary(session_key), do: Store.delete(@table, session_key)
+  def delete(session_key) when is_binary(session_key) do
+    CoreDB.exec("DELETE FROM session_metadata WHERE session_key = ?1", [session_key])
+  end
 
   @doc false
   @spec restore(metadata()) :: :ok | {:error, term()}
   def restore(%{session_key: session_key} = metadata) when is_binary(session_key) do
-    Store.put(@table, session_key, normalize(metadata, session_key))
+    normalized = normalize(metadata, session_key)
+    now = System.system_time(:millisecond)
+
+    CoreDB.exec(
+      """
+      INSERT INTO session_metadata (session_key, metadata_json, version, updated_at_ms)
+      VALUES (?1, ?2, 1, ?3)
+      ON CONFLICT(session_key) DO UPDATE SET
+        metadata_json = excluded.metadata_json,
+        version = session_metadata.version + 1,
+        updated_at_ms = excluded.updated_at_ms
+      """,
+      [session_key, CoreDB.encode_json!(normalized), now]
+    )
   end
 
   defp do_put_acp(_session_key, _acp, 0), do: {:error, :concurrent_update}
 
   defp do_put_acp(session_key, acp, attempts) do
-    with {:ok, existing} <- Store.fetch(@table, session_key) do
+    with {:ok, {existing, version}} <- fetch_row(session_key) do
       now = System.system_time(:millisecond)
 
       updated =
@@ -148,7 +172,7 @@ defmodule LemonCore.SessionMetadataStore do
         |> Map.put(:acp, acp)
         |> Map.put(:updated_at_ms, now)
 
-      case Store.compare_and_swap(@table, session_key, existing, updated) do
+      case cas_put(session_key, version, updated, now) do
         :ok -> :ok
         {:error, :mismatch} -> do_put_acp(session_key, acp, attempts - 1)
         {:error, reason} -> {:error, reason}
@@ -159,7 +183,7 @@ defmodule LemonCore.SessionMetadataStore do
   defp do_clear_acp_run_state(_session_key, 0), do: {:error, :concurrent_update}
 
   defp do_clear_acp_run_state(session_key, attempts) do
-    with {:ok, existing} <- Store.fetch(@table, session_key) do
+    with {:ok, {existing, version}} <- fetch_row(session_key) do
       case existing && normalize(existing, session_key) do
         %{acp: %{} = acp} = current ->
           cleared =
@@ -170,12 +194,14 @@ defmodule LemonCore.SessionMetadataStore do
           if cleared == acp do
             :ok
           else
+            now = System.system_time(:millisecond)
+
             updated =
               current
               |> Map.put(:acp, cleared)
-              |> Map.put(:updated_at_ms, System.system_time(:millisecond))
+              |> Map.put(:updated_at_ms, now)
 
-            case Store.compare_and_swap(@table, session_key, existing, updated) do
+            case cas_put(session_key, version, updated, now) do
               :ok -> :ok
               {:error, :mismatch} -> do_clear_acp_run_state(session_key, attempts - 1)
               {:error, reason} -> {:error, reason}
@@ -191,23 +217,80 @@ defmodule LemonCore.SessionMetadataStore do
   defp do_patch(_session_key, _patch, 0), do: {:error, :concurrent_update}
 
   defp do_patch(session_key, patch, attempts) do
-    existing = stored(session_key)
-    now = System.system_time(:millisecond)
+    with {:ok, {existing, version}} <- fetch_row(session_key) do
+      now = System.system_time(:millisecond)
 
-    updated =
-      existing
-      |> normalize(session_key)
-      |> Map.merge(patch)
-      |> Map.put(:updated_at_ms, now)
+      updated =
+        existing
+        |> normalize(session_key)
+        |> Map.merge(patch)
+        |> Map.put(:updated_at_ms, now)
 
-    case Store.compare_and_swap(@table, session_key, existing, updated) do
-      :ok -> {:ok, updated}
-      {:error, :mismatch} -> do_patch(session_key, patch, attempts - 1)
-      {:error, reason} -> {:error, reason}
+      case cas_put(session_key, version, updated, now) do
+        :ok -> {:ok, updated}
+        {:error, :mismatch} -> do_patch(session_key, patch, attempts - 1)
+        {:error, reason} -> {:error, reason}
+      end
     end
   end
 
-  defp stored(session_key), do: Store.get(@table, session_key)
+  defp fetch_row(session_key) do
+    case CoreDB.query_one(
+           "SELECT metadata_json, version FROM session_metadata WHERE session_key = ?1",
+           [session_key]
+         ) do
+      {:ok, nil} ->
+        {:ok, {nil, nil}}
+
+      {:ok, [json, version]} ->
+        case CoreDB.decode_json(json) do
+          {:ok, value} -> {:ok, {value, version}}
+          _ -> {:error, :store_unavailable}
+        end
+
+      {:error, _} ->
+        {:error, :store_unavailable}
+    end
+  end
+
+  defp cas_put(session_key, nil, updated, now) do
+    json = CoreDB.encode_json!(updated)
+
+    CoreDB.transaction(fn conn ->
+      case Sqlite.exec_changes(
+             conn,
+             """
+             INSERT OR IGNORE INTO session_metadata (session_key, metadata_json, version, updated_at_ms)
+             VALUES (?1, ?2, 1, ?3)
+             """,
+             [session_key, json, now]
+           ) do
+        {:ok, 1} -> :ok
+        {:ok, 0} -> {:error, :mismatch}
+        {:error, reason} -> {:error, reason}
+      end
+    end)
+  end
+
+  defp cas_put(session_key, version, updated, now) when is_integer(version) do
+    json = CoreDB.encode_json!(updated)
+
+    CoreDB.transaction(fn conn ->
+      case Sqlite.exec_changes(
+             conn,
+             """
+             UPDATE session_metadata
+             SET metadata_json = ?1, version = version + 1, updated_at_ms = ?2
+             WHERE session_key = ?3 AND version = ?4
+             """,
+             [json, now, session_key, version]
+           ) do
+        {:ok, 1} -> :ok
+        {:ok, 0} -> {:error, :mismatch}
+        {:error, reason} -> {:error, reason}
+      end
+    end)
+  end
 
   defp normalize(value, session_key) do
     value = if is_map(value), do: value, else: %{}
@@ -243,7 +326,7 @@ defmodule LemonCore.SessionMetadataStore do
 
   defp normalize_patch(attrs) do
     Enum.reduce_while([:title, :pinned, :archived], {:ok, %{}}, fn field, {:ok, acc} ->
-      case fetch(attrs, field) do
+      case fetch_field(attrs, field) do
         :error ->
           {:cont, {:ok, acc}}
 
@@ -293,7 +376,7 @@ defmodule LemonCore.SessionMetadataStore do
 
   defp read(map, key) when is_map(map), do: Map.get(map, key, Map.get(map, Atom.to_string(key)))
 
-  defp fetch(map, key) do
+  defp fetch_field(map, key) do
     cond do
       Map.has_key?(map, key) -> {:ok, Map.get(map, key)}
       Map.has_key?(map, Atom.to_string(key)) -> {:ok, Map.get(map, Atom.to_string(key))}

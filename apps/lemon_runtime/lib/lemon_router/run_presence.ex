@@ -1,8 +1,8 @@
 defmodule LemonRouter.RunPresence do
   @moduledoc false
 
-  alias LemonCore.{MapHelpers, RunStore, Store}
-  alias LemonRouter.{RunOrchestrator, SessionCoordinator}
+  alias LemonCore.{MapHelpers, RunStore}
+  alias LemonRouter.{AdmissionStore, RunOrchestrator, SessionCoordinator}
 
   @scope_keys [:profile_id, :agent_id, :session_key]
   @absorbed_modes [:merged, :steer, :steer_backlog, :redirect]
@@ -132,7 +132,7 @@ defmodule LemonRouter.RunPresence do
 
       # The bracketing snapshots prove the claim did not move while the tombstone was read.
       receipt == %{} and MapHelpers.get_key(admission, :state) == "claimed" ->
-        case Store.fetch(RunOrchestrator.abort_tombstone_table(), id) do
+        case AdmissionStore.fetch_abort_tombstone(id) do
           {:ok, tombstone} ->
             if RunOrchestrator.aborted_before_dispatch?(admission, tombstone),
               do: {:ok, true},

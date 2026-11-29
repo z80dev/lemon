@@ -8,7 +8,7 @@ defmodule LemonWeb.ManagementLiveTest do
   import Phoenix.LiveViewTest
   import Plug.Conn, only: [get_resp_header: 2]
 
-  alias LemonCore.{RunStore, Store}
+  alias LemonCore.RunStore
   alias LemonControlPlane.SessionLifecycle
   alias Phoenix.LiveView.Channel
 
@@ -600,7 +600,7 @@ defmodule LemonWeb.ManagementLiveTest do
       row = SessionLifecycle.get(session_key)
 
       :ok =
-        Store.put(:sessions_index, session_key, %{
+        RunStore.put_session_index_for_test(session_key, %{
           session_key: session_key,
           agent_id: row.agent_id,
           origin: row.origin,

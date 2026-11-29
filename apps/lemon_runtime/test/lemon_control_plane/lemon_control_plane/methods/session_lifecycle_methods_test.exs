@@ -223,7 +223,7 @@ defmodule LemonControlPlane.Methods.SessionLifecycleMethodsTest do
     if is_integer(updated_at_ms) do
       row = SessionLifecycle.get(session_key)
 
-      Store.put(:sessions_index, session_key, %{
+      RunStore.put_session_index_for_test(session_key, %{
         session_key: session_key,
         agent_id: row.agent_id,
         origin: row.origin,
@@ -235,8 +235,8 @@ defmodule LemonControlPlane.Methods.SessionLifecycleMethodsTest do
   end
 
   defp clear_metadata do
-    Store.list(:session_metadata_v1)
-    |> Enum.each(fn {key, _value} -> Store.delete(:session_metadata_v1, key) end)
+    SessionMetadataStore.list()
+    |> Enum.each(fn {key, _value} -> SessionMetadataStore.delete(key) end)
   end
 
   defp agent_id(session_key), do: session_key |> String.split(":") |> Enum.at(1)

@@ -165,15 +165,15 @@ defmodule LemonCore.ExecApprovalExpiryTest do
   end
 
   test "a store slower than the watch timeout returns an error instead of crashing" do
-    store = Process.whereis(Store)
+    db = Process.whereis(LemonRuntime.DB)
     worker = Process.whereis(ExecApprovalExpiry)
     owner = spawn(fn -> receive do: (:stop -> :ok) end)
-    :ok = :sys.suspend(store)
+    :ok = :sys.suspend(db)
 
     try do
       assert {:error, :timeout} = ExecApprovalExpiry.watch_session("slow-store", owner, 50)
     after
-      :ok = :sys.resume(store)
+      :ok = :sys.resume(db)
     end
 
     # The worker finishes the late registration and still monitors the owner.
@@ -199,7 +199,7 @@ defmodule LemonCore.ExecApprovalExpiryTest do
     assert :ok = ExecApprovalExpiry.watch_session("owned-session", owner)
     {task, id} = request("non-owner", session_id: "owned-session")
 
-    {:ok, rows} = Store.fetch_all(:exec_approvals_pending)
+    {:ok, rows} = ExecApprovalStore.fetch_records()
     {:ok, owners} = ExecApprovalStore.fetch_session_owners()
     {_backend, database} = Store.location()
 
@@ -229,7 +229,7 @@ defmodule LemonCore.ExecApprovalExpiryTest do
     :persistent_term.put({ExecApprovalExpiry, :runtime_id}, "follower-runtime")
     restart_child(ExecApprovalExpiry)
 
-    assert {:ok, ^rows} = Store.fetch_all(:exec_approvals_pending)
+    assert {:ok, ^rows} = ExecApprovalStore.fetch_records()
     assert {:ok, ^owners} = ExecApprovalStore.fetch_session_owners()
     assert Task.yield(task, 50) == nil
 
@@ -282,13 +282,7 @@ defmodule LemonCore.ExecApprovalExpiryTest do
       assert {:error, :expired} = ExecApprovals.resolve(id, decision)
     end
 
-    for table <- [
-          :exec_approvals_policy,
-          :exec_approvals_policy_session,
-          :exec_approvals_policy_agent
-        ] do
-      assert [] == Store.list(table)
-    end
+    assert [] == ExecApprovalStore.list_grants_for_test()
   end
 
   test "approval runtime identity is initialized only by explicit boot publication" do

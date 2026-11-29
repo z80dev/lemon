@@ -330,16 +330,20 @@ defmodule LemonRouter.SessionCoordinatorTest do
 
     Enum.each(~w(run1 run2 run3 run4 run-registry-repair), fn run_id ->
       LemonCore.Store.delete(:runs, run_id)
-      LemonCore.Store.delete(:run_receipts, run_id)
-      LemonCore.Store.delete(:native_resume_contexts, {:run, run_id})
+      LemonRouter.RunReceiptStore.delete(run_id)
+      LemonRouter.ResumeResolver.delete_context({:run, run_id})
+      LemonRouter.AdmissionStore.delete_admission(run_id)
+      LemonRouter.AdmissionStore.delete_abort_tombstone(run_id)
     end)
 
     on_exit(fn ->
       restore_event_bridge_impl(original_bridge_impl)
 
       Enum.each(~w(run1 run2 run3 run4 run-registry-repair), fn run_id ->
-        LemonCore.Store.delete(:run_receipts, run_id)
-        LemonCore.Store.delete(:native_resume_contexts, {:run, run_id})
+        LemonRouter.RunReceiptStore.delete(run_id)
+        LemonRouter.ResumeResolver.delete_context({:run, run_id})
+        LemonRouter.AdmissionStore.delete_admission(run_id)
+        LemonRouter.AdmissionStore.delete_abort_tombstone(run_id)
       end)
 
       case original_bridge_test_pid do

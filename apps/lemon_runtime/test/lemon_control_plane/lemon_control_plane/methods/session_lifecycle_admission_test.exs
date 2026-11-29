@@ -826,7 +826,6 @@ defmodule LemonControlPlane.Methods.SessionLifecycleAdmissionTest do
   test "a failed or unknown policy deletion is never reported as success or retried",
        %{key: key} do
     seed_session(key)
-    original = :sys.get_state(Store)
 
     on_exit(fn ->
       Application.delete_env(:lemon_router, :sessions_reset_policy_delete_error)
@@ -847,11 +846,19 @@ defmodule LemonControlPlane.Methods.SessionLifecycleAdmissionTest do
              "mutationMayHaveApplied" => false
            }}
         ] do
-      Application.put_env(:lemon_router, :sessions_reset_policy_delete_error, error)
+      test_pid = self()
 
-      :sys.replace_state(Store, fn state ->
-        {:ok, backend_state} = PolicyDeleteFailingBackend.init([])
-        %{state | backend: PolicyDeleteFailingBackend, backend_state: backend_state}
+      LemonRuntime.CoreDB.put_test_hook(fn
+        :exec, %{sql: sql, params: [_, ^key]} ->
+          if String.contains?(sql, "DELETE FROM policies") do
+            send(test_pid, {:policy_delete, key})
+            {:error, error}
+          else
+            :passthrough
+          end
+
+        _op, _meta ->
+          :passthrough
       end)
 
       try do
@@ -872,10 +879,7 @@ defmodule LemonControlPlane.Methods.SessionLifecycleAdmissionTest do
         assert policy(key) == %{model: "private-model"}
         assert {:ok, [_ | _]} = RunHistoryStore.fetch(key, limit: 1)
       after
-        :sys.replace_state(Store, fn current ->
-          Enum.each(current.backend_state, fn {_key, table} -> :ets.delete(table) end)
-          original
-        end)
+        LemonRuntime.CoreDB.clear_test_hook()
       end
     end
   end
@@ -1041,14 +1045,30 @@ defmodule LemonControlPlane.Methods.SessionLifecycleAdmissionTest do
   end
 
   defp with_suspend_history_on_policy_delete(key, fun) do
-    Application.put_env(:lemon_router, :sessions_reset_suspend_history_key, key)
-    :sys.replace_state(Store, &%{&1 | backend: SuspendHistoryOnPolicyDeleteBackend})
+    LemonRuntime.CoreDB.put_test_hook(fn
+      :exec, %{sql: sql, params: [_, ^key]} ->
+        if String.contains?(sql, "DELETE FROM policies") do
+          if pid = Process.whereis(LemonCore.RunHistoryStore) do
+            try do
+              :sys.suspend(pid)
+            catch
+              :exit, _ -> :ok
+            end
+          end
+        end
+
+        :passthrough
+
+      _op, _meta ->
+        :passthrough
+    end)
+
     fun.()
   end
 
   defp restore_store_backend do
+    LemonRuntime.CoreDB.clear_test_hook()
     Application.delete_env(:lemon_router, :sessions_reset_suspend_history_key)
-    :sys.replace_state(Store, &%{&1 | backend: LemonCore.Store.EtsBackend})
   end
 
   defp forward_node_events(test) do

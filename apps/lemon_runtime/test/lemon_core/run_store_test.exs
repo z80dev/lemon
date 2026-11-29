@@ -69,10 +69,9 @@ defmodule LemonCore.RunStoreTest do
     refute first_index.incarnation == second_index.incarnation
 
     assert :ok =
-             Store.compare_and_swap(:sessions_index, second, second_index, %{
-               second_index
-               | created_at_ms: first_index.created_at_ms
-             })
+             RunStore.update_session_index_for_test(second, fn entry ->
+               %{entry | created_at_ms: first_index.created_at_ms}
+             end)
 
     assert :ok = RunStore.finalize("incarnation-update-#{suffix}", %{session_key: first})
     assert {:ok, updated} = RunStore.ensure_session_incarnation(first)
@@ -169,9 +168,9 @@ defmodule LemonCore.RunStoreTest do
       |> Base.encode16(case: :lower)
       |> String.slice(0, 16)
 
-    assert Store.get(:exec_approvals_policy, {"bash", action_hash}) == nil
-    assert Store.get(:exec_approvals_policy_session, {session_key, "bash", action_hash}) == nil
-    assert Store.get(:exec_approvals_policy_agent, {agent_id, "bash", action_hash}) == nil
+    assert ExecApprovalStore.get_global_policy("bash", action_hash) == nil
+    assert ExecApprovalStore.get_session_policy(session_key, "bash", action_hash) == nil
+    assert ExecApprovalStore.get_agent_policy(agent_id, "bash", action_hash) == nil
   end
 
   test "execution-only MCP credentials never persist in final summaries or event metadata" do

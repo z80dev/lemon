@@ -18,7 +18,7 @@ defmodule LemonRouter.AdmissionContractTest do
 
   use ExUnit.Case, async: false
 
-  alias LemonCore.{RunRequest, RunStore, Store}
+  alias LemonCore.{RunRequest, RunStore}
   alias LemonRouter.{RunOrchestrator, RunProcess, SessionCoordinator, Slots, TestExecutor}
 
   defmodule RecordingRunProcess do
@@ -54,8 +54,8 @@ defmodule LemonRouter.AdmissionContractTest do
       run_supervisor = start_supervised!({DynamicSupervisor, strategy: :one_for_one})
 
       on_exit(fn ->
-        LemonCore.Store.delete(RunOrchestrator.admission_table(), run_id)
-        LemonCore.Store.delete(:run_receipts, run_id)
+        LemonRouter.AdmissionStore.delete_admission(run_id)
+        LemonRouter.RunReceiptStore.delete(run_id)
         RunStore.delete_session("agent:default:test:#{run_id}")
       end)
 
@@ -219,22 +219,21 @@ defmodule LemonRouter.AdmissionContractTest do
   test "an evicted run remains terminal without an accepted receipt" do
     request = intent(unique_id("evicted_receipt"), "completion leaves terminal evidence")
     run_id = request.run_id
-    table = RunOrchestrator.admission_table()
 
     on_exit(fn ->
-      Store.delete(table, run_id)
-      Store.delete(:run_terminals, run_id)
+      LemonRouter.AdmissionStore.delete_admission(run_id)
+      LemonCore.TerminalOutbox.delete_decision_for_test(run_id)
     end)
 
     assert :ok =
-             Store.put(:run_terminals, run_id, %{
+             LemonCore.TerminalOutbox.put_decision_for_test(run_id, %{
                finalized_at_ms: System.system_time(:millisecond)
              })
 
     assert {:error, :evicted} = RunStore.fetch(run_id)
 
     assert :ok =
-             Store.put(table, run_id, %{
+             LemonRouter.AdmissionStore.put_admission(run_id, %{
                state: "submitting",
                scope: %{session_key: request.session_key}
              })
@@ -247,22 +246,21 @@ defmodule LemonRouter.AdmissionContractTest do
 
   test "a receipt query cannot reconcile ownership while the router is stopped" do
     run_id = unique_id("stopped_router_receipt")
-    table = RunOrchestrator.admission_table()
     assert {:ok, epoch} = Registry.meta(LemonRouter.ConversationRegistry, :admission_epoch)
     admission = %{state: "submitting", handoff: {epoch, "attempt", self(), nil}}
-    assert :ok = Store.put(table, run_id, admission)
+    assert :ok = LemonRouter.AdmissionStore.put_admission(run_id, admission)
 
     try do
-      assert :ok = Application.stop(:lemon_runtime)
+      assert :ok = Supervisor.terminate_child(LemonRuntime.Supervisor, LemonRouter.Application)
       refute Process.whereis(LemonRouter.ConversationRegistry)
 
       assert {:ok, %{run_id: ^run_id, state: :outcome_unknown}} =
                RunOrchestrator.run_receipt(run_id)
 
-      assert {:ok, ^admission} = Store.fetch(table, run_id)
+      assert {:ok, ^admission} = LemonRouter.AdmissionStore.fetch_admission(run_id)
     after
-      Store.delete(table, run_id)
-      {:ok, _started} = Application.ensure_all_started(:lemon_runtime)
+      LemonRouter.AdmissionStore.delete_admission(run_id)
+      {:ok, _started} = Supervisor.restart_child(LemonRuntime.Supervisor, LemonRouter.Application)
     end
   end
 
@@ -392,12 +390,9 @@ defmodule LemonRouter.AdmissionContractTest do
 
   defp cancel_queued(:tombstone, run_id) do
     # The fence is durable but the recipient never got its cancellation cast.
-    Store.put(
-      Store,
-      RunOrchestrator.abort_tombstone_table(),
+    LemonRouter.AdmissionStore.put_abort_tombstone(
       run_id,
-      %{state: "aborted", reason_code: :user_requested},
-      durable: true
+      %{state: "aborted", reason_code: :user_requested}
     )
   end
 
@@ -451,9 +446,9 @@ defmodule LemonRouter.AdmissionContractTest do
       assert_receive {:DOWN, ^ref, :process, ^pid, _}, 2_000
     end
 
-    LemonCore.Store.delete(RunOrchestrator.admission_table(), run_id)
-    LemonCore.Store.delete(RunOrchestrator.abort_tombstone_table(), run_id)
-    LemonCore.Store.delete(:run_receipts, run_id)
+    LemonRouter.AdmissionStore.delete_admission(run_id)
+    LemonRouter.AdmissionStore.delete_abort_tombstone(run_id)
+    LemonRouter.RunReceiptStore.delete(run_id)
     RunStore.delete_session(session_key)
   end
 

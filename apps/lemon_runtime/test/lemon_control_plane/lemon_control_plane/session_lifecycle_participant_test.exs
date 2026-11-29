@@ -140,14 +140,32 @@ defmodule LemonControlPlane.SessionLifecycleParticipantTest do
   end
 
   test "an unavailable approval store makes delete fail and never report verified" do
+    alias LemonRuntime.CoreDB
+
     key = seeded("store_unavailable")
     assert :ok = ChatStateStore.put(key, %{messages: ["keep"]})
+    armed = :atomics.new(1, [])
+    :atomics.put(armed, 1, 1)
+
+    CoreDB.put_test_hook(fn
+      :query_all, %{sql: sql} ->
+        if String.contains?(sql, "exec_approval_policies") and
+             :atomics.compare_exchange(armed, 1, 1, 0) == :ok do
+          {:error, :boom}
+        else
+          :passthrough
+        end
+
+      _op, _meta ->
+        :passthrough
+    end)
 
     result =
-      with_backend(fn ->
-        FaultBackend.fail_next(:list, :exec_approvals_policy_session)
+      try do
         SessionCleanup.delete(key)
-      end)
+      after
+        CoreDB.clear_test_hook()
+      end
 
     assert {:error, {:participant_unavailable, :exec_approval_grants}} = result
     assert ChatStateStore.get(key).messages == ["keep"]
@@ -173,14 +191,32 @@ defmodule LemonControlPlane.SessionLifecycleParticipantTest do
   end
 
   test "a failing session-index delete returns an error and broadcasts no lifecycle event" do
+    alias LemonRuntime.CoreDB
+
     key = seeded("index_delete_fault")
     :ok = Bus.subscribe("sessions:lifecycle")
+    armed = :atomics.new(1, [])
+    :atomics.put(armed, 1, 1)
+
+    CoreDB.put_test_hook(fn
+      :exec, %{sql: sql} ->
+        if String.contains?(sql, "DELETE FROM sessions_index") and
+             :atomics.compare_exchange(armed, 1, 1, 0) == :ok do
+          {:error, :boom}
+        else
+          :passthrough
+        end
+
+      _op, _meta ->
+        :passthrough
+    end)
 
     result =
-      with_backend(fn ->
-        FaultBackend.fail_next(:delete, :sessions_index)
+      try do
         RunStore.delete_session(key)
-      end)
+      after
+        CoreDB.clear_test_hook()
+      end
 
     assert {:error, _} = result
     refute_receive {:session_history_deleted, ^key, _}, 100

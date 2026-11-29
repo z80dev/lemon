@@ -204,10 +204,10 @@ defmodule LemonWeb.SessionParticipantsTest do
     assert Store.get(:telegram_msg_session, s.msg_key) == nil
     assert Store.get(:telegram_msg_resume, s.msg_key) == nil
     assert Store.get(:discord_selected_resume, s.key) == nil
-    assert Store.get(:pending_compaction, s.key) == nil
+    assert LemonRouter.PendingCompactionStore.get(s.key) == nil
 
     assert Store.get(:telegram_session_model, s.key) == "model"
-    assert Store.get(:web_session_cwds, s.key) == "/tmp/participant-cwd"
+    assert LemonWeb.SessionCwd.recorded(s.key) == {:ok, "/tmp/participant-cwd"}
     assert Store.get(:goals, s.key) != nil
     assert [%Document{}] = MemoryStore.search(s.word, scope: :all, limit: 10)
   end
@@ -263,8 +263,8 @@ defmodule LemonWeb.SessionParticipantsTest do
     :ok = Store.put(:telegram_session_model, key, "model")
     :ok = Store.put(:discord_session_model, key, "model")
     :ok = Store.put(:discord_selected_resume, key, token)
-    :ok = Store.put(:pending_compaction, key, %{reason: "test"})
-    :ok = Store.put(:agent_messaging_sessions, key, %{profile_id: "p"})
+    :ok = LemonRouter.PendingCompactionStore.put(key, %{reason: "test"})
+    :ok = LemonRouter.AgentMessagingSessions.put_for_test(key, %{profile_id: "p"})
     :ok = Store.put(:goals, key, %{objective: "ship it", status: "active"})
     :ok = LemonWeb.SessionCwd.remember(key, "/tmp/participant-cwd")
     :ok = SessionPins.pin(native_id, "anthropic", nil, "model")
@@ -350,10 +350,15 @@ defmodule LemonWeb.SessionParticipantsTest do
       Store.get(:telegram_session_model, s.key),
       Store.get(:discord_session_model, s.key),
       Store.get(:discord_selected_resume, s.key),
-      Store.get(:pending_compaction, s.key),
-      Store.get(:agent_messaging_sessions, s.key),
+      LemonRouter.PendingCompactionStore.get(s.key),
+      LemonRouter.AgentMessagingSessions.get_for_test(s.key),
       Store.get(:goals, s.key),
-      Store.get(:web_session_cwds, s.key),
+      case(LemonWeb.SessionCwd.recorded(s.key),
+        do: (
+          {:ok, cwd} -> cwd
+          _ -> nil
+        )
+      ),
       SessionPins.get(s.native_id)
     ]
   end

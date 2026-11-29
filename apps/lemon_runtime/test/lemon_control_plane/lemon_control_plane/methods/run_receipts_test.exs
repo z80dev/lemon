@@ -18,8 +18,8 @@ defmodule LemonControlPlane.Methods.RunReceiptsTest do
     on_exit(fn ->
       LemonRouter.TestHelper.restore(previous)
 
-      LemonCore.Store.delete(:run_receipts, run_id)
-      LemonCore.Store.delete(RunOrchestrator.admission_table(), run_id)
+      LemonRouter.RunReceiptStore.delete(run_id)
+      LemonRouter.AdmissionStore.delete_admission(run_id)
       LemonCore.Store.delete(:runs, run_id)
     end)
 
@@ -56,7 +56,7 @@ defmodule LemonControlPlane.Methods.RunReceiptsTest do
 
   test "an ambiguous admission fence is not a missing or retryable run", %{run_id: id} do
     :ok =
-      LemonCore.Store.put(RunOrchestrator.admission_table(), id, %{
+      LemonRouter.AdmissionStore.put_admission(id, %{
         state: "submitting",
         identity: "private_request_hash"
       })

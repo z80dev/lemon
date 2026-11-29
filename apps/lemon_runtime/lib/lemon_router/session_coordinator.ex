@@ -436,20 +436,14 @@ defmodule LemonRouter.SessionCoordinator do
   defp claim_handoff(_run_id, nil, _sender), do: :ok
 
   defp claim_handoff(run_id, attempt, sender) do
-    store = LemonCore.Store
-    table = LemonRouter.RunOrchestrator.admission_table()
-
     with {:ok, %{state: "submitting", handoff: {epoch, ^attempt, ^sender, nil}} = row} <-
-           store.fetch(table, run_id),
+           LemonRouter.AdmissionStore.fetch_admission(run_id),
          :ok <- check_abort_fence(run_id),
          :ok <-
-           store.compare_and_swap(
-             store,
-             table,
+           LemonRouter.AdmissionStore.cas_admission(
              run_id,
              row,
-             %{row | handoff: {epoch, attempt, sender, self()}},
-             durable: true
+             %{row | handoff: {epoch, attempt, sender, self()}}
            ) do
       :ok
     else
@@ -1022,7 +1016,7 @@ defmodule LemonRouter.SessionCoordinator do
   end
 
   defp check_abort_fence(run_id) do
-    case LemonCore.Store.fetch(LemonRouter.RunOrchestrator.abort_tombstone_table(), run_id) do
+    case LemonRouter.AdmissionStore.fetch_abort_tombstone(run_id) do
       {:ok, nil} ->
         :ok
 

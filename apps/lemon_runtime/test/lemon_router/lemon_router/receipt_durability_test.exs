@@ -1,38 +1,18 @@
 defmodule LemonRouter.ReceiptDurabilityTest do
   use ExUnit.Case, async: false
 
-  alias LemonCore.Store
-  alias LemonCore.Store.SqliteBackend
   alias LemonRouter.{RunOrchestrator, RunReceiptStore}
+  alias LemonRuntime.DB
 
   test "receipt writes use durable commits; receipt and presence reads never checkpoint" do
-    path =
-      Path.join(
-        System.tmp_dir!(),
-        "receipt_durable_#{System.unique_integer([:positive, :monotonic])}.db"
-      )
-
-    original = :sys.get_state(Store)
     owner = self()
-    store_pid = Process.whereis(Store)
-    handler = {__MODULE__, make_ref()}
+    db_pid = Process.whereis(DB)
+    assert is_pid(db_pid)
+    on_exit(fn -> RunReceiptStore.delete("run_receipt_durable") end)
 
-    :ok =
-      :telemetry.attach_many(
-        handler,
-        [[:lemon, :store, :sqlite, :durable_write], [:lemon, :store, :sqlite, :checkpoint]],
-        fn event, _, _, _ ->
-          if self() == store_pid, do: send(owner, {:sqlite_event, List.last(event)})
-        end,
-        nil
-      )
+    :erlang.trace(db_pid, true, [:receive])
 
     try do
-      :sys.replace_state(Store, fn state ->
-        {:ok, backend_state} = SqliteBackend.init(path: path, ephemeral_tables: [])
-        %{state | backend: SqliteBackend, backend_state: backend_state}
-      end)
-
       receipt = %{
         run_id: "run_receipt_durable",
         session_key: "agent:receipt:durable",
@@ -42,8 +22,9 @@ defmodule LemonRouter.ReceiptDurabilityTest do
       }
 
       assert :ok = RunReceiptStore.put(receipt)
-      assert_received {:sqlite_event, :durable_write}
-      refute_received {:sqlite_event, :checkpoint}
+      events = drain_db_ops()
+      assert :write_durable in events
+      refute :sync in events
 
       for _ <- 1..10 do
         assert {:ok, %{run_id: "run_receipt_durable"}} = RunReceiptStore.fetch(receipt.run_id)
@@ -51,20 +32,31 @@ defmodule LemonRouter.ReceiptDurabilityTest do
         assert {:ok, %{admissions: _, receipts: %{"run_receipt_durable" => _}}} =
                  RunOrchestrator.presence_snapshot()
 
-        refute_received {:sqlite_event, :checkpoint}
-        refute_received {:sqlite_event, :durable_write}
+        read_events = drain_db_ops()
+        refute :sync in read_events
+        refute :write_durable in read_events
       end
 
-      assert :ok = Store.sync()
-      assert_received {:sqlite_event, :checkpoint}
+      assert :ok = DB.sync()
+      assert :sync in drain_db_ops()
+      _ = owner
     after
-      :sys.replace_state(Store, fn state ->
-        SqliteBackend.close(state.backend_state)
-        original
-      end)
+      :erlang.trace(db_pid, false, [:receive])
+    end
+  end
 
-      :telemetry.detach(handler)
-      Enum.each([path, path <> "-wal", path <> "-shm"], &File.rm/1)
+  defp drain_db_ops(acc \\ []) do
+    receive do
+      {:trace, _pid, :receive, {:"$gen_call", _from, {:write_durable, _fun}}} ->
+        drain_db_ops([:write_durable | acc])
+
+      {:trace, _pid, :receive, {:"$gen_call", _from, :sync}} ->
+        drain_db_ops([:sync | acc])
+
+      {:trace, _pid, :receive, _other} ->
+        drain_db_ops(acc)
+    after
+      20 -> Enum.reverse(acc)
     end
   end
 end

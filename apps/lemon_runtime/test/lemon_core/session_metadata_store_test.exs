@@ -102,8 +102,8 @@ defmodule LemonCore.SessionMetadataStoreTest do
   end
 
   defp clear_metadata do
-    LemonCore.Store.list(:session_metadata_v1)
-    |> Enum.each(fn {key, _value} -> LemonCore.Store.delete(:session_metadata_v1, key) end)
+    SessionMetadataStore.list()
+    |> Enum.each(fn {key, _value} -> SessionMetadataStore.delete(key) end)
   end
 
   defp unique_session_key do

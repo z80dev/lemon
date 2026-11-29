@@ -32,6 +32,7 @@ defmodule LemonRouter.RunOrchestrator do
   }
 
   alias LemonRouter.{
+    AdmissionStore,
     PendingCompaction,
     RunProcess,
     RunStarter,
@@ -41,6 +42,7 @@ defmodule LemonRouter.RunOrchestrator do
   }
 
   alias LemonRouter.RestartCarryover.CrashRecovery
+  alias LemonRuntime.CoreDB
 
   @abort_tombstone_ttl_ms 300_000
   # The one window for submit, abort, native follow-up, lifecycle-fence and
@@ -78,7 +80,7 @@ defmodule LemonRouter.RunOrchestrator do
   @doc false
   def presence_snapshot(server \\ __MODULE__) do
     with :ok <- GenServer.call(server, :presence_barrier, @serialized_mutation_timeout_ms),
-         {:ok, admissions} <- Store.fetch_all(@run_admission_table),
+         {:ok, admissions} <- AdmissionStore.fetch_all_admissions(),
          {:ok, receipts} <- LemonRouter.RunReceiptStore.fetch_all() do
       {:ok, %{admissions: Map.new(admissions), receipts: Map.new(receipts)}}
     else
@@ -237,8 +239,8 @@ defmodule LemonRouter.RunOrchestrator do
 
       {:ok, nil} ->
         # Read the permanent tombstone before the admission; see aborted_before_dispatch?/2.
-        with {:ok, tombstone} <- Store.fetch(@abort_tombstone_table, run_id),
-             {:ok, admission} <- Store.fetch(@run_admission_table, run_id) do
+        with {:ok, tombstone} <- AdmissionStore.fetch_abort_tombstone(run_id),
+             {:ok, admission} <- AdmissionStore.fetch_admission(run_id) do
           cond do
             aborted_before_dispatch?(admission, tombstone) ->
               confirmed_receipt(run_id, admission, :aborted)
@@ -264,7 +266,7 @@ defmodule LemonRouter.RunOrchestrator do
   end
 
   defp confirmed_receipt(run_id, admission, state) do
-    case Store.confirm_durable() do
+    case CoreDB.confirm_durable() do
       :ok -> {:ok, unresolved_receipt(run_id, admission_session_key(admission), state)}
       _ -> {:error, :unavailable}
     end
@@ -340,9 +342,7 @@ defmodule LemonRouter.RunOrchestrator do
   defp reject_unclaimed_handoff(run_id, admission, tombstone, unknown) do
     rejected = rejected_admission(Map.delete(admission, :handoff), :not_started)
 
-    case Store.compare_and_swap(Store, @run_admission_table, run_id, admission, rejected,
-           durable: true
-         ) do
+    case AdmissionStore.cas_admission(run_id, admission, rejected) do
       :ok ->
         state = if is_map(tombstone), do: :aborted, else: :rejected
         {:ok, unresolved_receipt(run_id, admission_session_key(admission), state)}
@@ -549,6 +549,7 @@ defmodule LemonRouter.RunOrchestrator do
       accepted_run_ids: %{}
     }
 
+    CoreDB.register_default_sweeps()
     schedule_receipt_compaction(state)
     {:ok, state, {:continue, :watch_lifecycle_fences}}
   end
@@ -1013,8 +1014,8 @@ defmodule LemonRouter.RunOrchestrator do
   end
 
   defp recover_crashed_admission(run_id, expected, state, disposition) do
-    with {:ok, tombstone} <- Store.fetch(@abort_tombstone_table, run_id),
-         {:ok, current} <- Store.fetch(@run_admission_table, run_id),
+    with {:ok, tombstone} <- AdmissionStore.fetch_abort_tombstone(run_id),
+         {:ok, current} <- AdmissionStore.fetch_admission(run_id),
          {:ok, decision} <- LemonCore.TerminalOutbox.decision(run_id),
          {:ok, run} <- if(is_map(decision), do: {:ok, nil}, else: RunStore.fetch(run_id)),
          {:ok, receipt} <- LemonRouter.RunReceiptStore.fetch(run_id) do
@@ -1096,10 +1097,7 @@ defmodule LemonRouter.RunOrchestrator do
     # This durable CAS consumes the attempt before any coordinator/executor I/O.
     # The original admission identity is retained: external replay is still an
     # acknowledgement, never permission to dispatch a continuation.
-    with :ok <-
-           Store.compare_and_swap(Store, @run_admission_table, request.run_id, current, claimed,
-             durable: true
-           ),
+    with :ok <- AdmissionStore.cas_admission(request.run_id, current, claimed),
          :ok <- CrashRecovery.record(request.run_id, :resumed, :hard_crash, attempt) do
       identity = Map.fetch!(current, :identity)
       result = do_submit(attach_request_identity(request, identity), state, :recovery)
@@ -1182,7 +1180,7 @@ defmodule LemonRouter.RunOrchestrator do
   end
 
   defp native_followup_once(source, request, identity, from, state) do
-    case Store.fetch(@run_admission_table, request.run_id) do
+    case AdmissionStore.fetch_admission(request.run_id) do
       {:ok, nil} ->
         reserve_native_followup(source, request, identity, from, state)
 
@@ -1245,7 +1243,7 @@ defmodule LemonRouter.RunOrchestrator do
       scope: %{profile_id: nil, agent_id: request.agent_id, session_key: request.session_key}
     }
 
-    case Store.put_new(Store, @run_admission_table, request.run_id, entry, durable: true) do
+    case AdmissionStore.put_admission_new(request.run_id, entry) do
       :ok -> {:error, reason}
       _ -> {:error, :outcome_unknown}
     end
@@ -1310,7 +1308,7 @@ defmodule LemonRouter.RunOrchestrator do
            :ok <- LemonRouter.NativeLineage.current_target(admitted, check.destination),
            :ok <- LemonRouter.NativeLineage.record_outcome(check.run_id, :dispatch_pending),
            {:ok, run_id} <- submit_native_followup_request(admitted, check.identity, state),
-           {:ok, current} <- Store.fetch(@run_admission_table, run_id),
+           {:ok, current} <- AdmissionStore.fetch_admission(run_id),
            {:ok, _} <-
              persist_accepted_admission(
                run_id,
@@ -1324,7 +1322,7 @@ defmodule LemonRouter.RunOrchestrator do
   end
 
   defp native_reservation_current(run_id, entry) do
-    case Store.fetch(@run_admission_table, run_id) do
+    case AdmissionStore.fetch_admission(run_id) do
       {:ok, ^entry} -> :ok
       _ -> {:error, :outcome_unknown}
     end
@@ -1417,7 +1415,7 @@ defmodule LemonRouter.RunOrchestrator do
       scope: admission_scope(params)
     }
 
-    case Store.put_new(Store, @run_admission_table, params.run_id, entry, durable: true) do
+    case AdmissionStore.put_admission_new(params.run_id, entry) do
       :ok -> {:ok, entry, :new}
       {:error, :exists} -> existing_admission(params.run_id, identity)
       {:error, :outcome_unknown} -> {:error, :outcome_unknown}
@@ -1429,7 +1427,7 @@ defmodule LemonRouter.RunOrchestrator do
   end
 
   defp existing_admission(run_id, identity) do
-    case Store.fetch(@run_admission_table, run_id) do
+    case AdmissionStore.fetch_admission(run_id) do
       {:ok, %{} = entry} ->
         if MapHelpers.get_key(entry, :identity) == identity do
           case compact_existing_admission(run_id, entry, identity) do
@@ -1464,7 +1462,7 @@ defmodule LemonRouter.RunOrchestrator do
   end
 
   defp continue_accepted_admission(params, identity, _admission, state) do
-    case Store.confirm_durable() do
+    case CoreDB.confirm_durable() do
       :ok ->
         cache_until_ms = System.system_time(:millisecond) + state.run_admission_retention_ms
 
@@ -1568,14 +1566,7 @@ defmodule LemonRouter.RunOrchestrator do
         {submitting, :new}
       end
 
-    case Store.compare_and_swap(
-           Store,
-           @run_admission_table,
-           params.run_id,
-           admission,
-           submitting,
-           durable: true
-         ) do
+    case AdmissionStore.cas_admission(params.run_id, admission, submitting) do
       :ok ->
         case do_submit(attach_request_identity(params, identity), state, mode) do
           {:ok, run_id} ->
@@ -1633,16 +1624,9 @@ defmodule LemonRouter.RunOrchestrator do
   end
 
   defp persist_rejected_admission(run_id, submitting, admission, reason) do
-    with {:ok, current} <- Store.fetch(@run_admission_table, run_id),
+    with {:ok, current} <- AdmissionStore.fetch_admission(run_id),
          true <- unchanged_handoff?(submitting, current) do
-      Store.compare_and_swap(
-        Store,
-        @run_admission_table,
-        run_id,
-        current,
-        rejected_admission(admission, reason),
-        durable: true
-      )
+      AdmissionStore.cas_admission(run_id, current, rejected_admission(admission, reason))
     else
       false -> {:error, :mismatch}
       error -> error
@@ -1734,9 +1718,7 @@ defmodule LemonRouter.RunOrchestrator do
     expires_at_ms = System.system_time(:millisecond) + retention_ms
     replacement = compact_admission("accepted", identity, expected)
 
-    case Store.compare_and_swap(Store, @run_admission_table, run_id, expected, replacement,
-           durable: true
-         ) do
+    case AdmissionStore.cas_admission(run_id, expected, replacement) do
       :ok ->
         {:ok, expires_at_ms}
 
@@ -1951,7 +1933,7 @@ defmodule LemonRouter.RunOrchestrator do
   end
 
   defp fetch_abort_tombstone(run_id, state) do
-    case Store.fetch(@abort_tombstone_table, run_id) do
+    case AdmissionStore.fetch_abort_tombstone(run_id) do
       {:ok, nil} ->
         {:none, %{state | abort_tombstones: Map.delete(state.abort_tombstones, run_id)}}
 
@@ -1974,10 +1956,7 @@ defmodule LemonRouter.RunOrchestrator do
             else: %{state: "aborted", reason_code: reason_code, expires_at_ms: expires_at_ms}
 
         if expired? do
-          _ =
-            Store.compare_and_swap(Store, @abort_tombstone_table, run_id, tombstone, normalized,
-              durable: true
-            )
+          _ = AdmissionStore.cas_abort_tombstone(run_id, tombstone, normalized)
         end
 
         next_state =
@@ -2000,7 +1979,7 @@ defmodule LemonRouter.RunOrchestrator do
   end
 
   defp persist_abort_tombstone(run_id, tombstone) do
-    case Store.put(Store, @abort_tombstone_table, run_id, tombstone, durable: true) do
+    case AdmissionStore.put_abort_tombstone(run_id, tombstone) do
       :ok -> :ok
       {:error, _reason} = error -> error
       _unexpected -> {:error, :store_unavailable}
@@ -2035,9 +2014,7 @@ defmodule LemonRouter.RunOrchestrator do
         if entry == compacted do
           {:ok, entry}
         else
-          case Store.compare_and_swap(Store, @run_admission_table, run_id, entry, compacted,
-                 durable: true
-               ) do
+          case AdmissionStore.cas_admission(run_id, entry, compacted) do
             :ok -> {:ok, compacted}
             {:error, :mismatch} -> {:error, :concurrent_change}
             {:error, reason} -> {:error, reason}
@@ -2051,8 +2028,7 @@ defmodule LemonRouter.RunOrchestrator do
   end
 
   defp compact_durable_admissions(now_ms) do
-    @run_admission_table
-    |> Store.list()
+    AdmissionStore.list_admissions()
     |> Enum.each(fn
       {run_id, entry} when is_map(entry) ->
         case MapHelpers.get_key(entry, :state) do
@@ -2061,10 +2037,7 @@ defmodule LemonRouter.RunOrchestrator do
                  admission_expires_at_ms(entry, @run_admission_retention_ms),
                  now_ms
                ) do
-              _ =
-                Store.compare_and_delete(Store, @run_admission_table, run_id, entry,
-                  durable: true
-                )
+              _ = AdmissionStore.compare_and_delete_admission(run_id, entry)
             end
 
           state when state in ["accepted", "submitting"] ->
@@ -2072,10 +2045,7 @@ defmodule LemonRouter.RunOrchestrator do
             compacted = compact_admission(state, identity, entry)
 
             if entry != compacted,
-              do:
-                Store.compare_and_swap(Store, @run_admission_table, run_id, entry, compacted,
-                  durable: true
-                )
+              do: AdmissionStore.cas_admission(run_id, entry, compacted)
 
           _state ->
             :ok
@@ -2087,8 +2057,7 @@ defmodule LemonRouter.RunOrchestrator do
   end
 
   defp compact_abort_tombstones(now_ms) do
-    @abort_tombstone_table
-    |> Store.list()
+    AdmissionStore.list_abort_tombstones()
     |> Enum.each(fn
       {run_id, tombstone} when is_map(tombstone) ->
         expires_at_ms = MapHelpers.get_key(tombstone, :expires_at_ms)
@@ -2105,10 +2074,7 @@ defmodule LemonRouter.RunOrchestrator do
             else: %{state: "aborted", reason_code: reason_code, expires_at_ms: expires_at_ms}
 
         if tombstone != compacted do
-          _ =
-            Store.compare_and_swap(Store, @abort_tombstone_table, run_id, tombstone, compacted,
-              durable: true
-            )
+          _ = AdmissionStore.cas_abort_tombstone(run_id, tombstone, compacted)
         end
 
       _invalid ->

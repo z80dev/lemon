@@ -4,10 +4,8 @@ defmodule LemonCore.ExecApprovalRetentionTest do
   """
   use ExUnit.Case, async: false
 
-  alias LemonCore.{ExecApprovals, ExecApprovalStore, Store}
-
-  @pending :exec_approvals_pending
-  @index :exec_approval_owner_index
+  alias LemonCore.{ExecApprovals, ExecApprovalStore, Sqlite}
+  alias LemonRuntime.{CoreDB, DB}
 
   setup do
     LemonCore.Bus.subscribe("exec_approvals")
@@ -22,39 +20,57 @@ defmodule LemonCore.ExecApprovalRetentionTest do
   end
 
   test "run end reads only that run's approvals, not 10k unrelated terminal rows" do
-    for i <- 1..10_000 do
-      id = "unrelated-#{i}"
+    now = System.system_time(:millisecond)
 
-      :ok =
-        Store.put(
-          @pending,
-          id,
-          ExecApprovalStore.terminal_record(%{
-            approval_id: id,
-            session_key: "agent:test:other",
-            run_id: "run-other-#{i}",
-            decision: :deny,
-            outcome: :denied,
-            resolved_at_ms: 1,
-            pending_hash: "digest"
-          })
-        )
-    end
+    :ok =
+      DB.transaction(fn conn ->
+        Enum.each(1..10_000, fn i ->
+          id = "unrelated-#{i}"
+
+          record =
+            ExecApprovalStore.terminal_record(%{
+              approval_id: id,
+              session_key: "agent:test:other",
+              run_id: "run-other-#{i}",
+              decision: :deny,
+              outcome: :denied,
+              resolved_at_ms: 1,
+              pending_hash: "digest"
+            })
+
+          :ok =
+            Sqlite.exec(
+              conn,
+              """
+              INSERT INTO exec_approvals_pending
+                (approval_id, owner_key, session_key, status, record_json, version, updated_at_ms, expires_at_ms)
+              VALUES (?1, NULL, ?2, 'terminal', ?3, 1, ?4, ?5)
+              """,
+              [id, "agent:test:other", CoreDB.encode_json!(record), now, record.expires_at]
+            )
+        end)
+
+        :ok
+      end)
 
     {task, id} = request("owner-indexed", "run-owner-indexed", "session-owner-indexed")
 
     calls =
-      store_calls(fn ->
+      db_calls(fn ->
         assert {:ok, 1} = ExecApprovals.expire_owner({:run, "run-owner-indexed"})
       end)
 
-    refute Enum.any?(
-             calls,
-             &match?({op, _table} when op in [:generic_list, :generic_fetch_all], &1)
-           )
+    refute Enum.any?(calls, fn
+             {:query_all, sql, _params} ->
+               String.contains?(sql, "exec_approvals_pending") and
+                 not String.contains?(sql, "WHERE")
+
+             _ ->
+               false
+           end)
 
     # Index read, record read, expiry CAS, index cleanup: independent of table size.
-    assert Enum.count(calls, &match?({_op, table} when table in [@pending, @index], &1)) <= 8
+    assert length(calls) <= 10
     assert {:ok, :denied} = Task.await(task)
     assert {:error, :expired} = ExecApprovals.resolve(id, :approve_once)
     assert {:ok, []} = ExecApprovalStore.fetch_owner_index({:run, "run-owner-indexed"})
@@ -66,7 +82,8 @@ defmodule LemonCore.ExecApprovalRetentionTest do
 
   test "terminal receipts are swept after retention and the tables stay bounded across a run loop" do
     Application.put_env(:lemon_core, :exec_approval_receipt_retention_ms, 1)
-    before = length(Store.list(@pending))
+    {:ok, before_rows} = ExecApprovalStore.fetch_records()
+    before = length(before_rows)
 
     ids =
       for i <- 1..25 do
@@ -79,14 +96,14 @@ defmodule LemonCore.ExecApprovalRetentionTest do
     # Resolution already removed the IDs from both owner indexes.
     assert {:ok, []} = ExecApprovalStore.fetch_owner_index({:run, "run-loop"})
     assert {:ok, []} = ExecApprovalStore.fetch_owner_index({:session, "session-loop"})
-    assert length(Store.list(@pending)) == before + 25
+    assert {:ok, after_rows} = ExecApprovalStore.fetch_records()
+    assert length(after_rows) == before + 25
 
     Process.sleep(5)
-    send(Process.whereis(Store), :sweep_expired)
-    assert :ok = Store.ping()
+    :ok = DB.run_sweeps()
 
-    assert length(Store.list(@pending)) == before
-    assert Store.list(@index) == []
+    assert {:ok, swept_rows} = ExecApprovalStore.fetch_records()
+    assert length(swept_rows) == before
 
     for id <- ids do
       assert {:ok, nil} = ExecApprovalStore.fetch_record(id)
@@ -99,8 +116,7 @@ defmodule LemonCore.ExecApprovalRetentionTest do
     {task, id} = request("unswept", "run-unswept", nil)
 
     Process.sleep(5)
-    send(Process.whereis(Store), :sweep_expired)
-    assert :ok = Store.ping()
+    :ok = DB.run_sweeps()
 
     assert %{id: ^id} = ExecApprovalStore.get_pending(id)
     assert {:ok, 1} = ExecApprovals.expire_owner({:run, "run-unswept"})
@@ -109,7 +125,7 @@ defmodule LemonCore.ExecApprovalRetentionTest do
 
   test "recovery stamps legacy terminal records so the sweep can remove them" do
     receipt = %{approval_id: "legacy-terminal", outcome: :denied, decision: :deny}
-    :ok = Store.put(@pending, "legacy-terminal", %{resolution: receipt})
+    :ok = ExecApprovalStore.put_pending("legacy-terminal", %{resolution: receipt})
 
     assert {:ok, _count} = ExecApprovals.reconcile_runtime()
 
@@ -142,16 +158,15 @@ defmodule LemonCore.ExecApprovalRetentionTest do
     {task, id}
   end
 
-  # {operation, table} of every Store call `fun` makes.
-  defp store_calls(fun) do
-    store = Process.whereis(Store)
-    :erlang.trace(store, true, [:receive])
+  defp db_calls(fun) do
+    db = Process.whereis(DB)
+    :erlang.trace(db, true, [:receive])
 
     try do
       fun.()
-      Store.ping()
+      DB.ping()
     after
-      :erlang.trace(store, false, [:receive])
+      :erlang.trace(db, false, [:receive])
     end
 
     collect([])
@@ -159,8 +174,11 @@ defmodule LemonCore.ExecApprovalRetentionTest do
 
   defp collect(acc) do
     receive do
+      {:trace, _pid, :receive, {:"$gen_call", _from, :ping}} ->
+        collect(acc)
+
       {:trace, _pid, :receive, {:"$gen_call", _from, request}} when is_tuple(request) ->
-        collect([{elem(request, 0), elem(request, 1)} | acc])
+        collect([request | acc])
 
       {:trace, _pid, :receive, _other} ->
         collect(acc)
@@ -170,8 +188,6 @@ defmodule LemonCore.ExecApprovalRetentionTest do
   end
 
   defp clear do
-    for table <- [@pending, @index, :exec_approval_session_owners],
-        {key, _value} <- Store.list(table),
-        do: Store.delete(table, key)
+    ExecApprovalStore.clear_for_test()
   end
 end

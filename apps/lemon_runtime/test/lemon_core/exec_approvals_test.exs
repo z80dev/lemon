@@ -64,19 +64,10 @@ defmodule LemonCore.ExecApprovalsTest do
   end
 
   defp clear_approval_tables do
-    [
-      :exec_approvals_pending,
-      :exec_approvals_policy,
-      :exec_approvals_policy_agent,
-      :exec_approvals_policy_session,
-      :introspection_log
-    ]
-    |> Enum.each(fn table ->
-      Store.list(table)
-      |> Enum.each(fn {key, _value} ->
-        Store.delete(table, key)
-      end)
-    end)
+    ExecApprovalStore.clear_for_test()
+
+    Store.list(:introspection_log)
+    |> Enum.each(fn {key, _value} -> Store.delete(:introspection_log, key) end)
   end
 
   describe "request/1" do
@@ -85,7 +76,7 @@ defmodule LemonCore.ExecApprovalsTest do
       action = %{command: "ls -la"}
       action_hash = hash_action(action)
 
-      Store.put(:exec_approvals_policy, {"bash", action_hash}, %{
+      ExecApprovalStore.put_global_policy("bash", action_hash, %{
         tool: "bash",
         action_hash: action_hash,
         scope: :global,
@@ -109,7 +100,7 @@ defmodule LemonCore.ExecApprovalsTest do
       action_hash = hash_action(action)
       session_key = "agent:test:main"
 
-      Store.put(:exec_approvals_policy_session, {session_key, "bash", action_hash}, %{
+      ExecApprovalStore.put_session_policy(session_key, "bash", action_hash, %{
         tool: "bash",
         action_hash: action_hash,
         scope: :session,
@@ -132,7 +123,7 @@ defmodule LemonCore.ExecApprovalsTest do
       action = %{command: "ls -la"}
       action_hash = hash_action(action)
 
-      Store.put(:exec_approvals_policy_agent, {"test", "bash", action_hash}, %{
+      ExecApprovalStore.put_agent_policy("test", "bash", action_hash, %{
         tool: "bash",
         action_hash: action_hash,
         scope: :agent,
@@ -339,14 +330,14 @@ defmodule LemonCore.ExecApprovalsTest do
         requested_at_ms: System.system_time(:millisecond)
       }
 
-      Store.put(:exec_approvals_pending, pending.id, pending)
+      ExecApprovalStore.put_pending(pending.id, pending)
 
       {:ok, %{decision: :approve_session, outcome: :approved}} =
         ExecApprovals.resolve(pending.id, :approve_session)
 
       # Verify the approval was stored at session scope
       action_hash = hash_action(pending.action)
-      stored = Store.get(:exec_approvals_policy_session, {"agent:test:main", "bash", action_hash})
+      stored = ExecApprovalStore.get_session_policy("agent:test:main", "bash", action_hash)
 
       assert stored != nil
       assert stored.approved == true
@@ -364,13 +355,13 @@ defmodule LemonCore.ExecApprovalsTest do
         requested_at_ms: System.system_time(:millisecond)
       }
 
-      Store.put(:exec_approvals_pending, pending.id, pending)
+      ExecApprovalStore.put_pending(pending.id, pending)
 
       {:ok, %{decision: :approve_agent, outcome: :approved}} =
         ExecApprovals.resolve(pending.id, :approve_agent)
 
       action_hash = hash_action(pending.action)
-      stored = Store.get(:exec_approvals_policy_agent, {"test_agent", "bash", action_hash})
+      stored = ExecApprovalStore.get_agent_policy("test_agent", "bash", action_hash)
 
       assert stored != nil
       assert stored.approved == true
@@ -388,13 +379,13 @@ defmodule LemonCore.ExecApprovalsTest do
         requested_at_ms: System.system_time(:millisecond)
       }
 
-      Store.put(:exec_approvals_pending, pending.id, pending)
+      ExecApprovalStore.put_pending(pending.id, pending)
 
       {:ok, %{decision: :approve_global, outcome: :approved}} =
         ExecApprovals.resolve(pending.id, :approve_global)
 
       action_hash = hash_action(pending.action)
-      stored = Store.get(:exec_approvals_policy, {"bash", action_hash})
+      stored = ExecApprovalStore.get_global_policy("bash", action_hash)
 
       assert stored != nil
       assert stored.approved == true
@@ -412,17 +403,17 @@ defmodule LemonCore.ExecApprovalsTest do
         requested_at_ms: System.system_time(:millisecond)
       }
 
-      Store.put(:exec_approvals_pending, pending.id, pending)
+      ExecApprovalStore.put_pending(pending.id, pending)
 
       {:ok, %{decision: :approve_once, outcome: :approved}} =
         ExecApprovals.resolve(pending.id, :approve_once)
 
       # Verify no approval was stored
       action_hash = hash_action(pending.action)
-      assert Store.get(:exec_approvals_policy, {"bash", action_hash}) == nil
-      assert Store.get(:exec_approvals_policy_agent, {"test", "bash", action_hash}) == nil
+      assert ExecApprovalStore.get_global_policy("bash", action_hash) == nil
+      assert ExecApprovalStore.get_agent_policy("test", "bash", action_hash) == nil
 
-      assert Store.get(:exec_approvals_policy_session, {"agent:test:main", "bash", action_hash}) ==
+      assert ExecApprovalStore.get_session_policy("agent:test:main", "bash", action_hash) ==
                nil
     end
 
@@ -437,7 +428,7 @@ defmodule LemonCore.ExecApprovalsTest do
         requested_at_ms: System.system_time(:millisecond)
       }
 
-      Store.put(:exec_approvals_pending, pending.id, pending)
+      ExecApprovalStore.put_pending(pending.id, pending)
 
       {:ok, %{decision: :approve_once, outcome: :approved}} =
         ExecApprovals.resolve(pending.id, :approve_once)
@@ -867,12 +858,12 @@ defmodule LemonCore.ExecApprovalsTest do
         action: %{command: "ls"}
       }
 
-      Store.put(:exec_approvals_pending, pending.id, pending)
+      ExecApprovalStore.put_pending(pending.id, pending)
 
       assert :ok = ExecApprovals.cancel(pending.id, "dispatch ended")
       assert {:error, :cancelled} = ExecApprovals.resolve(pending.id, :approve_global)
 
-      assert Store.get(:exec_approvals_policy, {"bash", hash_action(pending.action)}) == nil
+      assert ExecApprovalStore.get_global_policy("bash", hash_action(pending.action)) == nil
     end
 
     test "cancel after resolve loses and leaves the decision standing" do
@@ -885,16 +876,17 @@ defmodule LemonCore.ExecApprovalsTest do
         action: %{command: "ls"}
       }
 
-      Store.put(:exec_approvals_pending, pending.id, pending)
+      ExecApprovalStore.put_pending(pending.id, pending)
 
       assert {:ok, %{decision: :approve_session}} =
                ExecApprovals.resolve(pending.id, :approve_session)
 
       assert {:error, :not_pending} = ExecApprovals.cancel(pending.id, "dispatch ended")
 
-      assert Store.get(
-               :exec_approvals_policy_session,
-               {"agent:test:main", "bash", hash_action(pending.action)}
+      assert ExecApprovalStore.get_session_policy(
+               "agent:test:main",
+               "bash",
+               hash_action(pending.action)
              ).approved ==
                true
     end
@@ -909,7 +901,7 @@ defmodule LemonCore.ExecApprovalsTest do
         action: %{command: "ls"}
       }
 
-      Store.put(:exec_approvals_pending, pending.id, pending)
+      ExecApprovalStore.put_pending(pending.id, pending)
 
       callers =
         for i <- 1..16 do
@@ -928,7 +920,7 @@ defmodule LemonCore.ExecApprovalsTest do
       assert Enum.count(results, &match?({:error, _}, &1)) == 15
       assert ExecApprovalStore.get_pending(pending.id) == nil
 
-      global = Store.get(:exec_approvals_policy, {"bash", hash_action(pending.action)})
+      global = ExecApprovalStore.get_global_policy("bash", hash_action(pending.action))
       assert global == nil or global.approved == true
     end
 
@@ -953,7 +945,7 @@ defmodule LemonCore.ExecApprovalsTest do
       # The timeout's retained receipt rejects late resolution without grants.
       assert {:error, :expired} = ExecApprovals.resolve(approval_id, :approve_global)
 
-      assert Store.get(:exec_approvals_policy, {"bash", hash_action(%{command: "ls"})}) == nil
+      assert ExecApprovalStore.get_global_policy("bash", hash_action(%{command: "ls"})) == nil
       assert ExecApprovalStore.get_pending(approval_id) == nil
 
       assert LemonCore.Introspection.list(
@@ -970,9 +962,9 @@ defmodule LemonCore.ExecApprovalsTest do
       action = %{command: "ls"}
       action_hash = hash_action(action)
       approval_id = "timeout_race_#{System.unique_integer([:positive])}"
-      store = Process.whereis(Store)
+      db = Process.whereis(LemonRuntime.DB)
 
-      assert is_pid(store)
+      assert is_pid(db)
       LemonCore.Bus.subscribe("exec_approvals")
 
       request_task =
@@ -994,16 +986,16 @@ defmodule LemonCore.ExecApprovalsTest do
                      },
                      1_000
 
-      on_exit(fn -> safe_resume(store) end)
-      :ok = :sys.suspend(store)
+      on_exit(fn -> safe_resume(db) end)
+      :ok = :sys.suspend(db)
 
       resolve_task =
         try do
-          # Hold Store until the exact-record timeout claim is queued, then
+          # Hold DB until the exact-record timeout claim is queued, then
           # queue the resolver's owner read behind it. Only timeout may win.
           assert :ok =
                    LemonPlatformTest.Testing.AsyncHelpers.assert_eventually(
-                     fn -> queued_pending_transitions(store, approval_id) == 1 end,
+                     fn -> queued_pending_transitions(db, approval_id) == 1 end,
                      timeout: 2_000,
                      interval: 1,
                      message: "timeout transition was never queued"
@@ -1016,7 +1008,7 @@ defmodule LemonCore.ExecApprovalsTest do
 
           assert :ok =
                    LemonPlatformTest.Testing.AsyncHelpers.assert_eventually(
-                     fn -> queued_pending_transitions(store, approval_id) == 2 end,
+                     fn -> queued_pending_transitions(db, approval_id) == 2 end,
                      timeout: 1_000,
                      interval: 1,
                      message: "resolve transition was never queued"
@@ -1024,18 +1016,18 @@ defmodule LemonCore.ExecApprovalsTest do
 
           task
         after
-          safe_resume(store)
+          safe_resume(db)
         end
 
       assert {:error, :timeout} = Task.await(request_task, 1_000)
       assert {:error, :expired} = Task.await(resolve_task, 1_000)
       assert ExecApprovalStore.get_pending(approval_id) == nil
 
-      assert Store.get(:exec_approvals_policy_session, {
+      assert ExecApprovalStore.get_session_policy(
                "agent:test:main",
                "bash",
                action_hash
-             }) == nil
+             ) == nil
 
       assert_receive %LemonCore.Event{
                        type: :approval_resolved,
@@ -1091,12 +1083,12 @@ defmodule LemonCore.ExecApprovalsTest do
       end
 
       action_hash = hash_action(%{command: "ls"})
-      assert Store.get(:exec_approvals_policy, {"bash", action_hash}) == nil
+      assert ExecApprovalStore.get_global_policy("bash", action_hash) == nil
 
-      assert Store.get(:exec_approvals_policy_session, {"agent:test:main", "bash", action_hash}) ==
+      assert ExecApprovalStore.get_session_policy("agent:test:main", "bash", action_hash) ==
                nil
 
-      assert Store.get(:exec_approvals_policy_agent, {"test", "bash", action_hash}) == nil
+      assert ExecApprovalStore.get_agent_policy("test", "bash", action_hash) == nil
 
       event =
         LemonCore.Introspection.list(run_id: run_id, event_type: :approval_expired, limit: 1)
@@ -1201,7 +1193,7 @@ defmodule LemonCore.ExecApprovalsTest do
       action_hash = hash_action(action)
 
       # Store approvals at all scopes
-      Store.put(:exec_approvals_policy, {"bash", action_hash}, %{
+      ExecApprovalStore.put_global_policy("bash", action_hash, %{
         tool: "bash",
         action_hash: action_hash,
         scope: :global,
@@ -1209,7 +1201,7 @@ defmodule LemonCore.ExecApprovalsTest do
         approved_at_ms: System.system_time(:millisecond)
       })
 
-      Store.put(:exec_approvals_policy_agent, {"test", "bash", action_hash}, %{
+      ExecApprovalStore.put_agent_policy("test", "bash", action_hash, %{
         tool: "bash",
         action_hash: action_hash,
         scope: :agent,
@@ -1233,7 +1225,7 @@ defmodule LemonCore.ExecApprovalsTest do
       action = %{command: "ls"}
       action_hash = hash_action(action)
 
-      Store.put(:exec_approvals_policy_agent, {"test", "bash", action_hash}, %{
+      ExecApprovalStore.put_agent_policy("test", "bash", action_hash, %{
         tool: "bash",
         action_hash: action_hash,
         scope: :agent,
@@ -1241,7 +1233,7 @@ defmodule LemonCore.ExecApprovalsTest do
         approved_at_ms: System.system_time(:millisecond)
       })
 
-      Store.put(:exec_approvals_policy_session, {"agent:test:main", "bash", action_hash}, %{
+      ExecApprovalStore.put_session_policy("agent:test:main", "bash", action_hash, %{
         tool: "bash",
         action_hash: action_hash,
         scope: :session,
@@ -1286,7 +1278,7 @@ defmodule LemonCore.ExecApprovalsTest do
 
   describe "wildcard approvals" do
     test "wildcard :any action hash matches any action" do
-      Store.put(:exec_approvals_policy, {"bash", :any}, %{
+      ExecApprovalStore.put_global_policy("bash", :any, %{
         tool: "bash",
         action_hash: :any,
         scope: :global,
@@ -1306,20 +1298,13 @@ defmodule LemonCore.ExecApprovalsTest do
     end
   end
 
-  defp queued_pending_transitions(store, approval_id) do
-    {:messages, messages} = Process.info(store, :messages)
+  defp queued_pending_transitions(db, _approval_id) do
+    {:messages, messages} = Process.info(db, :messages)
 
     Enum.count(messages, fn
-      {:"$gen_call", _from, {operation, :exec_approvals_pending, ^approval_id}}
-      when operation in [:generic_get, :generic_fetch, :generic_take] ->
-        true
-
-      {:"$gen_call", _from,
-       {:generic_compare_and_swap, :exec_approvals_pending, ^approval_id, _, _}} ->
-        true
-
-      _other ->
-        false
+      {:"$gen_call", _from, {:transaction, _fun}} -> true
+      {:"$gen_call", _from, {:query_one, _sql, _params}} -> true
+      _other -> false
     end)
   end
 

@@ -27,9 +27,8 @@ defmodule LemonRouter.RestartCarryover.Replayer do
   def start_link(_opts), do: Task.start_link(&run/0)
 
   defp run do
-    with {:ok, admissions} <-
-           LemonCore.Store.fetch_all(LemonRouter.RunOrchestrator.admission_table()),
-         {:ok, carryover} <- LemonCore.Store.fetch_all(RestartCarryover.table()) do
+    with {:ok, admissions} <- LemonRouter.AdmissionStore.fetch_all_admissions(),
+         {:ok, carryover} <- RestartCarryover.fetch_all() do
       if admissions != [] or carryover != [] do
         await_apps(after_apps(), System.monotonic_time(:millisecond) + @wait_ms)
         summary = CrashRecovery.reconcile(admissions, carryover: carryover)
