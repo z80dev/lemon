@@ -10,14 +10,16 @@ defmodule LemonWeb.SessionCwd do
   which is also what `chat.send` uses when no `cwd` is given.
 
   Sessions the web workspace starts or forks also have their workspace
-  remembered (`remember/2`, a small `LemonCore.Store` table) so a pane opened
-  before the first run — or a fork that has not run yet — still finds it.
+  remembered (`remember/2`, persisted in `web_session_cwds` in `LemonRuntime.DB`)
+  so a pane opened before the first run — or a fork that has not run yet — still
+  finds it.
 
   The value is an operator workspace path: show it only on operator chat
   surfaces, never in logs or management projections.
   """
 
   alias LemonCore.Introspection
+  alias LemonRuntime.CoreDB
 
   @doc "The workspace recorded by the session's latest start, if any."
   @spec recorded(String.t()) :: {:ok, String.t()} | :error | {:error, :unavailable}
@@ -48,7 +50,20 @@ defmodule LemonWeb.SessionCwd do
   @doc "Remembers the workspace a web-started or forked session runs in."
   @spec remember(String.t(), String.t() | nil) :: :ok
   def remember(session_key, cwd) when is_binary(session_key) and is_binary(cwd) and cwd != "" do
-    _ = LemonCore.Store.put(@table, session_key, cwd)
+    now = System.system_time(:millisecond)
+
+    _ =
+      CoreDB.exec(
+        """
+        INSERT INTO web_session_cwds (session_key, cwd, updated_at_ms)
+        VALUES (?1, ?2, ?3)
+        ON CONFLICT(session_key) DO UPDATE SET
+          cwd = excluded.cwd,
+          updated_at_ms = excluded.updated_at_ms
+        """,
+        [session_key, cwd, now]
+      )
+
     :ok
   rescue
     _ -> :ok
@@ -64,8 +79,10 @@ defmodule LemonWeb.SessionCwd do
   def lifecycle_tables, do: [@table]
 
   defp remembered(session_key) do
-    case LemonCore.Store.get(@table, session_key) do
-      cwd when is_binary(cwd) and cwd != "" -> {:ok, cwd}
+    case CoreDB.query_one("SELECT cwd FROM web_session_cwds WHERE session_key = ?1", [
+           session_key
+         ]) do
+      {:ok, [cwd]} when is_binary(cwd) and cwd != "" -> {:ok, cwd}
       _ -> :error
     end
   end

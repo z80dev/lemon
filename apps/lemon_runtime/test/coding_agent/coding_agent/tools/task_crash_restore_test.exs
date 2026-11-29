@@ -261,15 +261,12 @@ defmodule CodingAgent.Tools.TaskCrashRestoreTest do
     signal = AbortSignal.new()
     refute AbortSignal.aborted?(signal)
 
-    on_exit(fn -> LemonCore.Store.delete(:router_abort_tombstones, run_id) end)
+    on_exit(fn -> LemonRouter.AdmissionStore.delete_abort_tombstone(run_id) end)
 
     assert :ok =
-             LemonCore.Store.put(
-               LemonCore.Store,
-               :router_abort_tombstones,
+             LemonRouter.AdmissionStore.put_abort_tombstone(
                run_id,
-               %{state: "aborted", reason_code: "user_requested"},
-               durable: true
+               %{state: "aborted", reason_code: "user_requested"}
              )
 
     assert :ok =

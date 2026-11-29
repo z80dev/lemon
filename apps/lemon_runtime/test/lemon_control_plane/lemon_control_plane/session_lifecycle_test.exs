@@ -205,7 +205,7 @@ defmodule LemonControlPlane.SessionLifecycleTest do
 
     on_exit(fn ->
       cleanup_sessions(Enum.map(rows, &elem(&1, 0)))
-      Store.delete(:sessions_index, malformed_key)
+      RunStore.delete_session_index(malformed_key)
     end)
 
     rows
@@ -214,7 +214,7 @@ defmodule LemonControlPlane.SessionLifecycleTest do
       timestamp = 1_700_000_000_000 + i
 
       :ok =
-        Store.put(:sessions_index, session_key, %{
+        RunStore.put_session_index_for_test(session_key, %{
           session_key: session_key,
           agent_id: agent_id,
           origin: origin,
@@ -229,7 +229,11 @@ defmodule LemonControlPlane.SessionLifecycleTest do
       end
     end)
 
-    assert :ok = Store.put(:sessions_index, malformed_key, %{session_key: nil, run_count: 999})
+    assert :ok =
+             RunStore.put_session_index_for_test(malformed_key, %{
+               session_key: nil,
+               run_count: 999
+             })
 
     assert {:ok, report} = SessionLifecycle.stats(query: prefix, group_limit: 2)
     listed = SessionLifecycle.list(query: prefix, limit: 100)
@@ -527,9 +531,21 @@ defmodule LemonControlPlane.SessionLifecycleTest do
 
     assert {:ok, _} = SessionLifecycle.patch(key, %{pinned: true})
 
-    %{backend: LemonCore.Store.EtsBackend} = :sys.get_state(Store)
-    :sys.replace_state(Store, &%{&1 | backend: OneShotReadFault})
-    OneShotReadFault.fail_next_get(:session_metadata_v1, key)
+    armed = :atomics.new(1, [])
+    :atomics.put(armed, 1, 1)
+
+    LemonRuntime.CoreDB.put_test_hook(fn
+      :query_one, %{sql: sql, params: [^key]} ->
+        if String.contains?(sql, "session_metadata") and
+             :atomics.compare_exchange(armed, 1, 1, 0) == :ok do
+          {:error, :injected_read_fault}
+        else
+          :passthrough
+        end
+
+      _op, _meta ->
+        :passthrough
+    end)
 
     result =
       try do
@@ -541,8 +557,7 @@ defmodule LemonControlPlane.SessionLifecycleTest do
           fenced_delete: &LemonCore.TestSupport.SessionCleanup.delete/2
         )
       after
-        :persistent_term.erase({OneShotReadFault, :session_metadata_v1, key})
-        :sys.replace_state(Store, &%{&1 | backend: LemonCore.Store.EtsBackend})
+        LemonRuntime.CoreDB.clear_test_hook()
       end
 
     assert {:error, _reason} = result
@@ -634,43 +649,43 @@ defmodule LemonControlPlane.SessionLifecycleTest do
     barrier = make_ref()
 
     # Suspend only the deleter after its strict missing-index verification,
-    # while Store serves its identity snapshot. Other callers remain runnable.
-    debug = fn suspended, event, _extra ->
-      case event do
-        {:in, {:"$gen_call", {pid, _tag}, {:generic_fetch, :agent_identities_v1, "operator"}}}
-        when pid == deleter.pid and not suspended ->
+    # right before it reads the identity snapshot. Other callers remain runnable.
+    armed = :atomics.new(1, [])
+    :atomics.put(armed, 1, 1)
+
+    LemonRuntime.CoreDB.put_test_hook(fn
+      :query_one, %{sql: sql, params: ["operator"]} ->
+        if self() == deleter.pid and String.contains?(sql, "agent_identities") and
+             :atomics.compare_exchange(armed, 1, 1, 0) == :ok do
           send(test, :identity_release_paused)
           receive do: (:serve_identity_snapshot -> :ok)
-          true
+          :passthrough
+        else
+          :passthrough
+        end
 
-        _ ->
-          suspended
-      end
-    end
-
-    assert :ok = :sys.install(Store, {debug, false})
+      _op, _meta ->
+        :passthrough
+    end)
 
     try do
       send(deleter.pid, :delete)
       assert_receive :identity_release_paused, 5_000
       Process.put(barrier, :paused)
-      true = :erlang.suspend_process(deleter.pid)
-      send(Process.whereis(Store), :serve_identity_snapshot)
-      Process.put(barrier, :released)
-      assert :ok = :sys.remove(Store, debug)
+      LemonRuntime.CoreDB.clear_test_hook()
       assert {:ok, nil} = RunStore.fetch_session_index(key)
       assert :ok = RunStore.create_session_index(key, "identity_delete_gap_#{suffix}", :web)
       assert {:ok, replacement} = RunStore.ensure_session_incarnation(key)
       refute replacement.incarnation == original.incarnation
 
       assert :ok =
-               Store.compare_and_swap(:sessions_index, key, replacement, %{
-                 replacement
-                 | created_at_ms: original.created_at_ms
-               })
+               RunStore.update_session_index_for_test(key, fn entry ->
+                 %{entry | created_at_ms: original.created_at_ms}
+               end)
 
       assert {:ok, _} = AgentIdentity.register("operator", id, %{name: new_name})
-      true = :erlang.resume_process(deleter.pid)
+      send(deleter.pid, :serve_identity_snapshot)
+      Process.put(barrier, :released)
       assert {:ok, %{verified: true}} = Task.await(deleter, 5_000)
 
       assert {:ok, %{id: ^id, name: ^new_name, incarnation: incarnation}} =
@@ -680,18 +695,12 @@ defmodule LemonControlPlane.SessionLifecycleTest do
       assert {:error, :not_found} = AgentIdentity.resolve("operator", old_name)
       assert {:ok, %{incarnation: ^incarnation}} = RunStore.ensure_session_incarnation(key)
     after
-      if Process.delete(barrier) == :paused,
-        do: send(Process.whereis(Store), :serve_identity_snapshot)
+      LemonRuntime.CoreDB.clear_test_hook()
 
-      :sys.remove(Store, debug)
+      if Process.delete(barrier) == :paused and Process.alive?(deleter.pid),
+        do: send(deleter.pid, :serve_identity_snapshot)
 
       if Process.alive?(deleter.pid) do
-        try do
-          :erlang.resume_process(deleter.pid)
-        catch
-          :error, :badarg -> :ok
-        end
-
         Task.shutdown(deleter, :brutal_kill)
       end
     end
@@ -755,12 +764,24 @@ defmodule LemonControlPlane.SessionLifecycleTest do
     :ok = PolicyStore.put_session(key, %{model: "kept-model"})
     on_exit(fn -> cleanup_sessions([key]) end)
 
-    %{backend: LemonCore.Store.EtsBackend} = :sys.get_state(Store)
-    :sys.replace_state(Store, &%{&1 | backend: OneShotReadFault})
+    fail_next = :atomics.new(1, [])
+
+    LemonRuntime.CoreDB.put_test_hook(fn
+      :query_one, %{sql: sql, params: [^key]} ->
+        if String.contains?(sql, "session_metadata") and
+             :atomics.compare_exchange(fail_next, 1, 1, 0) == :ok do
+          {:error, :injected_read_fault}
+        else
+          :passthrough
+        end
+
+      _op, _meta ->
+        :passthrough
+    end)
 
     try do
       # An unreadable row is never previewed as absent state.
-      OneShotReadFault.fail_next_get(:session_metadata_v1, key)
+      :atomics.put(fail_next, 1, 1)
       assert {:error, :session_store_unavailable} = SessionLifecycle.reset(key)
 
       assert {:ok, %{confirm_token: token}} = SessionLifecycle.reset(key)
@@ -768,7 +789,7 @@ defmodule LemonControlPlane.SessionLifecycleTest do
 
       try do
         # The confirmation stops before consuming its token or mutating anything.
-        OneShotReadFault.fail_next_get(:session_metadata_v1, key)
+        :atomics.put(fail_next, 1, 1)
 
         assert {:error, :session_store_unavailable} =
                  SessionLifecycle.reset(key,
@@ -792,8 +813,7 @@ defmodule LemonControlPlane.SessionLifecycleTest do
         LifecycleFenceStore.release(key, gen)
       end
     after
-      :persistent_term.erase({OneShotReadFault, :session_metadata_v1, key})
-      :sys.replace_state(Store, &%{&1 | backend: LemonCore.Store.EtsBackend})
+      LemonRuntime.CoreDB.clear_test_hook()
     end
 
     assert {:ok, 0} = RunStore.fetch_history_count(key)
@@ -819,7 +839,7 @@ defmodule LemonControlPlane.SessionLifecycleTest do
     if is_integer(updated_at_ms) do
       row = SessionLifecycle.get(session_key)
 
-      Store.put(:sessions_index, session_key, %{
+      RunStore.put_session_index_for_test(session_key, %{
         session_key: session_key,
         agent_id: row.agent_id,
         origin: row.origin,
@@ -837,8 +857,8 @@ defmodule LemonControlPlane.SessionLifecycleTest do
   end
 
   defp clear_metadata do
-    Store.list(:session_metadata_v1)
-    |> Enum.each(fn {key, _value} -> Store.delete(:session_metadata_v1, key) end)
+    SessionMetadataStore.list()
+    |> Enum.each(fn {key, _value} -> SessionMetadataStore.delete(key) end)
   end
 
   defp agent_id(session_key) do

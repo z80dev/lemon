@@ -3,64 +3,34 @@ defmodule LemonCore.PolicyStoreFailClosedTest do
   # tests running concurrently.
   use ExUnit.Case, async: false
 
-  alias LemonCore.{PolicyStore, Store}
-  alias LemonCore.Store.EtsBackend
+  alias LemonCore.PolicyStore
+  alias LemonRuntime.CoreDB
 
-  # Wraps the test EtsBackend and fails or stalls reads of the policy tables
-  # selected through :persistent_term, inside the real Store process.
-  defmodule FaultBackend do
-    @behaviour LemonCore.Store.Backend
+  defp set_policy_fault(fault) do
+    CoreDB.put_test_hook(fn
+      op, %{sql: sql} when op in [:query_one, :query_all] ->
+        if String.contains?(sql, "FROM policies") do
+          case fault do
+            :error -> {:error, :boom}
+            {:stall, ms} -> {:in_db, fn _conn -> Process.sleep(ms) end}
+          end
+        else
+          :passthrough
+        end
 
-    def set(faults), do: :persistent_term.put({__MODULE__, :faults}, faults)
-    def clear, do: :persistent_term.erase({__MODULE__, :faults})
-    defp fault(table), do: Map.get(:persistent_term.get({__MODULE__, :faults}, %{}), table)
-
-    defdelegate init(opts), to: EtsBackend
-    defdelegate put(state, table, key, value), to: EtsBackend
-    defdelegate put_new(state, table, key, value), to: EtsBackend
-    defdelegate delete(state, table, key), to: EtsBackend
-    defdelegate sync(state), to: EtsBackend
-
-    def get(state, table, key) do
-      case fault(table) do
-        :error ->
-          {:error, :boom}
-
-        {:stall, ms} ->
-          Process.sleep(ms)
-          EtsBackend.get(state, table, key)
-
-        nil ->
-          EtsBackend.get(state, table, key)
-      end
-    end
-
-    def list(state, table) do
-      case fault(table) do
-        nil -> EtsBackend.list(state, table)
-        _ -> {:error, :boom}
-      end
-    end
+      _op, _meta ->
+        :passthrough
+    end)
   end
 
-  @policy_tables [:session_policies]
-
   setup do
-    {:ok, _} = Application.ensure_all_started(:lemon_core)
-    %{backend: EtsBackend} = :sys.get_state(Store)
-    :sys.replace_state(Store, &%{&1 | backend: FaultBackend})
-
-    on_exit(fn ->
-      FaultBackend.clear()
-      :sys.replace_state(Store, &%{&1 | backend: EtsBackend})
-    end)
-
+    {:ok, _} = Application.ensure_all_started(:lemon_runtime)
     id = "fail-closed-#{System.unique_integer([:positive])}"
     :ok = PolicyStore.put_session(id, %{tool_policy: %{deny: ["bash"]}})
 
     on_exit(fn ->
-      FaultBackend.clear()
-      Store.delete(:session_policies, id)
+      CoreDB.clear_test_hook()
+      PolicyStore.delete_session(id)
     end)
 
     %{id: id}
@@ -72,28 +42,28 @@ defmodule LemonCore.PolicyStoreFailClosedTest do
   end
 
   test "a backend error is store_unavailable, never an absent policy", %{id: id} do
-    FaultBackend.set(Map.new(@policy_tables, &{&1, :error}))
+    set_policy_fault(:error)
 
     assert PolicyStore.fetch_session(id) == {:error, :store_unavailable}
   end
 
   @tag timeout: 30_000
   test "a Store call timeout is store_unavailable, never an absent policy", %{id: id} do
-    FaultBackend.set(%{session_policies: {:stall, 5_500}})
+    set_policy_fault({:stall, 5_500})
 
     assert PolicyStore.fetch_session(id) == {:error, :store_unavailable}
   end
 
   test "session deletion never discards a policy whose snapshot could not be read", %{id: id} do
-    FaultBackend.set(%{session_policies: :error})
+    set_policy_fault(:error)
 
     assert {:error, _reason} =
              LemonCore.TestSupport.SessionCleanup.delete(id,
                canonical_verify_fun: fn _key -> {:error, :forced_verification_failure} end
              )
 
-    FaultBackend.clear()
-    assert {:ok, %{tool_policy: %{deny: ["bash"]}}} = Store.fetch(:session_policies, id)
+    CoreDB.clear_test_hook()
+    assert {:ok, %{tool_policy: %{deny: ["bash"]}}} = PolicyStore.fetch_session(id)
   end
 
   test "the lenient readers are gone, so no caller can collapse a failure into nil" do

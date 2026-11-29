@@ -38,7 +38,7 @@ defmodule LemonControlPlane.Methods.NativeFollowupAdmissionTest do
           String.starts_with?(secret.name, "native_followup/" <> id <> "/"),
           do: Secrets.delete(secret.name)
 
-      Store.delete(:native_followup_admission_configs, id)
+      LemonRouter.NativeFollowupAdmissionStore.delete(id)
       restore_env(:lemon_core, :paths, previous_paths)
       restore_env(:lemon_core, :secrets, previous_secrets)
       restore_env(:lemon_router, :native_followup_allowed_origins, previous_origins)

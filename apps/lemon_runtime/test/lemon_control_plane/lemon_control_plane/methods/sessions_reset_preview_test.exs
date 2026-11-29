@@ -198,27 +198,23 @@ defmodule LemonControlPlane.Methods.SessionsResetPreviewTest do
   test "mid-reset store failure returns retrySafe: false, no raw exception text, and leaves session readable",
        %{key: key} do
     seed_session(key)
+    :ok = ChatStateStore.put(key, %{last_engine: "lemon", last_resume_token: "kept-token"})
+    :ok = PolicyStore.put_session(key, %{model: "private-model"})
 
-    assert {:ok, %{"confirmToken" => token}} =
+    assert {:ok, %{"confirmToken" => fault_token}} =
              SessionsReset.handle(%{"sessionKey" => key, "dryRun" => true}, %{})
 
-    original = :sys.get_state(Store)
+    LemonRuntime.CoreDB.put_test_hook(fn
+      :exec, %{sql: sql} ->
+        if String.contains?(sql, "DELETE FROM policies"),
+          do: {:error, :simulated_disk_full},
+          else: :passthrough
 
-    :sys.replace_state(Store, fn state ->
-      {:ok, backend_state} = PolicyDeleteFailingBackend.init([])
-      %{state | backend: PolicyDeleteFailingBackend, backend_state: backend_state}
+      _op, _meta ->
+        :passthrough
     end)
 
     try do
-      # Seed into the fault-injected backend.
-      :ok = RunStore.create_session_index(key, "default", :control_plane)
-      :ok = ChatStateStore.put(key, %{last_engine: "lemon", last_resume_token: "kept-token"})
-      :ok = PolicyStore.put_session(key, %{model: "private-model"})
-
-      # Re-preview against this backend state so token matches.
-      assert {:ok, %{"confirmToken" => fault_token}} =
-               SessionsReset.handle(%{"sessionKey" => key, "dryRun" => true}, %{})
-
       assert {:error, {code, message, details}} =
                SessionsReset.handle(
                  %{"sessionKey" => key, "dryRun" => false, "confirmToken" => fault_token},
@@ -235,12 +231,8 @@ defmodule LemonControlPlane.Methods.SessionsResetPreviewTest do
       assert %{last_resume_token: "kept-token"} = ChatStateStore.get(key)
       assert {:ok, %{model: "private-model"}} = PolicyStore.fetch_session(key)
       assert {:ok, [_]} = RunHistoryStore.fetch(key, limit: 10)
-      _ = token
     after
-      :sys.replace_state(Store, fn current ->
-        Enum.each(current.backend_state, fn {_k, table} -> :ets.delete(table) end)
-        original
-      end)
+      LemonRuntime.CoreDB.clear_test_hook()
     end
   end
 
@@ -342,12 +334,17 @@ defmodule LemonControlPlane.Methods.SessionsResetPreviewTest do
       {:ok, request.run_id}
     end)
 
-    original = :sys.get_state(Store)
+    LemonRuntime.CoreDB.put_test_hook(fn
+      :transaction, _meta ->
+        {:error, :simulated_disk_full}
 
-    # Copy current ETS tables into the failing backend so reads find the session
-    # while writes to session metadata fail after submitter returns {:ok, run_id}.
-    :sys.replace_state(Store, fn state ->
-      %{state | backend: MetadataPutFailingBackend}
+      :exec, %{sql: sql} ->
+        if String.contains?(sql, "session_metadata"),
+          do: {:error, :simulated_disk_full},
+          else: :passthrough
+
+      _op, _meta ->
+        :passthrough
     end)
 
     try do
@@ -376,7 +373,7 @@ defmodule LemonControlPlane.Methods.SessionsResetPreviewTest do
                 }
               }} = result
     after
-      :sys.replace_state(Store, fn _current -> original end)
+      LemonRuntime.CoreDB.clear_test_hook()
     end
   end
 

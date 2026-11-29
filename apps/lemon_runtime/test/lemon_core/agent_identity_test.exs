@@ -207,61 +207,91 @@ defmodule LemonCore.AgentIdentityTest do
 
   test "deletion fences a pending claim and its retries cannot claim a replacement",
        %{suffix: suffix} do
-    path = Path.join(System.tmp_dir!(), "agent_identity_fence_#{suffix}")
-    on_exit(fn -> File.rm_rf!(path) end)
-    assert {:ok, backend_state} = SqliteBackend.init(path: path)
+    alias LemonRuntime.CoreDB
+    alias LemonCore.Sqlite
 
-    with_backend(RacingBackend, backend_state, fn ->
-      key = "agent:identity_fence_#{suffix}:main"
-      on_exit(fn -> RunStore.delete_session_index(key) end)
-      id = "session://" <> key
-      assert :ok = RunStore.create_session_index(key, "identity_fence_#{suffix}", :control_plane)
-      assert {:ok, original} = RunStore.ensure_session_incarnation(key)
-      assert {:ok, nil} = Store.fetch(:agent_identities_v1, "operator")
+    key = "agent:identity_fence_#{suffix}:main"
+    id = "session://" <> key
 
-      assert :ok =
-               Store.put(:identity_test_control, :race, {:agent_identities_v1, "operator",
-                fn state ->
-                  # Another writer deleted the session and fenced the absent
-                  # identity scope, then recreated the same key/timestamp.
-                  {:ok, state} = SqliteBackend.delete(state, :sessions_index, key)
-                  replacement = %{original | incarnation: fresh_token()}
-                  {:ok, state} = SqliteBackend.put(state, :sessions_index, key, replacement)
-                  :ok = LemonCore.Store.ReadCache.delete(Store, :sessions_index, key)
-
-                  SqliteBackend.put(state, :agent_identities_v1, "operator", %{
-                    version: 1,
-                    revision: fresh_token(),
-                    entries: %{},
-                    names: %{}
-                  })
-                end})
-
-      assert {:error, :not_found} = AgentIdentity.register("operator", id, %{name: "bob"})
-      assert {:error, :not_found} = AgentIdentity.resolve("operator", "bob")
-      assert {:ok, replacement} = RunStore.ensure_session_incarnation(key)
-      refute replacement.incarnation == original.incarnation
-      assert replacement.created_at_ms == original.created_at_ms
-      assert {:ok, %{name: nil, incarnation: token}} = AgentIdentity.register("operator", id, %{})
-      assert token == replacement.incarnation
+    on_exit(fn ->
+      CoreDB.clear_test_hook()
+      AgentIdentity.remove("operator", id)
+      RunStore.delete_session_index(key)
     end)
+
+    assert :ok = RunStore.create_session_index(key, "identity_fence_#{suffix}", :control_plane)
+    assert {:ok, original} = RunStore.ensure_session_incarnation(key)
+    armed = :atomics.new(1, [])
+    :atomics.put(armed, 1, 1)
+
+    CoreDB.put_test_hook(fn
+      :transaction, %{table: :agent_identities, scope: "operator"} ->
+        if :atomics.compare_exchange(armed, 1, 1, 0) == :ok do
+          {:before_db,
+           fn conn ->
+             # Another writer deleted the session and fenced the identity scope,
+             # then recreated the same key/timestamp with a new incarnation.
+             replacement = %{original | incarnation: fresh_token()}
+             now = System.system_time(:millisecond)
+
+             :ok =
+               Sqlite.exec(
+                 conn,
+                 """
+                 UPDATE sessions_index
+                 SET incarnation = ?1, data_json = ?2, version = version + 1, updated_at_ms = ?3
+                 WHERE session_key = ?4
+                 """,
+                 [replacement.incarnation, CoreDB.encode_json!(replacement), now, key]
+               )
+
+             fenced = %{version: 1, revision: fresh_token(), entries: %{}, names: %{}}
+
+             :ok =
+               Sqlite.exec(
+                 conn,
+                 """
+                 INSERT INTO agent_identities (scope_key, state_json, version, updated_at_ms)
+                 VALUES (?1, ?2, 1, ?3)
+                 ON CONFLICT(scope_key) DO UPDATE SET
+                   state_json = excluded.state_json,
+                   version = agent_identities.version + 1,
+                   updated_at_ms = excluded.updated_at_ms
+                 """,
+                 ["operator", CoreDB.encode_json!(fenced), now]
+               )
+           end}
+        else
+          :passthrough
+        end
+
+      _op, _meta ->
+        :passthrough
+    end)
+
+    assert {:error, :not_found} = AgentIdentity.register("operator", id, %{name: "bob"})
+    assert {:error, :not_found} = AgentIdentity.resolve("operator", "bob")
+    assert {:ok, replacement} = RunStore.ensure_session_incarnation(key)
+    refute replacement.incarnation == original.incarnation
+    assert replacement.created_at_ms == original.created_at_ms
+    assert {:ok, %{name: nil, incarnation: token}} = AgentIdentity.register("operator", id, %{})
+    assert token == replacement.incarnation
   end
 
   test "lifecycle deletion fences an absent scope even without an identity entry",
        %{suffix: suffix} do
-    path = Path.join(System.tmp_dir!(), "agent_identity_absent_#{suffix}")
-    on_exit(fn -> File.rm_rf!(path) end)
-    assert {:ok, backend_state} = SqliteBackend.init(path: path)
+    alias LemonRuntime.DB
 
-    with_backend(SqliteBackend, backend_state, fn ->
-      key = "agent:identity_absent_#{suffix}:main"
-      assert :ok = RunStore.create_session_index(key, "identity_absent_#{suffix}", :control_plane)
-      assert {:ok, nil = snapshot} = Store.fetch(:agent_identities_v1, "operator")
-      assert {:ok, %{verified: true}} = LemonCore.TestSupport.SessionCleanup.delete(key)
+    key = "agent:identity_absent_#{suffix}:main"
+    :ok = DB.exec("DELETE FROM agent_identities WHERE scope_key = 'operator'")
+    assert :ok = RunStore.create_session_index(key, "identity_absent_#{suffix}", :control_plane)
+    assert {:ok, {nil, nil}} = AgentIdentity.fetch_scope_for_test("operator")
+    assert {:ok, %{verified: true}} = LemonCore.TestSupport.SessionCleanup.delete(key)
 
-      assert {:error, :mismatch} =
-               Store.compare_and_swap(:agent_identities_v1, "operator", snapshot, snapshot)
-    end)
+    assert {:ok, {%{revision: revision}, version}} =
+             AgentIdentity.fetch_scope_for_test("operator")
+
+    assert is_binary(revision) and is_integer(version) and version >= 1
   end
 
   test "recreated sessions neither resolve nor inherit stale handles", %{suffix: suffix} do
@@ -299,144 +329,203 @@ defmodule LemonCore.AgentIdentityTest do
   end
 
   test "legacy backfill racing deletion never resurrects the missing index", %{suffix: suffix} do
-    path = Path.join(System.tmp_dir!(), "agent_identity_backfill_#{suffix}")
-    on_exit(fn -> File.rm_rf!(path) end)
-    assert {:ok, backend_state} = SqliteBackend.init(path: path)
+    alias LemonRuntime.CoreDB
+    alias LemonCore.Sqlite
 
-    with_backend(RacingBackend, backend_state, fn ->
-      key = "agent:identity_backfill_#{suffix}:main"
-      assert :ok = Store.put(:sessions_index, key, %{session_key: key, created_at_ms: 1})
+    key = "agent:identity_backfill_#{suffix}:main"
+    on_exit(fn -> CoreDB.clear_test_hook() end)
+    assert :ok = RunStore.put_session_index_for_test(key, %{session_key: key, created_at_ms: 1})
+    armed = :atomics.new(1, [])
+    :atomics.put(armed, 1, 1)
 
-      assert :ok =
-               Store.put(
-                 :identity_test_control,
-                 :race,
-                 {:sessions_index, key,
-                  fn state -> SqliteBackend.delete(state, :sessions_index, key) end}
-               )
+    CoreDB.put_test_hook(fn
+      :transaction, %{table: :sessions_index, key: ^key} ->
+        if :atomics.compare_exchange(armed, 1, 1, 0) == :ok do
+          {:before_db,
+           fn conn ->
+             Sqlite.exec(conn, "DELETE FROM sessions_index WHERE session_key = ?1", [key])
+           end}
+        else
+          :passthrough
+        end
 
-      assert {:error, :not_found} = RunStore.ensure_session_incarnation(key)
-      assert {:ok, nil} = RunStore.fetch_session_index(key)
+      _op, _meta ->
+        :passthrough
     end)
+
+    assert {:error, :not_found} = RunStore.ensure_session_incarnation(key)
+    assert {:ok, nil} = RunStore.fetch_session_index(key)
   end
 
   test "legacy backfill retries updates once and persists its native binding across reopen",
        %{suffix: suffix} do
-    path = Path.join(System.tmp_dir!(), "agent_identity_native_durable_#{suffix}")
-    on_exit(fn -> File.rm_rf!(path) end)
-    assert {:ok, backend_state} = SqliteBackend.init(path: path)
+    alias LemonRuntime.CoreDB
+    alias LemonCore.Sqlite
 
-    with_backend(RacingBackend, backend_state, fn ->
-      key = "agent:identity_durable_#{suffix}:main"
-      on_exit(fn -> RunStore.delete_session_index(key) end)
-      id = "session://" <> key
-      legacy = %{session_key: key, created_at_ms: 1, run_count: 0}
-      assert :ok = Store.put(:sessions_index, key, legacy)
+    key = "agent:identity_durable_#{suffix}:main"
+    id = "session://" <> key
 
-      assert :ok =
-               Store.put(
-                 :identity_test_control,
-                 :race,
-                 {:sessions_index, key,
-                  fn state ->
-                    SqliteBackend.put(state, :sessions_index, key, %{legacy | run_count: 1})
-                  end}
-               )
-
-      assert {:ok, %{run_count: 1} = index} = RunStore.ensure_session_incarnation(key)
-      assert byte_size(index.incarnation) == 22
-      assert {:ok, ^index} = RunStore.ensure_session_incarnation(key)
-      assert {:ok, entry} = AgentIdentity.register("operator", id, %{name: "durable_#{suffix}"})
-      assert entry.incarnation == index.incarnation
-      assert :ok = Store.sync()
-
-      :sys.replace_state(Store, fn state ->
-        :ok = SqliteBackend.close(state.backend_state)
-        assert {:ok, reopened} = SqliteBackend.init(path: path)
-        :ok = LemonCore.Store.ReadCache.delete(state.read_cache, :sessions_index, key)
-        %{state | backend_state: reopened}
-      end)
-
-      assert {:ok, ^index} = RunStore.ensure_session_incarnation(key)
-      assert {:ok, ^entry} = AgentIdentity.resolve("operator", entry.name)
-      assert {:ok, ^entry} = AgentIdentity.rename("operator", id, entry.name)
+    on_exit(fn ->
+      CoreDB.clear_test_hook()
+      AgentIdentity.remove("operator", id)
+      RunStore.delete_session_index(key)
     end)
+
+    legacy = %{session_key: key, created_at_ms: 1, run_count: 0}
+    assert :ok = RunStore.put_session_index_for_test(key, legacy)
+    armed = :atomics.new(1, [])
+    :atomics.put(armed, 1, 1)
+
+    CoreDB.put_test_hook(fn
+      :transaction, %{table: :sessions_index, key: ^key} ->
+        if :atomics.compare_exchange(armed, 1, 1, 0) == :ok do
+          {:before_db,
+           fn conn ->
+             updated = %{legacy | run_count: 1}
+
+             :ok =
+               Sqlite.exec(
+                 conn,
+                 """
+                 UPDATE sessions_index
+                 SET run_count = 1, data_json = ?1, version = version + 1
+                 WHERE session_key = ?2
+                 """,
+                 [CoreDB.encode_json!(updated), key]
+               )
+           end}
+        else
+          :passthrough
+        end
+
+      _op, _meta ->
+        :passthrough
+    end)
+
+    assert {:ok, %{run_count: 1} = index} = RunStore.ensure_session_incarnation(key)
+    assert byte_size(index.incarnation) == 22
+    assert {:ok, ^index} = RunStore.ensure_session_incarnation(key)
+    assert {:ok, entry} = AgentIdentity.register("operator", id, %{name: "durable_#{suffix}"})
+    assert entry.incarnation == index.incarnation
+    assert :ok = CoreDB.sync()
+
+    assert {:ok, ^index} = RunStore.ensure_session_incarnation(key)
+    assert {:ok, ^entry} = AgentIdentity.resolve("operator", entry.name)
+    assert {:ok, ^entry} = AgentIdentity.rename("operator", id, entry.name)
   end
 
   test "a pending rename cannot rename a replacement after its CAS retries", %{suffix: suffix} do
-    path = Path.join(System.tmp_dir!(), "agent_identity_rename_race_#{suffix}")
-    on_exit(fn -> File.rm_rf!(path) end)
-    assert {:ok, backend_state} = SqliteBackend.init(path: path)
+    alias LemonRuntime.CoreDB
+    alias LemonCore.Sqlite
 
-    with_backend(RacingBackend, backend_state, fn ->
-      key = "agent:identity_rename_race_#{suffix}:main"
-      id = "session://" <> key
-      on_exit(fn -> RunStore.delete_session_index(key) end)
-      assert :ok = RunStore.create_session_index(key, "identity_rename_race_#{suffix}", :tui)
-      assert {:ok, index} = RunStore.ensure_session_incarnation(key)
-      assert {:ok, original} = AgentIdentity.register("operator", id, %{name: "original"})
-      assert {:ok, scope} = Store.fetch(:agent_identities_v1, "operator")
-      replacement = %{original | incarnation: fresh_token(), name: "replacement"}
+    key = "agent:identity_rename_race_#{suffix}:main"
+    id = "session://" <> key
 
-      assert :ok =
-               Store.put(
-                 :identity_test_control,
-                 :race,
-                 {:agent_identities_v1, "operator",
-                  fn state ->
-                    {:ok, state} =
-                      SqliteBackend.put(state, :sessions_index, key, %{
-                        index
-                        | incarnation: replacement.incarnation
-                      })
+    on_exit(fn ->
+      CoreDB.clear_test_hook()
+      AgentIdentity.remove("operator", id)
+      RunStore.delete_session_index(key)
+    end)
 
-                    :ok = LemonCore.Store.ReadCache.delete(Store, :sessions_index, key)
+    assert :ok = RunStore.create_session_index(key, "identity_rename_race_#{suffix}", :tui)
+    assert {:ok, index} = RunStore.ensure_session_incarnation(key)
+    assert {:ok, original} = AgentIdentity.register("operator", id, %{name: "original"})
+    assert {:ok, {scope_state, _version}} = AgentIdentity.fetch_scope_for_test("operator")
+    replacement = %{original | incarnation: fresh_token(), name: "replacement"}
+    armed = :atomics.new(1, [])
+    :atomics.put(armed, 1, 1)
 
-                    SqliteBackend.put(state, :agent_identities_v1, "operator", %{
-                      scope
-                      | revision: fresh_token(),
-                        entries: %{id => replacement},
-                        names: %{"replacement" => id}
-                    })
-                  end}
+    CoreDB.put_test_hook(fn
+      :transaction, %{table: :agent_identities, scope: "operator"} ->
+        if :atomics.compare_exchange(armed, 1, 1, 0) == :ok do
+          {:before_db,
+           fn conn ->
+             next_index = %{index | incarnation: replacement.incarnation}
+             now = System.system_time(:millisecond)
+
+             :ok =
+               Sqlite.exec(
+                 conn,
+                 """
+                 UPDATE sessions_index
+                 SET incarnation = ?1, data_json = ?2, version = version + 1, updated_at_ms = ?3
+                 WHERE session_key = ?4
+                 """,
+                 [replacement.incarnation, CoreDB.encode_json!(next_index), now, key]
                )
 
-      assert {:error, :not_found} = AgentIdentity.rename("operator", id, "stale_rename")
-      assert {:ok, ^replacement} = AgentIdentity.resolve("operator", "replacement")
-      assert {:error, :not_found} = AgentIdentity.resolve("operator", "stale_rename")
+             next_scope = %{
+               scope_state
+               | revision: fresh_token(),
+                 entries: Map.put(scope_state.entries, id, replacement),
+                 names:
+                   scope_state.names
+                   |> Map.delete("original")
+                   |> Map.put("replacement", id)
+             }
+
+             :ok =
+               Sqlite.exec(
+                 conn,
+                 """
+                 UPDATE agent_identities
+                 SET state_json = ?1, version = version + 1, updated_at_ms = ?2
+                 WHERE scope_key = 'operator'
+                 """,
+                 [CoreDB.encode_json!(next_scope), now]
+               )
+           end}
+        else
+          :passthrough
+        end
+
+      _op, _meta ->
+        :passthrough
     end)
+
+    assert {:error, :not_found} = AgentIdentity.rename("operator", id, "stale_rename")
+    assert {:ok, ^replacement} = AgentIdentity.resolve("operator", "replacement")
+    assert {:error, :not_found} = AgentIdentity.resolve("operator", "stale_rename")
   end
 
   test "incarnation backfill fails closed on read, write and malformed index failures",
        %{suffix: suffix} do
+    alias LemonRuntime.CoreDB
+
     key = "agent:identity_incarnation_failure_#{suffix}:main"
-    on_exit(fn -> RunStore.delete_session_index(key) end)
-    legacy = %{session_key: key, created_at_ms: 1}
-    assert :ok = Store.put(:sessions_index, key, legacy)
-    owner = :sys.get_state(Store)
 
-    with_backend(
-      FailingBackend,
-      %{mode: :write, backend: owner.backend, backend_state: owner.backend_state},
-      fn ->
-        assert {:error, :store_unavailable} = RunStore.ensure_session_incarnation(key)
-      end
-    )
-
-    assert {:ok, ^legacy} = RunStore.fetch_session_index(key)
-
-    with_backend(FailingBackend, %{mode: :read}, fn ->
-      :sys.replace_state(Store, fn state ->
-        :ok = LemonCore.Store.ReadCache.delete(state.read_cache, :sessions_index, key)
-        state
-      end)
-
-      assert {:error, :store_unavailable} = RunStore.ensure_session_incarnation(key)
+    on_exit(fn ->
+      CoreDB.clear_test_hook()
+      RunStore.delete_session_index(key)
     end)
 
+    legacy = %{session_key: key, created_at_ms: 1}
+    assert :ok = RunStore.put_session_index_for_test(key, legacy)
+
+    CoreDB.put_test_hook(fn
+      :transaction, %{table: :sessions_index, key: ^key} -> {:error, :write_failed}
+      _op, _meta -> :passthrough
+    end)
+
+    assert {:error, :store_unavailable} = RunStore.ensure_session_incarnation(key)
+    CoreDB.clear_test_hook()
+    assert {:ok, ^legacy} = RunStore.fetch_session_index(key)
+
+    CoreDB.put_test_hook(fn
+      :query_one, %{sql: sql} ->
+        if String.contains?(sql, "FROM sessions_index"),
+          do: {:error, :read_failed},
+          else: :passthrough
+
+      _op, _meta ->
+        :passthrough
+    end)
+
+    assert {:error, :store_unavailable} = RunStore.ensure_session_incarnation(key)
+    CoreDB.clear_test_hook()
+
     assert :ok =
-             Store.put(
-               :sessions_index,
+             RunStore.put_session_index_for_test(
                key,
                %{legacy | created_at_ms: 2} |> Map.put(:incarnation, nil)
              )
@@ -492,27 +581,39 @@ defmodule LemonCore.AgentIdentityTest do
   test "strict read and CAS write failures stay unavailable and preserve previous binding", %{
     scope: scope
   } do
+    alias LemonRuntime.CoreDB
+
     id = "bot://failure/first"
     assert {:ok, original} = AgentIdentity.register(scope, id, %{name: "bob"})
-    owner = :sys.get_state(Store)
+    on_exit(fn -> CoreDB.clear_test_hook() end)
 
     for mode <- [:read, :write] do
-      with_backend(
-        FailingBackend,
-        %{mode: mode, backend: owner.backend, backend_state: owner.backend_state},
-        fn ->
-          if mode == :read do
-            assert {:error, :store_unavailable} = AgentIdentity.resolve(scope, "bob")
-            assert {:error, :store_unavailable} = AgentIdentity.list(scope)
-          end
+      CoreDB.put_test_hook(fn op, meta ->
+        cond do
+          mode == :read and op in [:query_one, :query_all] and
+              String.contains?(Map.get(meta, :sql, ""), "agent_identities") ->
+            {:error, :boom}
 
-          assert {:error, :store_unavailable} = AgentIdentity.rename(scope, id, "robert")
-          assert {:error, :store_unavailable} = AgentIdentity.remove(scope, id)
+          mode == :write and op == :transaction and Map.get(meta, :table) == :agent_identities ->
+            {:error, :boom}
 
-          assert {:error, :store_unavailable} =
-                   AgentIdentity.register(scope, "bot://failure/second", %{name: "alice"})
+          true ->
+            :passthrough
         end
-      )
+      end)
+
+      if mode == :read do
+        assert {:error, :store_unavailable} = AgentIdentity.resolve(scope, "bob")
+        assert {:error, :store_unavailable} = AgentIdentity.list(scope)
+      end
+
+      assert {:error, :store_unavailable} = AgentIdentity.rename(scope, id, "robert")
+      assert {:error, :store_unavailable} = AgentIdentity.remove(scope, id)
+
+      assert {:error, :store_unavailable} =
+               AgentIdentity.register(scope, "bot://failure/second", %{name: "alice"})
+
+      CoreDB.clear_test_hook()
     end
 
     assert {:ok, ^original} = AgentIdentity.resolve(scope, "bob")

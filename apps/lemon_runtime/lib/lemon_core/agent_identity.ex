@@ -16,9 +16,9 @@ defmodule LemonCore.AgentIdentity do
   or an empty roster.
   """
 
-  alias LemonCore.{RunStore, SessionKey, Store}
+  alias LemonCore.{RunStore, SessionKey, Sqlite}
+  alias LemonRuntime.CoreDB
 
-  @table :agent_identities_v1
   @max_entries 2_048
   @max_attempts 64
   @max_label_bytes 256
@@ -168,7 +168,7 @@ defmodule LemonCore.AgentIdentity do
   defp mutate(_scope, _fun, 0), do: {:error, :identity_busy}
 
   defp mutate(scope, fun, attempts) do
-    with {:ok, previous} <- Store.fetch(@table, scope),
+    with {:ok, {previous, version}} <- fetch_raw_state(scope),
          {:ok, state} <- decode_state(previous, scope),
          {:ok, updated, result} <- fun.(state) do
       # An absent conditional remove still fences claims that verified the
@@ -178,7 +178,7 @@ defmodule LemonCore.AgentIdentity do
         | revision: Base.url_encode64(:crypto.strong_rand_bytes(16), padding: false)
       }
 
-      case Store.compare_and_swap(@table, scope, previous, updated) do
+      case cas_state(scope, version, updated) do
         :ok -> {:ok, result}
         {:error, :mismatch} -> mutate(scope, fun, attempts - 1)
         {:error, _} -> {:error, :store_unavailable}
@@ -189,7 +189,88 @@ defmodule LemonCore.AgentIdentity do
   end
 
   defp fetch_state(scope) do
-    with {:ok, state} <- Store.fetch(@table, scope), do: decode_state(state, scope)
+    with {:ok, {state, _version}} <- fetch_raw_state(scope), do: decode_state(state, scope)
+  end
+
+  defp fetch_raw_state(scope) do
+    case CoreDB.query_one(
+           "SELECT state_json, version FROM agent_identities WHERE scope_key = ?1",
+           [scope]
+         ) do
+      {:ok, nil} ->
+        {:ok, {nil, nil}}
+
+      {:ok, [json, version]} ->
+        case CoreDB.decode_json(json) do
+          {:ok, state} -> {:ok, {state, version}}
+          {:error, _} -> {:error, :invalid_identity_state}
+        end
+
+      {:error, _} ->
+        {:error, :store_unavailable}
+    end
+  end
+
+  @doc false
+  def fetch_scope_for_test(scope), do: fetch_raw_state(scope)
+
+  @doc false
+  def put_scope_for_test(scope, state) when is_map(state) do
+    now = System.system_time(:millisecond)
+    json = CoreDB.encode_json!(state)
+
+    CoreDB.exec(
+      """
+      INSERT INTO agent_identities (scope_key, state_json, version, updated_at_ms)
+      VALUES (?1, ?2, 1, ?3)
+      ON CONFLICT(scope_key) DO UPDATE SET
+        state_json = excluded.state_json,
+        version = agent_identities.version + 1,
+        updated_at_ms = excluded.updated_at_ms
+      """,
+      [scope, json, now]
+    )
+  end
+
+  defp cas_state(scope, nil, updated) do
+    now = System.system_time(:millisecond)
+    json = CoreDB.encode_json!(updated)
+
+    CoreDB.transaction(%{table: :agent_identities, op: :cas, scope: scope}, fn conn ->
+      case Sqlite.exec_changes(
+             conn,
+             """
+             INSERT OR IGNORE INTO agent_identities (scope_key, state_json, version, updated_at_ms)
+             VALUES (?1, ?2, 1, ?3)
+             """,
+             [scope, json, now]
+           ) do
+        {:ok, 1} -> :ok
+        {:ok, 0} -> {:error, :mismatch}
+        {:error, reason} -> {:error, reason}
+      end
+    end)
+  end
+
+  defp cas_state(scope, version, updated) when is_integer(version) do
+    now = System.system_time(:millisecond)
+    json = CoreDB.encode_json!(updated)
+
+    CoreDB.transaction(%{table: :agent_identities, op: :cas, scope: scope}, fn conn ->
+      case Sqlite.exec_changes(
+             conn,
+             """
+             UPDATE agent_identities
+             SET state_json = ?1, version = version + 1, updated_at_ms = ?2
+             WHERE scope_key = ?3 AND version = ?4
+             """,
+             [json, now, scope, version]
+           ) do
+        {:ok, 1} -> :ok
+        {:ok, 0} -> {:error, :mismatch}
+        {:error, reason} -> {:error, reason}
+      end
+    end)
   end
 
   defp decode_state(nil, _scope),

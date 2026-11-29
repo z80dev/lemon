@@ -177,7 +177,7 @@ defmodule LemonRouter.AgentMessagingTest do
     assert {:ok, completed} = AgentMessaging.get("operator", source_id, message_id)
     assert completed.status == :completed
     assert completed.response == "The visible target answer"
-    assert {:ok, private_row} = Store.fetch(:agent_message_receipts, message_id)
+    assert {:ok, private_row} = LemonRouter.AgentMessageStore.fetch(message_id)
     refute Map.has_key?(private_row.source_context, :session_pid)
     refute Map.has_key?(private_row.source_context, :invocation_mcp_servers)
     refute Map.has_key?(private_row.source_context.meta, :mcp_servers)
@@ -577,18 +577,18 @@ defmodule LemonRouter.AgentMessagingTest do
 
     id = "session://" <> source.session_key
     malformed_key = "agent:malformed_#{suffix}:main"
-    on_exit(fn -> Store.delete(:sessions_index, malformed_key) end)
+    on_exit(fn -> RunStore.delete_session_index(malformed_key) end)
 
     # A low-level Store/cache fixture may use arbitrary maps. If it leaks into
     # the shared session index, filtering must not hide the corrupt owner row.
     assert :ok =
-             Store.put(:sessions_index, malformed_key, %{
+             RunStore.put_session_index_for_test(malformed_key, %{
                agent_id: "malformed_#{suffix}",
                updated_at_ms: System.system_time(:millisecond)
              })
 
     assert {:error, :unavailable} = AgentMessaging.list("operator", query: query, limit: 200)
-    assert :ok = Store.delete(:sessions_index, malformed_key)
+    assert :ok = RunStore.delete_session_index(malformed_key)
     assert {:ok, entries} = AgentMessaging.list("operator", query: query, limit: 200)
     assert Enum.any?(entries, &(&1.id == id))
   end
@@ -757,7 +757,7 @@ defmodule LemonRouter.AgentMessagingTest do
     LemonRouter.abort(key)
     AgentIdentity.remove("operator", "session://" <> key)
     RunStore.delete_session(key)
-    Store.delete(:agent_messaging_sessions, key)
+    LemonRouter.AgentMessagingSessions.delete(key)
     ChatStateStore.delete(key)
   end
 

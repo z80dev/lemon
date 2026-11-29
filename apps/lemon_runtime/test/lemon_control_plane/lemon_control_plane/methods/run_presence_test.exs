@@ -44,7 +44,7 @@ defmodule LemonControlPlane.Methods.RunPresenceTest do
 
     def handle_call(:get_metadata, _from, state) do
       :ok =
-        LemonCore.Store.put(LemonRouter.RunOrchestrator.admission_table(), state.admission_id, %{
+        LemonRouter.AdmissionStore.put_admission(state.admission_id, %{
           state: "submitting",
           identity: "raced",
           scope: %{profile_id: state.profile}
@@ -59,6 +59,7 @@ defmodule LemonControlPlane.Methods.RunPresenceTest do
     {:ok, _} = Application.ensure_all_started(:lemon_runtime)
     # Earlier teardown may have stopped runs the registry has not yet dropped.
     await_exited_runs_unregistered()
+    clear_presence_tables()
     original = :sys.get_state(Store)
 
     :sys.replace_state(Store, fn state ->
@@ -67,6 +68,8 @@ defmodule LemonControlPlane.Methods.RunPresenceTest do
     end)
 
     on_exit(fn ->
+      clear_presence_tables()
+
       :sys.replace_state(Store, fn current ->
         Enum.each(current.backend_state, fn {_key, table} -> :ets.delete(table) end)
         original
@@ -74,6 +77,13 @@ defmodule LemonControlPlane.Methods.RunPresenceTest do
     end)
 
     %{suffix: Integer.to_string(System.unique_integer([:positive]))}
+  end
+
+  defp clear_presence_tables do
+    _ = LemonRuntime.DB.exec("DELETE FROM router_run_admissions")
+    _ = LemonRuntime.DB.exec("DELETE FROM run_receipts")
+    _ = LemonRuntime.DB.exec("DELETE FROM router_abort_tombstones")
+    :ok
   end
 
   test "available empty scope is explicitly complete and idle", %{suffix: suffix} do
@@ -168,7 +178,7 @@ defmodule LemonControlPlane.Methods.RunPresenceTest do
 
     # A duplicated durable receipt/admission must not add another live row.
     :ok =
-      Store.put(RunOrchestrator.admission_table(), first.run_id, %{
+      LemonRouter.AdmissionStore.put_admission(first.run_id, %{
         state: "accepted",
         identity: "fixed",
         scope: %{profile_id: profile, agent_id: agent, session_key: key}
@@ -226,7 +236,7 @@ defmodule LemonControlPlane.Methods.RunPresenceTest do
     legacy_id = "run_presence_legacy_#{suffix}"
 
     :ok =
-      Store.put(RunOrchestrator.admission_table(), legacy_id, %{
+      LemonRouter.AdmissionStore.put_admission(legacy_id, %{
         state: "submitting",
         identity: "legacy"
       })
@@ -268,7 +278,7 @@ defmodule LemonControlPlane.Methods.RunPresenceTest do
     profile = "scope-#{suffix}"
 
     :ok =
-      Store.put(RunOrchestrator.admission_table(), id, %{
+      LemonRouter.AdmissionStore.put_admission(id, %{
         state: "submitting",
         identity: "fixed",
         scope: %{profile_id: profile, agent_id: "actual", session_key: "arbitrary"}
@@ -311,7 +321,7 @@ defmodule LemonControlPlane.Methods.RunPresenceTest do
     profile = "target-profile-#{suffix}"
 
     :ok =
-      Store.put(RunOrchestrator.admission_table(), target, %{
+      LemonRouter.AdmissionStore.put_admission(target, %{
         state: "accepted",
         identity: "target",
         scope: %{profile_id: profile, agent_id: "target", session_key: "arbitrary"}

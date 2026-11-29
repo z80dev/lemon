@@ -15,11 +15,10 @@ defmodule LemonRouter.NativeLineage do
   change, never falling back to local.
   """
 
-  alias LemonCore.{InvocationProof, MapHelpers, ProfileStore, RunRequest, Store}
   alias LemonAgent.NodeRegistry
-  alias LemonRouter.Submission
+  alias LemonCore.{InvocationProof, MapHelpers, ProfileStore, RunRequest}
+  alias LemonRouter.{AdmissionStore, Submission}
 
-  @table :router_run_admissions
   @binding_fields ~w(native_root_binding nativeRootBinding target_profile_config_hash targetProfileConfigHash target_policy_hash targetPolicyHash destination_binding_hash destinationBindingHash)
   @private_fields ~w(invocation_context_key invocationContextKey memory_context_key memoryContextKey memory_context_verified memoryContextVerified shared_memory_grant sharedMemoryGrant invocation_proof invocationProof invocation_proof_verified invocationProofVerified native_lineage_handle nativeLineageHandle native_lineage_run_id nativeLineageRunId native_source nativeSource native_followup nativeFollowup mcp_servers mcpServers parent_run_id parentRunId profile_id profileId node native_destination_pid nativeDestinationPid native_destination_generation nativeDestinationGeneration) ++
                     @binding_fields
@@ -52,7 +51,7 @@ defmodule LemonRouter.NativeLineage do
            true <-
              destination.generation == nil or
                meta[:native_destination_generation] in [nil, destination.generation],
-           {:ok, %{} = admission} <- Store.fetch(@table, command.run_id),
+           {:ok, %{} = admission} <- AdmissionStore.fetch_admission(command.run_id),
            :ok <- current_admission_binding(admission),
            false <- Map.has_key?(admission, :native_source) do
         handle = :crypto.strong_rand_bytes(32) |> Base.url_encode64(padding: false)
@@ -92,14 +91,7 @@ defmodule LemonRouter.NativeLineage do
           |> Map.put(:scope, scope)
           |> maybe_bind_root(command, destination, binding, true)
 
-        case Store.compare_and_swap(
-               Store,
-               @table,
-               command.run_id,
-               admission,
-               replacement,
-               durable: true
-             ) do
+        case AdmissionStore.cas_admission(command.run_id, admission, replacement) do
           :ok ->
             private_meta =
               meta
@@ -161,7 +153,7 @@ defmodule LemonRouter.NativeLineage do
   @doc false
   def authenticate(%{run_id: run_id, lineage_handle: handle}, transport)
       when is_binary(run_id) and is_binary(handle) and byte_size(handle) == 43 do
-    with {:ok, %{native_source: source}} <- Store.fetch(@table, run_id),
+    with {:ok, %{native_source: source}} <- AdmissionStore.fetch_admission(run_id),
          true <- source.run_id == run_id and source.handle_hash == digest(handle),
          :ok <- source_transport(source, transport) do
       {:ok, source}
@@ -207,7 +199,7 @@ defmodule LemonRouter.NativeLineage do
   defp persist_proofless_floor(run_id, floor, transport, attempts_left) do
     with :ok <- RunRequest.validate_invocation_context_key(run_id),
          {:ok, %{native_root_binding: %{invocation_proof_required: false} = binding} = entry} <-
-           Store.fetch(@table, run_id),
+           AdmissionStore.fetch_admission(run_id),
          false <- Map.has_key?(entry, :native_source),
          {:ok, destination} <- destination(binding.target_node_id),
          true <- digest(destination) == binding.destination_binding_hash,
@@ -228,13 +220,10 @@ defmodule LemonRouter.NativeLineage do
         |> Map.put(:native_startup_tool_policy, actual_floor)
         |> Map.put(:native_floor_verified, true)
 
-      case Store.compare_and_swap(
-             Store,
-             @table,
+      case AdmissionStore.cas_admission(
              run_id,
              entry,
-             Map.put(entry, :native_root_binding, sealed),
-             durable: true
+             Map.put(entry, :native_root_binding, sealed)
            ) do
         :ok ->
           :ok
@@ -255,7 +244,7 @@ defmodule LemonRouter.NativeLineage do
 
   defp persist_source_floor(captured, floor, transport, attempts_left) do
     with {:ok, source} <- authenticate(captured, transport),
-         {:ok, %{native_source: ^source} = entry} <- Store.fetch(@table, source.run_id),
+         {:ok, %{native_source: ^source} = entry} <- AdmissionStore.fetch_admission(source.run_id),
          :ok <- verify_startup_binding(entry, source.run_id) do
       sealed =
         source
@@ -264,7 +253,7 @@ defmodule LemonRouter.NativeLineage do
 
       replacement = Map.put(entry, :native_source, sealed)
 
-      case Store.compare_and_swap(Store, @table, source.run_id, entry, replacement, durable: true) do
+      case AdmissionStore.cas_admission(source.run_id, entry, replacement) do
         :ok ->
           :ok
 
@@ -457,12 +446,12 @@ defmodule LemonRouter.NativeLineage do
       }
     }
 
-    case Store.put_new(Store, @table, request.run_id, entry, durable: true) do
+    case AdmissionStore.put_admission_new(request.run_id, entry) do
       :ok ->
         {:ok, entry, :new}
 
       {:error, :exists} ->
-        case Store.fetch(@table, request.run_id) do
+        case AdmissionStore.fetch_admission(request.run_id) do
           {:ok, %{identity: ^identity, native_followup: _} = existing} ->
             {:ok, existing, :existing}
 
@@ -480,7 +469,7 @@ defmodule LemonRouter.NativeLineage do
 
   @doc "Read the content-free lineage of an actually reserved fresh run."
   def get_pending_lineage(run_id) when is_binary(run_id) and run_id != "" do
-    case Store.fetch(@table, run_id) do
+    case AdmissionStore.fetch_admission(run_id) do
       {:ok, %{native_followup: %{status: :callback_pending} = lineage}} ->
         fields = [
           run_id: "runId",
@@ -524,7 +513,7 @@ defmodule LemonRouter.NativeLineage do
   """
   def pending_destination(run_id, node_id) do
     if RunRequest.validate_invocation_context_key(run_id) == :ok do
-      case Store.fetch(@table, run_id) do
+      case AdmissionStore.fetch_admission(run_id) do
         {:ok, nil} ->
           {:error, :not_found}
 
@@ -704,12 +693,9 @@ defmodule LemonRouter.NativeLineage do
            true <- profile["id"] == command.meta[:agent_id],
            {:ok, destination} <- profile_destination(profile),
            true <- selected_destination?(command.meta[:node], profile, destination),
-           {:ok, %{} = entry} <- Store.fetch(@table, command.run_id),
+           {:ok, %{} = entry} <- AdmissionStore.fetch_admission(command.run_id),
            replacement = maybe_bind_root(entry, command, destination, binding, false),
-           :ok <-
-             Store.compare_and_swap(Store, @table, command.run_id, entry, replacement,
-               durable: true
-             ) do
+           :ok <- AdmissionStore.cas_admission(command.run_id, entry, replacement) do
         {:ok, destination}
       else
         _ -> {:error, :admission_unavailable}
@@ -800,7 +786,7 @@ defmodule LemonRouter.NativeLineage do
 
   @doc false
   def validate_activation(command) do
-    case Store.fetch(@table, command.run_id) do
+    case AdmissionStore.fetch_admission(command.run_id) do
       {:ok, %{native_failure: status}} ->
         {:error, status}
 
@@ -869,7 +855,7 @@ defmodule LemonRouter.NativeLineage do
   end
 
   defp record_activation_failure(run_id, status) do
-    case Store.fetch(@table, run_id) do
+    case AdmissionStore.fetch_admission(run_id) do
       {:ok, %{native_followup: _}} ->
         record_outcome(run_id, status)
 
@@ -883,7 +869,7 @@ defmodule LemonRouter.NativeLineage do
           )
           |> Map.put(:terminal, status != :outcome_unknown)
 
-        case Store.compare_and_swap(Store, @table, run_id, entry, replacement, durable: true) do
+        case AdmissionStore.cas_admission(run_id, entry, replacement) do
           :ok -> :ok
           _ -> {:error, :outcome_unknown}
         end
@@ -895,14 +881,14 @@ defmodule LemonRouter.NativeLineage do
 
   @doc false
   def record_outcome(run_id, status) do
-    with {:ok, %{native_followup: lineage} = entry} <- Store.fetch(@table, run_id),
+    with {:ok, %{native_followup: lineage} = entry} <- AdmissionStore.fetch_admission(run_id),
          replacement = Map.put(entry, :native_followup, Map.put(lineage, :status, status)),
          replacement <-
            if(status in [:denied, :admission_unavailable, :aborted, :rejected],
              do: replacement |> Map.put(:terminal, true) |> Map.put(:state, "native_rejected"),
              else: replacement
            ),
-         :ok <- Store.compare_and_swap(Store, @table, run_id, entry, replacement, durable: true) do
+         :ok <- AdmissionStore.cas_admission(run_id, entry, replacement) do
       :ok
     else
       _ -> {:error, :outcome_unknown}

@@ -123,7 +123,7 @@ defmodule LemonRouter.NativeFollowupContextTest do
           String.starts_with?(entry.name, "native_followup/" <> profile_id <> "/"),
           do: Secrets.delete(entry.name)
 
-      Store.delete(:native_followup_admission_configs, profile_id)
+      LemonRouter.NativeFollowupAdmissionStore.delete(profile_id)
 
       for {id, _} <- Store.list(RunOrchestrator.admission_table()),
           is_binary(id) and String.starts_with?(id, prefix),

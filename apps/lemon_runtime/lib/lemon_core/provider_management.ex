@@ -87,16 +87,26 @@ defmodule LemonCore.ProviderManagement do
   end
 
   defp target_id(nil) do
-    case LemonCore.Store.fetch(:provider_management_identity, :controller) do
+    case LemonRuntime.CoreDB.query_one(
+           "SELECT identity_id FROM provider_management_identities WHERE role = ?1",
+           ["controller"]
+         ) do
       {:ok, nil} ->
         id = "controller:" <> Base.url_encode64(:crypto.strong_rand_bytes(24), padding: false)
+        now = System.system_time(:millisecond)
 
-        case LemonCore.Store.put_new(:provider_management_identity, :controller, id) do
-          :ok -> {:ok, id}
+        case LemonRuntime.CoreDB.exec_changes(
+               """
+               INSERT OR IGNORE INTO provider_management_identities (role, identity_id, created_at_ms)
+               VALUES (?1, ?2, ?3)
+               """,
+               ["controller", id, now]
+             ) do
+          {:ok, 1} -> {:ok, id}
           _ -> existing_id()
         end
 
-      {:ok, id} when is_binary(id) ->
+      {:ok, [id]} when is_binary(id) ->
         {:ok, id}
 
       _ ->
@@ -111,8 +121,11 @@ defmodule LemonCore.ProviderManagement do
   defp target_id(_), do: {:error, :invalid_target}
 
   defp existing_id do
-    case LemonCore.Store.fetch(:provider_management_identity, :controller) do
-      {:ok, id} when is_binary(id) -> {:ok, id}
+    case LemonRuntime.CoreDB.query_one(
+           "SELECT identity_id FROM provider_management_identities WHERE role = ?1",
+           ["controller"]
+         ) do
+      {:ok, [id]} when is_binary(id) -> {:ok, id}
       _ -> {:error, :unavailable}
     end
   end

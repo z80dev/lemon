@@ -1,35 +1,7 @@
 defmodule LemonRouter.ResumeResolver do
   @moduledoc """
-  Router-owned native resume resolution.
-
-  Explicit resume tokens must belong to Lemon. Persisted tokens from retired
-  engines are left in chat state for rollback/history, but never resumed.
-  Native journals are bound durably to the initiating execution context. A
-  changed or unproven scoped context starts a new journal without deleting the
-  previous one. Unbound legacy journals remain usable by unscoped callers that
-  do not explicitly override policy or MCP capabilities.
-
-  Binding writes use the Store's durable mutation contract. A failed write or
-  durability acknowledgement returns `{:error, :outcome_unknown}` because the
-  binding may already be visible; it is not permission to retry automatically.
-  Unconfirmed bindings still cannot authorize resume or history access.
-
-  A resume decision never treats an unreadable Store as "nothing to resume":
-  when the persisted chat state or a resume binding cannot be read or its
-  durability confirmed, resolution returns `{:error, :resume_unavailable}` so
-  admission fails instead of silently starting a new conversation.
-
-  Context comparisons use `LemonCore.InvocationProof` to project only a valid,
-  factory-attested, fixed-run proof header. All other MCP configuration remains
-  exact, and the transport configuration is never rewritten.
-
-  Every bound native session also has an owner, the session key of the run
-  that first bound it (`LemonCore.NativeSessionOwner`). Explicit and automatic
-  resumes are admitted only for that same session key, so one chat cannot
-  resume another chat's native session even when policy, workspace and
-  context match. Requests carrying channel provenance (`:channel_identity`,
-  required for every `:channel`-origin submission) additionally refuse unbound
-  (legacy) native sessions; they start a new native session instead.
+  Router-owned native resume resolution backed by `native_resume_contexts` in
+  `LemonRuntime.DB`.
   """
 
   require Logger
@@ -40,8 +12,11 @@ defmodule LemonRouter.ResumeResolver do
     MapHelpers,
     NativeSessionOwner,
     ResumeToken,
+    Sqlite,
     Store
   }
+
+  alias LemonRuntime.CoreDB
 
   @native_engine "lemon"
   @context_table :native_resume_contexts
@@ -153,7 +128,7 @@ defmodule LemonRouter.ResumeResolver do
 
   @doc false
   def bind_from_run(%ResumeToken{} = resume, run_id, session_key) do
-    with {:ok, digest} <- Store.fetch(@context_table, {:run, run_id}),
+    with {:ok, digest} <- fetch_context_digest(Store, {:run, run_id}),
          true <- is_binary(digest),
          :ok <- put_binding(Store, {resume.engine, resume.value}, digest) do
       bind_owner(Store, resume, session_key)
@@ -178,10 +153,65 @@ defmodule LemonRouter.ResumeResolver do
   end
 
   defp put_binding(store, key, digest) do
-    case Store.put_new(store, @context_table, key, digest, durable: true) do
-      :ok -> :ok
-      {:error, :exists} -> existing_binding(store, key, digest)
-      {:error, _reason} = error -> error
+    if CoreDB.default_db?(store) do
+      put_binding_db(key, digest)
+    else
+      case Store.put_new(store, @context_table, key, digest, durable: true) do
+        :ok -> :ok
+        {:error, :exists} -> existing_binding_store(store, key, digest)
+        {:error, _reason} = error -> error
+      end
+    end
+  end
+
+  defp put_binding_db(key, digest) do
+    context_key = CoreDB.encode_json!(key)
+    encoded_digest = Base.encode64(digest)
+    now = System.system_time(:millisecond)
+
+    CoreDB.write_durable(
+      LemonRuntime.DB,
+      fn conn ->
+        case Sqlite.exec_changes(
+               conn,
+               """
+               INSERT OR IGNORE INTO native_resume_contexts (context_key, digest, created_at_ms)
+               VALUES (?1, ?2, ?3)
+               """,
+               [context_key, encoded_digest, now]
+             ) do
+          {:ok, 1} ->
+            :ok
+
+          {:ok, 0} ->
+            case Sqlite.query_one(
+                   conn,
+                   "SELECT digest FROM native_resume_contexts WHERE context_key = ?1",
+                   [context_key]
+                 ) do
+              {:ok, [^encoded_digest]} -> :ok
+              {:ok, [_other]} -> {:error, :resume_context_conflict}
+              {:ok, nil} -> {:error, :outcome_unknown}
+              {:error, reason} -> {:error, reason}
+            end
+
+          {:error, reason} ->
+            {:error, reason}
+        end
+      end,
+      [:resume_context_conflict]
+    )
+  end
+
+  @doc false
+  def delete_context(key, store \\ Store) do
+    if CoreDB.default_db?(store) do
+      CoreDB.exec(
+        "DELETE FROM native_resume_contexts WHERE context_key = ?1",
+        [CoreDB.encode_json!(key)]
+      )
+    else
+      Store.delete(store, @context_table, key)
     end
   end
 
@@ -191,9 +221,9 @@ defmodule LemonRouter.ResumeResolver do
     digest = context_digest(context)
     legacy = legacy_unbound_context?(context, meta)
 
-    if Store.confirm_durable(store) == :ok do
+    if confirm_durable(store) == :ok do
       Enum.filter(history, fn {run_id, data} ->
-        case Store.fetch(store, @context_table, {:run, run_id}) do
+        case fetch_context_digest(store, {:run, run_id}) do
           {:ok, ^digest} -> true
           {:ok, nil} -> legacy and legacy_summary?(data)
           _ -> false
@@ -204,7 +234,34 @@ defmodule LemonRouter.ResumeResolver do
     end
   end
 
-  defp existing_binding(store, key, digest) do
+  defp fetch_context_digest(store, key) do
+    if CoreDB.default_db?(store) do
+      case CoreDB.query_one(
+             "SELECT digest FROM native_resume_contexts WHERE context_key = ?1",
+             [CoreDB.encode_json!(key)]
+           ) do
+        {:ok, nil} ->
+          {:ok, nil}
+
+        {:ok, [encoded]} when is_binary(encoded) ->
+          case Base.decode64(encoded) do
+            {:ok, bytes} -> {:ok, bytes}
+            :error -> {:ok, encoded}
+          end
+
+        {:error, _} ->
+          {:error, :store_unavailable}
+      end
+    else
+      Store.fetch(store, @context_table, key)
+    end
+  end
+
+  defp confirm_durable(store) do
+    if CoreDB.default_db?(store), do: CoreDB.confirm_durable(), else: Store.confirm_durable(store)
+  end
+
+  defp existing_binding_store(store, key, digest) do
     case Store.fetch(store, @context_table, key) do
       {:ok, ^digest} -> Store.confirm_durable(store)
       {:ok, _other} -> {:error, :resume_context_conflict}
@@ -223,9 +280,9 @@ defmodule LemonRouter.ResumeResolver do
   end
 
   defp authorize_context(resume, source, digest, context, meta, store) do
-    case Store.fetch(store, @context_table, {resume.engine, resume.value}) do
+    case fetch_context_digest(store, {resume.engine, resume.value}) do
       {:ok, ^digest} ->
-        if Store.confirm_durable(store) == :ok,
+        if confirm_durable(store) == :ok,
           do: {:ok, resume, source},
           else: {:error, :resume_unavailable}
 
@@ -243,17 +300,13 @@ defmodule LemonRouter.ResumeResolver do
     end
   end
 
-  # The owning session key always resumes its own session; any other key is
-  # refused. Unbound sessions stay resumable only for requests without channel
-  # provenance (operator, TUI and agent-messaging surfaces). An unreadable or
-  # non-durable owner record fails closed as unavailable.
   defp owner_admits(store, resume, session_key, meta) do
     case NativeSessionOwner.fetch(store, resume) do
       {:ok, nil} ->
         if channel_principal?(meta), do: :denied, else: :ok
 
       {:ok, ^session_key} ->
-        case Store.confirm_durable(store) do
+        case confirm_durable(store) do
           :ok -> :ok
           {:error, _} = error -> error
           other -> {:error, other}
@@ -285,7 +338,7 @@ defmodule LemonRouter.ResumeResolver do
   end
 
   defp context_digest(context) do
-    :crypto.hash(:sha256, :erlang.term_to_binary(context, [:deterministic]))
+    CoreDB.term_digest(context)
   end
 
   defp persisted_resume(state) when is_map(state) do

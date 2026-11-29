@@ -35,8 +35,9 @@ defmodule LemonRouter.RestartCarryover do
 
   require Logger
 
-  alias LemonCore.{RunRequest, Store}
-  alias LemonRouter.{RunProcess, SessionCoordinator, Submission}
+  alias LemonCore.{RunRequest, Sqlite, Store}
+  alias LemonRouter.{AdmissionStore, RunProcess, SessionCoordinator, Submission}
+  alias LemonRuntime.CoreDB
 
   @table :router_restart_carryover
   @admission_table __MODULE__
@@ -419,14 +420,128 @@ defmodule LemonRouter.RestartCarryover do
       |> Enum.count(fn {record, index} ->
         value = Map.merge(record, %{version: 1, recorded_at_ms: recorded_at, attempts: 0})
 
-        case Store.put(@table, {recorded_at, index}, value) do
+        case put_carryover(Store, {recorded_at, index}, value, durable: false) do
           :ok -> true
           _ -> false
         end
       end)
 
-    _ = Store.sync()
+    _ = CoreDB.sync()
     persisted
+  end
+
+  @doc false
+  def fetch_all(store \\ Store) do
+    if CoreDB.default_db?(store) do
+      case CoreDB.query_all("""
+           SELECT recorded_at_ms, seq_index, record_json
+           FROM router_restart_carryover
+           ORDER BY recorded_at_ms ASC, seq_index ASC
+           """) do
+        {:ok, rows} -> decode_carryover_rows(rows, [])
+        {:error, _} -> {:error, :store_unavailable}
+      end
+    else
+      Store.fetch_all(store, @table)
+    end
+  end
+
+  @doc false
+  def put_carryover(store \\ Store, {recorded_at, index} = key, value, opts \\ [durable: true]) do
+    if CoreDB.default_db?(store) do
+      json = CoreDB.encode_json!(value)
+
+      sql = """
+      INSERT INTO router_restart_carryover (recorded_at_ms, seq_index, record_json, version)
+      VALUES (?1, ?2, ?3, 1)
+      ON CONFLICT(recorded_at_ms, seq_index) DO UPDATE SET
+        record_json = excluded.record_json,
+        version = router_restart_carryover.version + 1
+      """
+
+      if Keyword.get(opts, :durable, true) do
+        CoreDB.write_durable(fn conn -> Sqlite.exec(conn, sql, [recorded_at, index, json]) end)
+      else
+        CoreDB.exec(sql, [recorded_at, index, json])
+      end
+    else
+      if Keyword.get(opts, :durable, true),
+        do: Store.put(store, @table, key, value, durable: true),
+        else: Store.put(store, @table, key, value)
+    end
+  end
+
+  @doc false
+  def delete_carryover(store \\ Store, {recorded_at, index} = key, opts \\ [durable: true]) do
+    if CoreDB.default_db?(store) do
+      sql = "DELETE FROM router_restart_carryover WHERE recorded_at_ms = ?1 AND seq_index = ?2"
+
+      if Keyword.get(opts, :durable, true) do
+        CoreDB.write_durable(fn conn -> Sqlite.exec(conn, sql, [recorded_at, index]) end)
+      else
+        CoreDB.exec(sql, [recorded_at, index])
+      end
+    else
+      if Keyword.get(opts, :durable, true),
+        do: Store.delete(store, @table, key, durable: true),
+        else: Store.delete(store, @table, key)
+    end
+  end
+
+  defp cas_carryover(store, {recorded_at, index} = key, expected, replacement) do
+    if CoreDB.default_db?(store) do
+      json = CoreDB.encode_json!(replacement)
+
+      CoreDB.write_durable(fn conn ->
+        case Sqlite.query_one(
+               conn,
+               """
+               SELECT record_json, version
+               FROM router_restart_carryover
+               WHERE recorded_at_ms = ?1 AND seq_index = ?2
+               """,
+               [recorded_at, index]
+             ) do
+          {:ok, [stored_json, version]} ->
+            with {:ok, current} <- CoreDB.decode_json(stored_json),
+                 true <- current == expected do
+              case Sqlite.exec_changes(
+                     conn,
+                     """
+                     UPDATE router_restart_carryover
+                     SET record_json = ?1, version = version + 1
+                     WHERE recorded_at_ms = ?2 AND seq_index = ?3 AND version = ?4
+                     """,
+                     [json, recorded_at, index, version]
+                   ) do
+                {:ok, 1} -> :ok
+                {:ok, 0} -> {:error, :mismatch}
+                {:error, reason} -> {:error, reason}
+              end
+            else
+              false -> {:error, :mismatch}
+              {:error, _} -> {:error, :outcome_unknown}
+            end
+
+          {:ok, nil} ->
+            {:error, :mismatch}
+
+          {:error, reason} ->
+            {:error, reason}
+        end
+      end)
+    else
+      Store.compare_and_swap(store, @table, key, expected, replacement, durable: true)
+    end
+  end
+
+  defp decode_carryover_rows([], acc), do: {:ok, Enum.reverse(acc)}
+
+  defp decode_carryover_rows([[recorded_at, seq_index, json] | rest], acc) do
+    case CoreDB.decode_json(json) do
+      {:ok, record} -> decode_carryover_rows(rest, [{{recorded_at, seq_index}, record} | acc])
+      _ -> {:error, :store_unavailable}
+    end
   end
 
   # ── Replay ───────────────────────────────────────────────────────────────
@@ -444,7 +559,7 @@ defmodule LemonRouter.RestartCarryover do
     submit = Keyword.get(opts, :submit, &LemonRouter.submit/1)
     store = Keyword.get(opts, :store, Store)
 
-    with {:ok, rows} <- Store.fetch_all(store, @table) do
+    with {:ok, rows} <- fetch_all(store) do
       summary =
         rows
         |> Enum.sort_by(fn {key, _record} -> key end)
@@ -461,12 +576,12 @@ defmodule LemonRouter.RestartCarryover do
     attempts = Map.get(record, :attempts, 0)
 
     if attempts >= @max_replay_attempts do
-      _ = Store.delete(store, @table, key, durable: true)
+      _ = delete_carryover(store, key, durable: true)
       %{acc | rejected: acc.rejected + length(items)}
     else
       claimed = Map.put(record, :attempts, attempts + 1)
 
-      case Store.compare_and_swap(store, @table, key, record, claimed, durable: true) do
+      case cas_carryover(store, key, record, claimed) do
         :ok -> replay_claimed_record(store, key, claimed, items, submit, acc)
         _ -> %{acc | pending: acc.pending + length(items)}
       end
@@ -474,7 +589,7 @@ defmodule LemonRouter.RestartCarryover do
   end
 
   defp replay_record(store, key, _malformed, _submit, acc) do
-    _ = Store.delete(store, @table, key)
+    _ = delete_carryover(store, key, durable: false)
     acc
   end
 
@@ -503,9 +618,9 @@ defmodule LemonRouter.RestartCarryover do
 
     _ =
       if remaining == [] or attempts >= @max_replay_attempts do
-        Store.delete(store, @table, key, durable: true)
+        delete_carryover(store, key, durable: true)
       else
-        Store.put(store, @table, key, %{record | items: Enum.reverse(remaining)}, durable: true)
+        put_carryover(store, key, %{record | items: Enum.reverse(remaining)}, durable: true)
       end
 
     acc
@@ -518,7 +633,7 @@ defmodule LemonRouter.RestartCarryover do
       ids
       |> Enum.reject(&is_nil/1)
       |> Enum.reduce_while(:ok, fn run_id, :ok ->
-        case Store.fetch(store, LemonRouter.RunOrchestrator.abort_tombstone_table(), run_id) do
+        case AdmissionStore.fetch_abort_tombstone(store, run_id) do
           {:ok, nil} -> {:cont, :ok}
           {:ok, %{}} -> {:halt, {:error, :aborted}}
           _ -> {:halt, {:error, :outcome_unknown}}

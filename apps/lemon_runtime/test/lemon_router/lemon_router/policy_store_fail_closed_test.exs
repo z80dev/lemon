@@ -2,49 +2,62 @@ defmodule LemonRouter.PolicyStoreFailClosedTest do
   # Swaps the default Store's backend; other tests must not share it meanwhile.
   use ExUnit.Case, async: false
 
-  alias LemonCore.{PolicyStore, ResumeToken, RunRequest, Store}
-  alias LemonCore.Store.EtsBackend
+  alias LemonCore.{PolicyStore, ResumeToken, RunRequest}
   alias LemonRouter.{AgentDirectory, RunOrchestrator, SubmissionBuilder}
+  alias LemonRuntime.CoreDB
 
-  # Wraps the test EtsBackend inside the real Store process and fails or stalls
-  # reads of the tables selected through :persistent_term.
-  defmodule FaultBackend do
-    @behaviour LemonCore.Store.Backend
+  defp set_faults(faults) do
+    CoreDB.put_test_hook(fn
+      op, %{sql: sql} = meta when op in [:query_one, :query_all] ->
+        table = sql_table(sql, Map.get(meta, :params, []))
 
-    def set(faults), do: :persistent_term.put({__MODULE__, :faults}, faults)
-    def clear, do: :persistent_term.erase({__MODULE__, :faults})
-    defp fault(table), do: Map.get(:persistent_term.get({__MODULE__, :faults}, %{}), table)
+        case Map.get(faults, table) do
+          :error ->
+            {:error, :boom}
 
-    defdelegate init(opts), to: EtsBackend
-    defdelegate put(state, table, key, value), to: EtsBackend
-    defdelegate put_new(state, table, key, value), to: EtsBackend
-    defdelegate delete(state, table, key), to: EtsBackend
-    defdelegate sync(state), to: EtsBackend
-    defdelegate compare_and_delete_many(state, entries), to: EtsBackend
+          {:stall, ms} ->
+            {:in_db, fn _conn -> Process.sleep(ms) end}
 
-    def get(state, table, key) do
-      case fault(table) do
-        :error ->
-          {:error, :boom}
+          {:count, pid} ->
+            key =
+              case Map.get(meta, :params, []) do
+                ["session", k] -> k
+                [k | _] -> k
+                _ -> nil
+              end
 
-        {:stall, ms} ->
-          Process.sleep(ms)
-          EtsBackend.get(state, table, key)
+            send(pid, {:store_read, table, key})
+            :passthrough
 
-        {:count, pid} ->
-          send(pid, {:store_read, table, key})
-          EtsBackend.get(state, table, key)
+          nil ->
+            :passthrough
+        end
 
-        nil ->
-          EtsBackend.get(state, table, key)
-      end
-    end
+      _op, _meta ->
+        :passthrough
+    end)
+  end
 
-    def list(state, table) do
-      case fault(table) do
-        nil -> EtsBackend.list(state, table)
-        _ -> {:error, :boom}
-      end
+  defp sql_table(sql, params) do
+    cond do
+      String.contains?(sql, "FROM policies") and
+          (String.contains?(sql, "'chat'") or match?(["chat" | _], params)) ->
+        :chat_policies
+
+      String.contains?(sql, "FROM policies") ->
+        :session_policies
+
+      String.contains?(sql, "FROM native_resume_contexts") ->
+        :native_resume_contexts
+
+      String.contains?(sql, "FROM chat_states") ->
+        :chat
+
+      String.contains?(sql, "FROM sessions_index") ->
+        :sessions_index
+
+      true ->
+        :other
     end
   end
 
@@ -72,17 +85,13 @@ defmodule LemonRouter.PolicyStoreFailClosedTest do
   end
 
   setup do
-    %{backend: EtsBackend} = :sys.get_state(Store)
-    :sys.replace_state(Store, &%{&1 | backend: FaultBackend})
-
-    on_exit(fn ->
-      FaultBackend.clear()
-      :sys.replace_state(Store, &%{&1 | backend: EtsBackend})
-    end)
-
     session_key = "agent:default:main:failclosed-#{System.unique_integer([:positive])}"
     :ok = PolicyStore.put_session(session_key, %{tool_policy: %{deny: ["bash"]}})
-    on_exit(fn -> Store.delete(:session_policies, session_key) end)
+
+    on_exit(fn ->
+      CoreDB.clear_test_hook()
+      PolicyStore.delete_session(session_key)
+    end)
 
     run_supervisor = start_supervised!({DynamicSupervisor, strategy: :one_for_one})
 
@@ -107,7 +116,7 @@ defmodule LemonRouter.PolicyStoreFailClosedTest do
   for origin <- [:control_plane, :channel] do
     test "a failed session policy read rejects a #{origin} submission instead of running with full access",
          ctx do
-      FaultBackend.set(%{session_policies: :error})
+      set_faults(%{session_policies: :error})
 
       assert RunOrchestrator.submit(ctx.orchestrator, request(ctx.session_key, unquote(origin))) ==
                {:error, :policy_unavailable}
@@ -117,7 +126,7 @@ defmodule LemonRouter.PolicyStoreFailClosedTest do
   end
 
   test "admission reads the session policy row exactly once per run", ctx do
-    FaultBackend.set(%{session_policies: {:count, self()}})
+    set_faults(%{session_policies: {:count, self()}})
 
     assert {:ok, submission} = SubmissionBuilder.build(request(ctx.session_key, :channel), %{})
     refute LemonCore.ToolPolicy.allowed?(submission.execution_request.tool_policy, "bash")
@@ -137,21 +146,21 @@ defmodule LemonRouter.PolicyStoreFailClosedTest do
         peer_id: "#{System.unique_integer([:positive])}"
       })
 
-    FaultBackend.set(%{chat_policies: :error})
+    set_faults(%{chat_policies: :error})
 
     assert SubmissionBuilder.build(request(key, :channel), %{}) == {:error, :policy_unavailable}
   end
 
   @tag timeout: 30_000
   test "a Store call timeout on the session policy rejects admission", ctx do
-    FaultBackend.set(%{session_policies: {:stall, 5_500}})
+    set_faults(%{session_policies: {:stall, 5_500}})
 
     assert SubmissionBuilder.build(request(ctx.session_key), %{}) ==
              {:error, :policy_unavailable}
   end
 
   test "an explicit resume token is never dropped when its binding cannot be read", ctx do
-    FaultBackend.set(%{native_resume_contexts: :error})
+    set_faults(%{native_resume_contexts: :error})
 
     resume = %ResumeToken{engine: "lemon", value: "resume-#{System.unique_integer([:positive])}"}
 
@@ -161,15 +170,14 @@ defmodule LemonRouter.PolicyStoreFailClosedTest do
 
   test "an unreadable persisted chat state rejects auto-resume instead of starting fresh",
        ctx do
-    FaultBackend.set(%{chat: :error})
+    set_faults(%{chat: :error})
 
-    # The chat table is mirrored in the read cache; a miss consults the store.
     assert {:error, :resume_unavailable} =
              SubmissionBuilder.build(request(ctx.session_key), %{})
   end
 
   test "the session directory surfaces an unreadable index instead of an empty list" do
-    FaultBackend.set(%{sessions_index: :error})
+    set_faults(%{sessions_index: :error})
     assert AgentDirectory.list_sessions() == {:error, :unavailable}
   end
 

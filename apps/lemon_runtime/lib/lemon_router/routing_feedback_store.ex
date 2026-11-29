@@ -1,76 +1,27 @@
 defmodule LemonRouter.RoutingFeedbackStore do
   @moduledoc """
-  SQLite-backed store for routing feedback samples.
+  Routing feedback store backed by the `routing_feedback` table in
+  `LemonRuntime.DB` (eliminating the legacy separate `routing_feedback.sqlite3`
+  database file).
 
-  Records one row per finalized run, keyed by task fingerprint.  Provides
+  Records one row per finalized run, keyed by task fingerprint, and provides
   aggregate queries over outcome rates, durations, and sample sizes so the
   router can suggest a model that has outperformed the configured default
   (`best_model_for_context/2`).
-
-  ## Design
-
-  - Separate SQLite database (`routing_feedback.sqlite3`) — never touches the
-    main store or run-history DB.
-  - Writes are async casts (fire-and-forget).  Read failures return
-    `{:insufficient_data, n}` rather than raising.
-  - A `min_sample_size` threshold (default `#{__MODULE__}.min_sample_size/0`)
-    guards aggregates so the router never acts on statistically weak data, and a
-    `min_success_rate` floor (default `0.75`) keeps a failing model from ever
-    being suggested.
-  - The write path is gated before Bus publication by `LemonMemory.Ingest`;
-    router reads are gated by the caller before consulting historical data.
-
-  ## Usage
-
-      # Called by the router-owned Bus subscriber when routing_feedback flag is on
-      RoutingFeedbackStore.record(fingerprint_key, outcome, duration_ms)
-
-      # Called by router to read aggregate stats
-      case RoutingFeedbackStore.aggregate(fingerprint_key) do
-        {:ok, agg} -> agg.success_rate
-        {:insufficient_data, _n} -> nil
-      end
-
-  ## Configuration
-
-      config :lemon_router, LemonRouter.RoutingFeedbackStore,
-        path: "~/.lemon/store",          # directory — routing_feedback.sqlite3 created inside
-        min_sample_size: 5,              # minimum samples before returning aggregate
-        min_success_rate: 0.75,          # suggested models must succeed at least this often
-        retention_ms: 30 * 24 * 3600_000,# 30 days (default)
-        subscribe?: true                 # consume routing_feedback Bus events
-
-  Independently named stores can pass `subscribe?: false` to accept only
-  explicit calls and avoid duplicating the process-wide Bus subscription.
   """
 
   use GenServer
   require Logger
 
-  alias LemonCore.{Bus, Event}
+  alias LemonCore.{Bus, Event, Sqlite}
   alias LemonCore.Events.RoutingFeedback
-  alias Exqlite.Sqlite3
+  alias LemonCore.Sqlite.Server, as: SqliteServer
+  alias LemonRuntime.{CoreDB, DB}
+  alias LemonRuntime.DB.Migrations
 
   @default_min_sample_size 5
   @default_min_success_rate 0.75
   @default_retention_ms 30 * 24 * 60 * 60 * 1000
-  @sweep_interval_ms 60 * 60 * 1000
-  @filename "routing_feedback.sqlite3"
-
-  @schema_sql """
-  CREATE TABLE IF NOT EXISTS routing_feedback (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    fingerprint_key TEXT NOT NULL,
-    outcome TEXT NOT NULL,
-    duration_ms INTEGER,
-    recorded_at_ms INTEGER NOT NULL
-  );
-  """
-
-  @index_sql """
-  CREATE INDEX IF NOT EXISTS idx_routing_feedback_fingerprint
-  ON routing_feedback (fingerprint_key, recorded_at_ms DESC);
-  """
 
   @insert_sql """
   INSERT INTO routing_feedback (fingerprint_key, outcome, duration_ms, recorded_at_ms, run_id)
@@ -85,13 +36,8 @@ defmodule LemonRouter.RoutingFeedbackStore do
   GROUP BY outcome
   """
 
-  @count_sql """
-  SELECT COUNT(*) FROM routing_feedback WHERE fingerprint_key = ?1
-  """
-
-  @sweep_sql """
-  DELETE FROM routing_feedback WHERE recorded_at_ms < ?1
-  """
+  @count_sql "SELECT COUNT(*) FROM routing_feedback WHERE fingerprint_key = ?1"
+  @sweep_sql "DELETE FROM routing_feedback WHERE recorded_at_ms < ?1"
 
   @list_fingerprints_sql """
   SELECT fingerprint_key,
@@ -112,9 +58,6 @@ defmodule LemonRouter.RoutingFeedbackStore do
   FROM routing_feedback
   """
 
-  # Keys under a context share the `context|` prefix. A half-open range on the
-  # indexed column selects exactly that prefix (`}` follows `|`), so the lookup
-  # is an index range scan with no LIKE metacharacters to escape.
   @best_model_sql """
   SELECT fingerprint_key,
          COUNT(*) AS total,
@@ -128,12 +71,11 @@ defmodule LemonRouter.RoutingFeedbackStore do
 
   def start_link(opts \\ []) do
     name = Keyword.get(opts, :name, __MODULE__)
-    GenServer.start_link(__MODULE__, Keyword.delete(opts, :name), name: name)
+    gen_opts = if is_nil(name), do: [], else: [name: name]
+    GenServer.start_link(__MODULE__, Keyword.delete(opts, :name), gen_opts)
   end
 
-  @doc """
-  Returns the configured minimum sample size threshold.
-  """
+  @doc "Returns the configured minimum sample size threshold."
   @spec min_sample_size() :: pos_integer()
   def min_sample_size do
     config = Application.get_env(:lemon_router, __MODULE__, [])
@@ -143,7 +85,7 @@ defmodule LemonRouter.RoutingFeedbackStore do
   @doc """
   Record a routing feedback sample for a fingerprint key.
 
-  Fire-and-forget cast.  Returns `:ok` immediately.  If the GenServer is not
+  Fire-and-forget cast. Returns `:ok` immediately. If the GenServer is not
   running, the call is silently swallowed (non-fatal).
   """
   @spec record(String.t(), atom(), integer() | nil) :: :ok
@@ -154,14 +96,7 @@ defmodule LemonRouter.RoutingFeedbackStore do
     :exit, _ -> :ok
   end
 
-  @doc """
-  List all fingerprint keys with summary stats.
-
-  Returns `{:ok, [map()]}` where each map has:
-  `fingerprint_key`, `total`, `success_count`, `avg_duration_ms`, `last_seen_ms`.
-
-  Returns `{:error, :not_running}` if the GenServer is not available.
-  """
+  @doc "List all fingerprint keys with summary stats."
   @spec list_fingerprints() :: {:ok, [map()]} | {:error, term()}
   def list_fingerprints do
     GenServer.call(__MODULE__, :list_fingerprints, 5_000)
@@ -169,12 +104,7 @@ defmodule LemonRouter.RoutingFeedbackStore do
     :exit, _ -> {:error, :not_running}
   end
 
-  @doc """
-  Return store-level summary statistics.
-
-  Returns `{:ok, map()}` with keys:
-  `total_records`, `unique_fingerprints`, `oldest_ms`, `newest_ms`.
-  """
+  @doc "Return store-level summary statistics."
   @spec store_stats() :: {:ok, map()} | {:error, term()}
   def store_stats do
     GenServer.call(__MODULE__, :store_stats, 5_000)
@@ -182,23 +112,7 @@ defmodule LemonRouter.RoutingFeedbackStore do
     :exit, _ -> {:error, :not_running}
   end
 
-  @doc """
-  Return aggregate stats for a fingerprint key.
-
-  Returns `{:ok, agg}` when enough samples are available, or
-  `{:insufficient_data, sample_count}` when below the `min_sample_size`
-  threshold.
-
-  ## Aggregate map
-
-      %{
-        fingerprint_key: "code|bash,read_file|...",
-        total: 12,
-        outcomes: %{success: 8, partial: 2, failure: 2},
-        success_rate: 0.667,
-        mean_duration_ms: 4200
-      }
-  """
+  @doc "Return aggregate stats for a fingerprint key."
   @spec aggregate(String.t()) ::
           {:ok, map()} | {:insufficient_data, non_neg_integer()}
   def aggregate(fingerprint_key) when is_binary(fingerprint_key) do
@@ -207,22 +121,7 @@ defmodule LemonRouter.RoutingFeedbackStore do
     :exit, _ -> {:insufficient_data, 0}
   end
 
-  @doc """
-  Suggest a model for a context key (3-segment prefix) instead of `default_model`.
-
-  Queries all fingerprint keys that share the same `family|toolset|workspace`
-  prefix and aggregates success counts per model (across providers). A model is
-  a candidate when it has at least `min_sample_size` samples and a success rate
-  of at least `min_success_rate`.
-
-  History is advisory: the configured default stays in charge unless it has
-  itself been measured in this context (`min_sample_size` samples) and the best
-  candidate's success rate is strictly higher. A default changed after the
-  samples were taken therefore has no samples and is kept.
-
-  Returns `{:ok, model}` for a suggestion, or `:keep_default` when there is
-  none (including when the store cannot be read).
-  """
+  @doc "Suggest a model for a context key (3-segment prefix) instead of `default_model`."
   @spec best_model_for_context(String.t(), String.t() | nil) :: {:ok, String.t()} | :keep_default
   def best_model_for_context(context_key, default_model) when is_binary(context_key) do
     GenServer.call(__MODULE__, {:best_model_for_context, context_key, default_model}, 5_000)
@@ -240,65 +139,56 @@ defmodule LemonRouter.RoutingFeedbackStore do
       Bus.subscribe("routing_feedback")
     end
 
-    path = resolve_path(config)
     retention_ms = Keyword.get(config, :retention_ms, @default_retention_ms)
     min_samples = Keyword.get(config, :min_sample_size, @default_min_sample_size)
     min_success_rate = Keyword.get(config, :min_success_rate, @default_min_success_rate)
 
-    {:ok,
-     %{
-       conn: nil,
-       stmts: nil,
-       path: path,
-       retention_ms: retention_ms,
-       min_sample_size: min_samples,
-       min_success_rate: min_success_rate,
-       sweep_scheduled?: false
-     }}
+    case init_db_handle(opts, config) do
+      {:ok, db, owns_db?} ->
+        unless owns_db? do
+          CoreDB.register_sweep(
+            :routing_feedback,
+            fn conn, now_ms -> Sqlite.exec(conn, @sweep_sql, [now_ms - retention_ms]) end,
+            db
+          )
+        end
+
+        {:ok,
+         %{
+           db: db,
+           owns_db?: owns_db?,
+           retention_ms: retention_ms,
+           min_sample_size: min_samples,
+           min_success_rate: min_success_rate
+         }}
+
+      {:error, reason} ->
+        Logger.error("[RoutingFeedbackStore] init failed: #{inspect(reason)}")
+        {:stop, {:init_failed, reason}}
+    end
   end
 
   @impl true
   def handle_cast({:record, fingerprint_key, outcome_str, duration_ms}, state) do
-    {:noreply, record_sample(state, fingerprint_key, outcome_str, duration_ms, nil)}
+    do_record_sample(state.db, fingerprint_key, outcome_str, duration_ms, nil)
+    {:noreply, state}
   end
 
   @impl true
   def handle_call({:aggregate, fingerprint_key}, _from, state) do
-    case ensure_open(state) do
-      {:ok, state} ->
-        result = do_aggregate(state, fingerprint_key)
-        {:reply, result, state}
-
-      {:error, _reason, state} ->
-        {:reply, {:insufficient_data, 0}, state}
-    end
+    {:reply, do_aggregate(state, fingerprint_key), state}
   end
 
-  @impl true
   def handle_call(:list_fingerprints, _from, state) do
-    case ensure_open(state) do
-      {:ok, state} -> {:reply, do_list_fingerprints(state), state}
-      {:error, reason, state} -> {:reply, {:error, reason}, state}
-    end
+    {:reply, do_list_fingerprints(state.db), state}
   end
 
-  @impl true
   def handle_call(:store_stats, _from, state) do
-    case ensure_open(state) do
-      {:ok, state} -> {:reply, do_store_stats(state), state}
-      {:error, reason, state} -> {:reply, {:error, reason}, state}
-    end
+    {:reply, do_store_stats(state.db), state}
   end
 
-  @impl true
   def handle_call({:best_model_for_context, context_key, default_model}, _from, state) do
-    case ensure_open(state) do
-      {:ok, state} ->
-        {:reply, do_best_model_for_context(state, context_key, default_model), state}
-
-      {:error, _reason, state} ->
-        {:reply, :keep_default, state}
-    end
+    {:reply, do_best_model_for_context(state, context_key, default_model), state}
   end
 
   @impl true
@@ -316,13 +206,10 @@ defmodule LemonRouter.RoutingFeedbackStore do
       )
       when is_binary(fingerprint_key) and is_atom(outcome) do
     run_id = if is_map(meta) and is_binary(meta[:run_id]), do: meta[:run_id]
-
-    {:noreply,
-     record_sample(state, fingerprint_key, Atom.to_string(outcome), duration_ms, run_id)}
+    do_record_sample(state.db, fingerprint_key, Atom.to_string(outcome), duration_ms, run_id)
+    {:noreply, state}
   end
 
-  # Legacy free-form payload, accepted for one deprecation cycle. See
-  # docs/platform/bus-events.md §4.3.
   def handle_info(%Event{type: :routing_feedback, payload: payload}, state)
       when is_map(payload) and not is_struct(payload) do
     handle_info(
@@ -335,95 +222,63 @@ defmodule LemonRouter.RoutingFeedbackStore do
     )
   end
 
-  @impl true
   def handle_info(:sweep, state) do
-    case ensure_open(state) do
-      {:ok, state} ->
-        cutoff = System.system_time(:millisecond) - state.retention_ms
-
-        with :ok <- Sqlite3.reset(state.stmts.sweep),
-             :ok <- Sqlite3.bind(state.stmts.sweep, [cutoff]),
-             :done <- Sqlite3.step(state.conn, state.stmts.sweep) do
-          :ok
-        else
-          err -> Logger.warning("[RoutingFeedbackStore] sweep failed: #{inspect(err)}")
-        end
-
-        {:noreply, schedule_sweep(%{state | sweep_scheduled?: false})}
-
-      {:error, _reason, state} ->
-        {:noreply, %{state | sweep_scheduled?: false}}
-    end
+    cutoff = System.system_time(:millisecond) - state.retention_ms
+    _ = safe_exec(state.db, @sweep_sql, [cutoff])
+    {:noreply, state}
   end
 
   def handle_info(_msg, state), do: {:noreply, state}
 
   @impl true
-  def terminate(_reason, %{conn: conn}) when not is_nil(conn) do
-    Sqlite3.close(conn)
+  def terminate(_reason, %{owns_db?: true, db: pid}) when is_pid(pid) do
+    if Process.alive?(pid), do: GenServer.stop(pid, :normal, 5_000)
     :ok
-  rescue
-    _ -> :ok
+  catch
+    :exit, _ -> :ok
   end
 
   def terminate(_reason, _state), do: :ok
 
   # ── Private helpers ────────────────────────────────────────────────────────────
 
-  defp record_sample(state, fingerprint_key, outcome_str, duration_ms, run_id) do
-    case ensure_open(state) do
-      {:ok, state} ->
-        do_record_sample(state, fingerprint_key, outcome_str, duration_ms, run_id)
+  defp init_db_handle(opts, config) do
+    cond do
+      Keyword.has_key?(opts, :db) ->
+        {:ok, Keyword.fetch!(opts, :db), false}
 
-      {:error, _reason, state} ->
-        state
+      Keyword.has_key?(opts, :path) ->
+        # Isolated test instances get a private in-memory SQLite server so they
+        # never collide with LemonRuntime.DB and never create routing_feedback.sqlite3.
+        case SqliteServer.start_link(path: :memory, migrations: Migrations.all(), sweep: false) do
+          {:ok, pid} -> {:ok, pid, true}
+          {:error, reason} -> {:error, reason}
+        end
+
+      Keyword.has_key?(config, :db) ->
+        {:ok, Keyword.fetch!(config, :db), false}
+
+      true ->
+        {:ok, DB, false}
     end
   end
 
-  defp do_record_sample(state, fingerprint_key, outcome_str, duration_ms, run_id) do
+  defp do_record_sample(db, fingerprint_key, outcome_str, duration_ms, run_id) do
     now = System.system_time(:millisecond)
 
-    with :ok <- Sqlite3.reset(state.stmts.insert),
-         :ok <-
-           Sqlite3.bind(state.stmts.insert, [
-             fingerprint_key,
-             outcome_str,
-             duration_ms,
-             now,
-             run_id
-           ]),
-         :done <- Sqlite3.step(state.conn, state.stmts.insert) do
-      :ok
-    else
-      err ->
-        Logger.warning("[RoutingFeedbackStore] record failed: #{inspect(err)}")
-    end
-
-    state
-  end
-
-  defp ensure_open(%{conn: conn} = state) when not is_nil(conn), do: {:ok, state}
-
-  defp ensure_open(state) do
-    with :ok <- File.mkdir_p(Path.dirname(state.path)),
-         {:ok, conn} <- Sqlite3.open(state.path),
-         :ok <- init_db(conn),
-         {:ok, stmts} <- prepare_statements(conn) do
-      {:ok, schedule_sweep(%{state | conn: conn, stmts: stmts})}
-    else
-      {:error, reason} ->
-        Logger.error("[RoutingFeedbackStore] open failed: #{inspect(reason)}")
-        {:error, reason, state}
+    case safe_exec(db, @insert_sql, [fingerprint_key, outcome_str, duration_ms, now, run_id]) do
+      :ok -> :ok
+      err -> Logger.warning("[RoutingFeedbackStore] record failed: #{inspect(err)}")
     end
   end
 
   defp do_aggregate(state, fingerprint_key) do
-    total = fetch_count(state, fingerprint_key)
+    total = fetch_count(state.db, fingerprint_key)
 
     if total < state.min_sample_size do
       {:insufficient_data, total}
     else
-      case fetch_outcome_rows(state, fingerprint_key) do
+      case safe_query_all(state.db, @aggregate_sql, [fingerprint_key]) do
         {:ok, rows} ->
           {:ok, build_aggregate(fingerprint_key, total, rows)}
 
@@ -434,23 +289,10 @@ defmodule LemonRouter.RoutingFeedbackStore do
     end
   end
 
-  defp fetch_count(state, fingerprint_key) do
-    with :ok <- Sqlite3.reset(state.stmts.count),
-         :ok <- Sqlite3.bind(state.stmts.count, [fingerprint_key]),
-         {:row, [n]} <- Sqlite3.step(state.conn, state.stmts.count) do
-      n
-    else
+  defp fetch_count(db, fingerprint_key) do
+    case safe_query_one(db, @count_sql, [fingerprint_key]) do
+      {:ok, [n]} when is_integer(n) -> n
       _ -> 0
-    end
-  end
-
-  defp fetch_outcome_rows(state, fingerprint_key) do
-    with :ok <- Sqlite3.reset(state.stmts.aggregate),
-         :ok <- Sqlite3.bind(state.stmts.aggregate, [fingerprint_key]),
-         {:ok, rows} <- Sqlite3.fetch_all(state.conn, state.stmts.aggregate) do
-      {:ok, rows}
-    else
-      err -> {:error, err}
     end
   end
 
@@ -490,136 +332,58 @@ defmodule LemonRouter.RoutingFeedbackStore do
     }
   end
 
-  defp do_list_fingerprints(state) do
-    with :ok <- Sqlite3.reset(state.stmts.list_fingerprints),
-         {:ok, rows} <- Sqlite3.fetch_all(state.conn, state.stmts.list_fingerprints) do
-      entries =
-        Enum.map(rows, fn [key, total, success_count, avg_dur, last_seen] ->
-          %{
-            fingerprint_key: key,
-            total: total,
-            success_count: success_count || 0,
-            avg_duration_ms: avg_dur,
-            last_seen_ms: last_seen
-          }
-        end)
+  defp do_list_fingerprints(db) do
+    case safe_query_all(db, @list_fingerprints_sql, []) do
+      {:ok, rows} ->
+        entries =
+          Enum.map(rows, fn [key, total, success_count, avg_dur, last_seen] ->
+            %{
+              fingerprint_key: key,
+              total: total,
+              success_count: success_count || 0,
+              avg_duration_ms: avg_dur,
+              last_seen_ms: last_seen
+            }
+          end)
 
-      {:ok, entries}
-    else
+        {:ok, entries}
+
       err ->
         Logger.warning("[RoutingFeedbackStore] list_fingerprints failed: #{inspect(err)}")
         {:error, :query_failed}
     end
   end
 
-  defp do_store_stats(state) do
-    with :ok <- Sqlite3.reset(state.stmts.store_stats),
-         {:row, [total_records, unique_fps, oldest_ms, newest_ms]} <-
-           Sqlite3.step(state.conn, state.stmts.store_stats) do
-      {:ok,
-       %{
-         total_records: total_records,
-         unique_fingerprints: unique_fps,
-         oldest_ms: oldest_ms,
-         newest_ms: newest_ms
-       }}
-    else
+  defp do_store_stats(db) do
+    case safe_query_one(db, @store_stats_sql, []) do
+      {:ok, [total_records, unique_fps, oldest_ms, newest_ms]} ->
+        {:ok,
+         %{
+           total_records: total_records,
+           unique_fingerprints: unique_fps,
+           oldest_ms: oldest_ms,
+           newest_ms: newest_ms
+         }}
+
       err ->
         Logger.warning("[RoutingFeedbackStore] store_stats failed: #{inspect(err)}")
         {:error, :query_failed}
     end
   end
 
-  defp safe_to_atom(str) when is_binary(str) do
-    String.to_existing_atom(str)
-  rescue
-    ArgumentError -> :unknown
-  end
-
-  defp resolve_path(config) do
-    raw =
-      Keyword.get(config, :path) ||
-        Application.get_env(:lemon_core, LemonCore.Store, [])
-        |> Keyword.get(:backend_opts, [])
-        |> Keyword.get(:path, "~/.lemon/store")
-
-    dir = LemonCore.Paths.store_dir(raw)
-    Path.join(dir, @filename)
-  end
-
-  defp init_db(conn) do
-    with :ok <- Sqlite3.execute(conn, "PRAGMA journal_mode=WAL"),
-         :ok <- Sqlite3.execute(conn, "PRAGMA synchronous=NORMAL"),
-         :ok <- Sqlite3.execute(conn, "PRAGMA temp_store=MEMORY"),
-         :ok <- Sqlite3.execute(conn, "PRAGMA busy_timeout=5000"),
-         :ok <- Sqlite3.execute(conn, @schema_sql),
-         :ok <- Sqlite3.execute(conn, @index_sql),
-         :ok <- add_run_identity(conn),
-         :ok <-
-           Sqlite3.execute(
-             conn,
-             "CREATE UNIQUE INDEX IF NOT EXISTS idx_routing_feedback_run_id ON routing_feedback (run_id)"
-           ) do
-      :ok
-    end
-  end
-
-  defp add_run_identity(conn) do
-    with {:ok, stmt} <- Sqlite3.prepare(conn, "PRAGMA table_info(routing_feedback)") do
-      result =
-        try do
-          Sqlite3.fetch_all(conn, stmt)
-        after
-          Sqlite3.release(conn, stmt)
-        end
-
-      with {:ok, columns} <- result do
-        if Enum.any?(columns, fn column -> Enum.at(column, 1) == "run_id" end),
-          do: :ok,
-          else: Sqlite3.execute(conn, "ALTER TABLE routing_feedback ADD COLUMN run_id TEXT")
-      end
-    end
-  end
-
-  defp prepare_statements(conn) do
-    with {:ok, insert} <- Sqlite3.prepare(conn, @insert_sql),
-         {:ok, aggregate} <- Sqlite3.prepare(conn, @aggregate_sql),
-         {:ok, count} <- Sqlite3.prepare(conn, @count_sql),
-         {:ok, sweep} <- Sqlite3.prepare(conn, @sweep_sql),
-         {:ok, list_fingerprints} <- Sqlite3.prepare(conn, @list_fingerprints_sql),
-         {:ok, store_stats} <- Sqlite3.prepare(conn, @store_stats_sql),
-         {:ok, best_model} <- Sqlite3.prepare(conn, @best_model_sql) do
-      {:ok,
-       %{
-         insert: insert,
-         aggregate: aggregate,
-         count: count,
-         sweep: sweep,
-         list_fingerprints: list_fingerprints,
-         store_stats: store_stats,
-         best_model: best_model
-       }}
-    else
-      {:error, reason} -> {:error, {:prepare_failed, reason}}
-    end
-  end
-
   defp do_best_model_for_context(state, context_key, default_model) do
-    with :ok <- Sqlite3.reset(state.stmts.best_model),
-         :ok <-
-           Sqlite3.bind(state.stmts.best_model, [context_key <> "|", context_key <> "}"]),
-         {:ok, rows} <- Sqlite3.fetch_all(state.conn, state.stmts.best_model) do
-      rows
-      |> models_by_stats()
-      |> suggest(state, default_model)
-    else
+    case safe_query_all(state.db, @best_model_sql, [context_key <> "|", context_key <> "}"]) do
+      {:ok, rows} ->
+        rows
+        |> models_by_stats()
+        |> suggest(state, default_model)
+
       err ->
         Logger.warning("[RoutingFeedbackStore] best_model_for_context failed: #{inspect(err)}")
         :keep_default
     end
   end
 
-  # Aggregate by model (last segment of fingerprint_key) across providers.
   defp models_by_stats(rows) do
     Enum.reduce(rows, %{}, fn [fp_key, total, success_count], acc ->
       model = fp_key |> String.split("|") |> List.last()
@@ -669,8 +433,6 @@ defmodule LemonRouter.RoutingFeedbackStore do
 
   defp success_rate(%{total: total, success_count: success}), do: success / max(total, 1)
 
-  # Samples record the model id a run reported; the default is a configured
-  # selector that may carry a `provider:` or `provider/` prefix.
   defp default_model?(model, default_model) when is_binary(default_model) do
     model == default_model or model == unprefixed(default_model)
   end
@@ -684,10 +446,27 @@ defmodule LemonRouter.RoutingFeedbackStore do
     end
   end
 
-  defp schedule_sweep(%{sweep_scheduled?: true} = state), do: state
+  defp safe_to_atom(str) when is_binary(str) do
+    String.to_existing_atom(str)
+  rescue
+    ArgumentError -> :unknown
+  end
 
-  defp schedule_sweep(state) do
-    Process.send_after(self(), :sweep, @sweep_interval_ms)
-    %{state | sweep_scheduled?: true}
+  defp safe_exec(db, sql, params) do
+    DB.exec(db, sql, params)
+  catch
+    :exit, reason -> {:error, reason}
+  end
+
+  defp safe_query_all(db, sql, params) do
+    DB.query_all(db, sql, params)
+  catch
+    :exit, reason -> {:error, reason}
+  end
+
+  defp safe_query_one(db, sql, params) do
+    DB.query_one(db, sql, params)
+  catch
+    :exit, reason -> {:error, reason}
   end
 end

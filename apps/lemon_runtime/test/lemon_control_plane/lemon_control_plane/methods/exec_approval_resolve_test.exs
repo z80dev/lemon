@@ -115,39 +115,38 @@ defmodule LemonControlPlane.Methods.ExecApprovalResolveTest do
 
   test "a timed-out completion write is UNAVAILABLE outcome_unknown and the waiter does not run",
        %{id: id} do
+    alias LemonRuntime.CoreDB
+
     {task, pending} = request(id, :infinity)
-    store = Process.whereis(Store)
     parent = self()
     ref = make_ref()
+    armed = :atomics.new(1, [])
+    :atomics.put(armed, 1, 1)
 
-    # Hold the real store on the completion CAS past the call timeout.
-    hook = fn
-      :armed,
-      {:in,
-       {:"$gen_call", _from,
-        {:generic_compare_and_swap, :exec_approvals_pending, ^id, %{resolution: _}, _}}},
-      _proc ->
-        send(parent, {ref, :stalled, self()})
+    # Hold the real DB on the completion CAS past the call timeout.
+    CoreDB.put_test_hook(fn
+      :transaction,
+      %{table: :exec_approvals_pending, op: :cas, id: ^id, expected: %{resolution: _}} ->
+        if :atomics.compare_exchange(armed, 1, 1, 0) == :ok do
+          {:in_db,
+           fn _conn ->
+             send(parent, {ref, :stalled, self()})
 
-        receive do
-          {^ref, :release} -> :done
-        after
-          15_000 -> :done
+             receive do
+               {^ref, :release} -> :ok
+             after
+               15_000 -> :ok
+             end
+           end}
+        else
+          :passthrough
         end
 
-      state, _event, _proc ->
-        state
-    end
-
-    :ok = :sys.install(store, {hook, :armed})
-
-    on_exit(fn ->
-      try do
-        :sys.remove(store, hook, 20_000)
-      catch
-        :exit, _ -> :ok
-      end
+      _op, _meta ->
+        :passthrough
     end)
+
+    on_exit(fn -> CoreDB.clear_test_hook() end)
 
     resolver =
       Task.async(fn -> ExecApprovalResolve.handle(params(pending, "approve_session"), %{}) end)
@@ -170,9 +169,10 @@ defmodule LemonControlPlane.Methods.ExecApprovalResolveTest do
       payload: %{approval_id: ^id, decision: :outcome_unknown}
     }
 
-    assert Store.get(
-             :exec_approvals_policy_session,
-             {pending.session_key, pending.tool, ExecApprovals.hash_action(pending.action)}
+    assert ExecApprovalStore.get_session_policy(
+             pending.session_key,
+             pending.tool,
+             ExecApprovals.hash_action(pending.action)
            ) == nil
   end
 

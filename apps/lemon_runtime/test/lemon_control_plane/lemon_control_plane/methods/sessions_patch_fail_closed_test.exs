@@ -3,86 +3,61 @@ defmodule LemonControlPlane.Methods.SessionsPatchFailClosedTest do
   use ExUnit.Case, async: false
 
   alias LemonControlPlane.Methods.SessionsPatch
-  alias LemonCore.{PolicyStore, Store}
-  alias LemonCore.Store.EtsBackend
-
-  # Fails reads of the session policy table, or reports a landed write as an
-  # unknown outcome, inside the real Store process.
-  defmodule FaultBackend do
-    @behaviour LemonCore.Store.Backend
-
-    def set(fault) do
-      :persistent_term.erase({__MODULE__, :writes})
-      :persistent_term.put({__MODULE__, :fault}, fault)
-    end
-
-    def clear, do: :persistent_term.erase({__MODULE__, :fault})
-    defp fault, do: :persistent_term.get({__MODULE__, :fault}, nil)
-
-    defdelegate init(opts), to: EtsBackend
-    # `:landed_unknown` commits the write and then reports an unknown outcome,
-    # the way a Store write timeout does.
-    def put(state, :session_policies, key, value) do
-      case fault() do
-        :landed_unknown ->
-          :persistent_term.put({__MODULE__, :writes}, writes() + 1)
-          {:ok, _state} = EtsBackend.put(state, :session_policies, key, value)
-          {:error, :outcome_unknown}
-
-        _ ->
-          EtsBackend.put(state, :session_policies, key, value)
-      end
-    end
-
-    def put(state, table, key, value), do: EtsBackend.put(state, table, key, value)
-
-    def writes, do: :persistent_term.get({__MODULE__, :writes}, 0)
-    defdelegate put_new(state, table, key, value), to: EtsBackend
-    defdelegate delete(state, table, key), to: EtsBackend
-    defdelegate list(state, table), to: EtsBackend
-    defdelegate sync(state), to: EtsBackend
-
-    def get(state, :session_policies, key) do
-      if fault() == :error,
-        do: {:error, :boom},
-        else: EtsBackend.get(state, :session_policies, key)
-    end
-
-    def get(state, table, key), do: EtsBackend.get(state, table, key)
-  end
+  alias LemonCore.PolicyStore
+  alias LemonRuntime.CoreDB
 
   setup do
-    %{backend: EtsBackend} = :sys.get_state(Store)
-    :sys.replace_state(Store, &%{&1 | backend: FaultBackend})
-
-    on_exit(fn ->
-      FaultBackend.clear()
-      :sys.replace_state(Store, &%{&1 | backend: EtsBackend})
-    end)
-
     session_key = "agent:test:main:patch-#{System.unique_integer([:positive])}"
     :ok = PolicyStore.put_session(session_key, %{tool_policy: %{deny: ["bash"]}, model: "m1"})
-    on_exit(fn -> Store.delete(:session_policies, session_key) end)
+
+    on_exit(fn ->
+      CoreDB.clear_test_hook()
+      PolicyStore.delete_session(session_key)
+    end)
+
     %{session_key: session_key}
   end
 
   test "an unreadable session policy rejects the patch instead of erasing its tool policy",
        ctx do
-    FaultBackend.set(:error)
+    CoreDB.put_test_hook(fn
+      op, %{sql: sql} when op in [:query_one, :query_all] ->
+        if String.contains?(sql, "FROM policies"), do: {:error, :boom}, else: :passthrough
+
+      _op, _meta ->
+        :passthrough
+    end)
 
     assert {:error, _reason} =
              SessionsPatch.handle(%{"sessionKey" => ctx.session_key, "model" => "m2"}, %{
                auth: %{role: :operator}
              })
 
-    FaultBackend.clear()
+    CoreDB.clear_test_hook()
 
     assert {:ok, %{tool_policy: %{deny: ["bash"]}, model: "m1"}} =
-             Store.fetch(:session_policies, ctx.session_key)
+             PolicyStore.fetch_session(ctx.session_key)
   end
 
   test "a policy write with an unknown outcome is reported as unknown, never success", ctx do
-    FaultBackend.set(:landed_unknown)
+    writes = :atomics.new(1, [])
+
+    CoreDB.put_test_hook(fn
+      :transaction, _meta ->
+        :atomics.add(writes, 1, 1)
+        :timeout
+
+      :exec, %{sql: sql} ->
+        if String.contains?(sql, "policies") do
+          :atomics.add(writes, 1, 1)
+          :timeout
+        else
+          :passthrough
+        end
+
+      _op, _meta ->
+        :passthrough
+    end)
 
     result =
       SessionsPatch.handle(
@@ -90,13 +65,13 @@ defmodule LemonControlPlane.Methods.SessionsPatchFailClosedTest do
         %{auth: %{role: :operator}}
       )
 
-    FaultBackend.clear()
+    CoreDB.clear_test_hook()
 
     assert {:error,
             {:unavailable, _message,
              %{"code" => "SESSION_PATCH_OUTCOME_UNKNOWN", "retrySafe" => false}}} = result
 
     # Never retried automatically: exactly one write was attempted.
-    assert FaultBackend.writes() == 1
+    assert :atomics.get(writes, 1) == 1
   end
 end

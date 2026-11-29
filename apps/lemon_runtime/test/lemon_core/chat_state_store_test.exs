@@ -25,7 +25,14 @@ defmodule LemonCore.ChatStateStoreTest do
     assert %{last_engine: "codex", last_resume_token: "thread_123", expires_at: expires_at} =
              ChatStateStore.get(key)
 
-    assert %{expires_at: ^expires_at} = Store.get(:chat, key)
+    assert {:ok, %{expires_at: ^expires_at}} = ChatStateStore.fetch(key)
+
+    assert {:ok, [^expires_at]} =
+             LemonRuntime.DB.query_one(
+               "SELECT expires_at_ms FROM chat_states WHERE scope_key = ?1",
+               [LemonRuntime.CoreDB.encode_json!(key)]
+             )
+
     assert expires_at >= before_put + @day_ms
     assert expires_at <= after_put + @day_ms
 

@@ -1,6 +1,7 @@
 defmodule LemonRouter.RunReceiptStore do
   @moduledoc """
-  Content-free admission receipts, owned by the router and keyed by fixed run ID.
+  Content-free admission receipts, owned by the router and keyed by fixed run ID
+  in `LemonRuntime.DB` (`run_receipts`).
 
   `fetch/1` distinguishes absence from storage failure. `put/1` writes the initial
   disposition once; `update/2` uses compare-and-swap and never creates a missing
@@ -9,15 +10,13 @@ defmodule LemonRouter.RunReceiptStore do
   it is not a wire projection field. Before retargeting a merge, the coordinator
   fences existing receipts as `:outcome_unknown` until the applied disposition
   is durable. Prompts, execution metadata and error terms are never retained here.
-
-  The optional first argument selects a `LemonCore.Store` instance. Mutations
-  use `durable: true`: their commit is the power-loss barrier, with no checkpoint
-  on the write or subsequent read path. Failed writes remain outcome-unknown.
   """
 
   require Logger
 
-  alias LemonCore.{MapHelpers, Store}
+  alias LemonCore.{MapHelpers, Sqlite, Store}
+  alias LemonRouter.AdmissionStore
+  alias LemonRuntime.CoreDB
 
   @table :run_receipts
   @keys [
@@ -60,11 +59,13 @@ defmodule LemonRouter.RunReceiptStore do
 
   @doc false
   def fetch_all do
-    with {:ok, rows} <- Store.fetch_all(@table),
+    with {:ok, rows} <- CoreDB.query_all("SELECT run_id, receipt_json FROM run_receipts"),
          :ok <- confirm_durable(Store) do
-      Enum.reduce_while(rows, {:ok, []}, fn {id, row}, {:ok, acc} ->
-        case normalize(row, id) do
-          {:ok, receipt} -> {:cont, {:ok, [{id, receipt} | acc]}}
+      Enum.reduce_while(rows, {:ok, []}, fn [id, json], {:ok, acc} ->
+        with {:ok, row} <- CoreDB.decode_json(json),
+             {:ok, receipt} <- normalize(row, id) do
+          {:cont, {:ok, [{id, receipt} | acc]}}
+        else
           error -> {:halt, error}
         end
       end)
@@ -76,8 +77,8 @@ defmodule LemonRouter.RunReceiptStore do
     with {:ok, decision} <- LemonCore.TerminalOutbox.decision(server, run_id),
          {:ok, terminal?} <- terminal_evidence?(server, run_id, decision) do
       if terminal? do
-        with :ok <- mark_terminal(server, LemonRouter.RunOrchestrator.admission_table(), run_id),
-             :ok <- mark_terminal(server, @table, run_id) do
+        with :ok <- mark_admission_terminal(server, run_id),
+             :ok <- mark_receipt_terminal(server, run_id) do
           LemonRouter.RestartCarryover.CrashRecovery.settle(server, run_id)
         end
       else
@@ -94,9 +95,6 @@ defmodule LemonRouter.RunReceiptStore do
     end
   end
 
-  # Terminal delivery paths must not lose an answer or completion to this
-  # bookkeeping: the evidence derives from the durable run summary, which boot
-  # reconciliation re-reads, so a failure is logged and returned, never raised.
   @doc false
   def retain_terminal_evidence_best_effort(server \\ Store, run_id) do
     case retain_terminal_evidence(server, run_id) do
@@ -113,8 +111,8 @@ defmodule LemonRouter.RunReceiptStore do
     end
   end
 
-  defp mark_terminal(server, table, run_id) do
-    case Store.fetch(server, table, run_id) do
+  defp mark_admission_terminal(server, run_id) do
+    case AdmissionStore.fetch_admission(server, run_id) do
       {:ok, nil} ->
         :ok
 
@@ -122,16 +120,34 @@ defmodule LemonRouter.RunReceiptStore do
         :ok
 
       {:ok, current} when is_map(current) ->
-        case Store.compare_and_swap(
+        case AdmissionStore.cas_admission(
                server,
-               table,
                run_id,
                current,
-               Map.put(current, :terminal, true),
-               durable: true
+               Map.put(current, :terminal, true)
              ) do
           :ok -> :ok
-          {:error, :mismatch} -> mark_terminal(server, table, run_id)
+          {:error, :mismatch} -> mark_admission_terminal(server, run_id)
+          error -> error
+        end
+
+      _ ->
+        {:error, :invalid_terminal_evidence}
+    end
+  end
+
+  defp mark_receipt_terminal(server, run_id) do
+    case fetch_raw_receipt(server, run_id) do
+      {:ok, nil} ->
+        :ok
+
+      {:ok, %{terminal: true}} ->
+        :ok
+
+      {:ok, current} when is_map(current) ->
+        case cas_receipt(server, run_id, current, Map.put(current, :terminal, true)) do
+          :ok -> :ok
+          {:error, :mismatch} -> mark_receipt_terminal(server, run_id)
           error -> error
         end
 
@@ -142,7 +158,7 @@ defmodule LemonRouter.RunReceiptStore do
 
   @spec fetch(Store.server(), binary()) :: {:ok, receipt() | nil} | {:error, term()}
   def fetch(server \\ Store, run_id) do
-    case Store.fetch(server, @table, run_id) do
+    case fetch_raw_receipt(server, run_id) do
       {:ok, nil} ->
         {:ok, nil}
 
@@ -163,15 +179,14 @@ defmodule LemonRouter.RunReceiptStore do
   def put(server, receipt) when is_map(receipt) do
     with {:ok, receipt} <-
            normalize(Map.delete(receipt, :dependent_profile_ids), Map.get(receipt, :run_id)),
-         {:ok, admission} <-
-           Store.fetch(server, LemonRouter.RunOrchestrator.admission_table(), receipt.run_id) do
+         {:ok, admission} <- AdmissionStore.fetch_admission(server, receipt.run_id) do
       receipt =
         case LemonRouter.NativeLineage.dependent_profile_ids(admission) do
           [] -> receipt
           dependencies -> Map.put(receipt, :dependent_profile_ids, dependencies)
         end
 
-      case Store.put_new(server, @table, receipt.run_id, receipt, durable: true) do
+      case put_receipt_new(server, receipt) do
         :ok ->
           retain_terminal_evidence(server, receipt.run_id)
 
@@ -203,9 +218,7 @@ defmodule LemonRouter.RunReceiptStore do
           if replacement == current do
             :ok
           else
-            case Store.compare_and_swap(server, @table, run_id, current, replacement,
-                   durable: true
-                 ) do
+            case cas_receipt(server, run_id, current, replacement) do
               :ok -> :ok
               {:error, :mismatch} -> update(server, run_id, changes)
               {:error, _reason} = error -> error
@@ -236,7 +249,7 @@ defmodule LemonRouter.RunReceiptStore do
             target_run_id: nil
         }
 
-        case Store.compare_and_swap(server, @table, run_id, current, replacement, durable: true) do
+        case cas_receipt(server, run_id, current, replacement) do
           :ok -> :ok
           {:error, :mismatch} -> mark_unknown(server, run_id)
           {:error, _reason} = error -> error
@@ -244,6 +257,144 @@ defmodule LemonRouter.RunReceiptStore do
 
       {:error, _reason} = error ->
         error
+    end
+  end
+
+  @doc false
+  def delete(server \\ Store, run_id), do: delete_for_test(server, run_id)
+
+  @doc false
+  def delete_for_test(server \\ Store, run_id) do
+    if CoreDB.default_db?(server) do
+      CoreDB.exec("DELETE FROM run_receipts WHERE run_id = ?1", [run_id])
+    else
+      Store.delete(server, @table, run_id)
+    end
+  end
+
+  # -- DB / custom-store primitives -------------------------------------------
+
+  defp fetch_raw_receipt(server, run_id) do
+    if CoreDB.default_db?(server) do
+      case CoreDB.query_one("SELECT receipt_json FROM run_receipts WHERE run_id = ?1", [run_id]) do
+        {:ok, nil} ->
+          {:ok, nil}
+
+        {:ok, [json]} ->
+          case CoreDB.decode_json(json) do
+            {:ok, row} -> {:ok, row}
+            _ -> {:error, :store_unavailable}
+          end
+
+        {:error, _} ->
+          {:error, :store_unavailable}
+      end
+    else
+      Store.fetch(server, @table, run_id)
+    end
+  end
+
+  defp put_receipt_new(server, receipt) do
+    if CoreDB.default_db?(server) do
+      now = System.system_time(:millisecond)
+      json = CoreDB.encode_json!(receipt)
+      mode = if receipt.effective_mode, do: Atom.to_string(receipt.effective_mode), else: nil
+      terminal = if Map.get(receipt, :terminal) == true, do: 1, else: 0
+
+      CoreDB.write_durable(fn conn ->
+        case Sqlite.exec_changes(
+               conn,
+               """
+               INSERT OR IGNORE INTO run_receipts
+                 (run_id, session_key, state, effective_mode, target_run_id, terminal, receipt_json, version, updated_at_ms)
+               VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 1, ?8)
+               """,
+               [
+                 receipt.run_id,
+                 receipt.session_key,
+                 Atom.to_string(receipt.state),
+                 mode,
+                 receipt.target_run_id,
+                 terminal,
+                 json,
+                 now
+               ]
+             ) do
+          {:ok, 1} -> :ok
+          {:ok, 0} -> {:error, :exists}
+          {:error, reason} -> {:error, reason}
+        end
+      end)
+    else
+      Store.put_new(server, @table, receipt.run_id, receipt, durable: true)
+    end
+  end
+
+  defp cas_receipt(server, run_id, expected, replacement) do
+    if CoreDB.default_db?(server) do
+      now = System.system_time(:millisecond)
+      json = CoreDB.encode_json!(replacement)
+
+      mode =
+        if Map.get(replacement, :effective_mode),
+          do: Atom.to_string(replacement.effective_mode),
+          else: nil
+
+      terminal = if Map.get(replacement, :terminal) == true, do: 1, else: 0
+
+      CoreDB.write_durable(fn conn ->
+        case Sqlite.query_one(
+               conn,
+               "SELECT receipt_json, version FROM run_receipts WHERE run_id = ?1",
+               [run_id]
+             ) do
+          {:ok, [stored_json, version]} ->
+            with {:ok, current} <- CoreDB.decode_json(stored_json),
+                 true <- current == expected do
+              case Sqlite.exec_changes(
+                     conn,
+                     """
+                     UPDATE run_receipts
+                     SET session_key = ?1,
+                         state = ?2,
+                         effective_mode = ?3,
+                         target_run_id = ?4,
+                         terminal = ?5,
+                         receipt_json = ?6,
+                         version = version + 1,
+                         updated_at_ms = ?7
+                     WHERE run_id = ?8 AND version = ?9
+                     """,
+                     [
+                       replacement.session_key,
+                       Atom.to_string(replacement.state),
+                       mode,
+                       replacement.target_run_id,
+                       terminal,
+                       json,
+                       now,
+                       run_id,
+                       version
+                     ]
+                   ) do
+                {:ok, 1} -> :ok
+                {:ok, 0} -> {:error, :mismatch}
+                {:error, reason} -> {:error, reason}
+              end
+            else
+              false -> {:error, :mismatch}
+              {:error, _} -> {:error, :outcome_unknown}
+            end
+
+          {:ok, nil} ->
+            {:error, :mismatch}
+
+          {:error, reason} ->
+            {:error, reason}
+        end
+      end)
+    else
+      Store.compare_and_swap(server, @table, run_id, expected, replacement, durable: true)
     end
   end
 
@@ -256,7 +407,12 @@ defmodule LemonRouter.RunReceiptStore do
   end
 
   defp confirm_durable(server) do
-    case Store.confirm_durable(server) do
+    result =
+      if CoreDB.default_db?(server),
+        do: CoreDB.confirm_durable(),
+        else: Store.confirm_durable(server)
+
+    case result do
       :ok -> :ok
       {:error, reason} -> {:error, {:sync_failed, reason}}
     end

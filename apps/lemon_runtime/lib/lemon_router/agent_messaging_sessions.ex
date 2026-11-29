@@ -3,16 +3,18 @@ defmodule LemonRouter.AgentMessagingSessions do
 
   alias LemonCore.{
     AgentIdentity,
+    ChatStateStore,
     ExecutionCommand,
     MapHelpers,
     ResumeToken,
     RunRequest,
     RunStore,
     SessionKey,
-    Store
+    Sqlite
   }
 
-  @table :agent_messaging_sessions
+  alias LemonRuntime.CoreDB
+
   @context_keys [
     :profile_id,
     :model,
@@ -29,6 +31,30 @@ defmodule LemonRouter.AgentMessagingSessions do
     :session_scope
   ]
 
+  @doc false
+  def put_for_test(session_key, snapshot) when is_binary(session_key) and is_map(snapshot) do
+    put_snapshot(session_key, snapshot)
+  end
+
+  @doc false
+  def get_for_test(session_key) when is_binary(session_key) do
+    case fetch_snapshot(session_key) do
+      {:ok, value} -> value
+      _ -> nil
+    end
+  end
+
+  @doc false
+  def delete(session_key) when is_binary(session_key) do
+    CoreDB.write_durable(fn conn ->
+      Sqlite.exec(
+        conn,
+        "DELETE FROM agent_messaging_sessions WHERE pair_key = ?1 OR session_key = ?1",
+        [session_key]
+      )
+    end)
+  end
+
   # Called with the actual admitted command, never with model-supplied identity.
   # No prompts, MCP credentials or lineage handles are retained in this snapshot.
   def capture(command) do
@@ -42,7 +68,7 @@ defmodule LemonRouter.AgentMessagingSessions do
     if local_session?(command.session_key) do
       case RunStore.ensure_session_incarnation(command.session_key) do
         {:ok, index} ->
-          with {:ok, snapshot} <- Store.fetch(@table, command.session_key) do
+          with {:ok, snapshot} <- fetch_snapshot(command.session_key) do
             case snapshot do
               %{incarnation: incarnation} when incarnation == index.incarnation -> :ok
               _ -> capture(command)
@@ -79,7 +105,7 @@ defmodule LemonRouter.AgentMessagingSessions do
     with :ok <- ensure_index(context),
          {:ok, index} <- RunStore.ensure_session_incarnation(command.session_key),
          context <- Map.put(context, :incarnation, index.incarnation),
-         :ok <- Store.put(Store, @table, command.session_key, context, durable: true) do
+         :ok <- put_snapshot(command.session_key, context) do
       :ok
     else
       _ -> {:error, :outcome_unknown}
@@ -125,7 +151,7 @@ defmodule LemonRouter.AgentMessagingSessions do
   def context(key) do
     with true <- local_session?(key),
          {:ok, index} <- RunStore.ensure_session_incarnation(key),
-         {:ok, snapshot} <- Store.fetch(@table, key) do
+         {:ok, snapshot} <- fetch_snapshot(key) do
       case snapshot do
         %{incarnation: incarnation, eligible: true} when incarnation == index.incarnation ->
           {:ok, snapshot}
@@ -413,7 +439,7 @@ defmodule LemonRouter.AgentMessagingSessions do
   defp continuation_resume(key, context) do
     # Automatic resume is resolved again when the queue drains. Verify that a
     # known journal is compatible now instead of silently creating a new agent.
-    with {:ok, state} <- Store.fetch(:chat, key) do
+    with {:ok, state} <- ChatStateStore.fetch(key) do
       token = MapHelpers.get_key(state || %{}, :last_resume_token)
       engine = MapHelpers.get_key(state || %{}, :last_engine)
 
@@ -428,5 +454,44 @@ defmodule LemonRouter.AgentMessagingSessions do
           {:error, :context_unavailable}
       end
     end
+  end
+
+  defp fetch_snapshot(session_key) do
+    case CoreDB.query_one(
+           "SELECT record_json FROM agent_messaging_sessions WHERE pair_key = ?1",
+           [session_key]
+         ) do
+      {:ok, nil} ->
+        {:ok, nil}
+
+      {:ok, [json]} ->
+        case CoreDB.decode_json(json) do
+          {:ok, snapshot} -> {:ok, snapshot}
+          _ -> {:error, :store_unavailable}
+        end
+
+      {:error, _} ->
+        {:error, :store_unavailable}
+    end
+  end
+
+  defp put_snapshot(session_key, context) do
+    now = System.system_time(:millisecond)
+    json = CoreDB.encode_json!(context)
+
+    CoreDB.write_durable(fn conn ->
+      Sqlite.exec(
+        conn,
+        """
+        INSERT INTO agent_messaging_sessions (pair_key, session_key, record_json, updated_at_ms)
+        VALUES (?1, ?2, ?3, ?4)
+        ON CONFLICT(pair_key) DO UPDATE SET
+          session_key = excluded.session_key,
+          record_json = excluded.record_json,
+          updated_at_ms = excluded.updated_at_ms
+        """,
+        [session_key, session_key, json, now]
+      )
+    end)
   end
 end

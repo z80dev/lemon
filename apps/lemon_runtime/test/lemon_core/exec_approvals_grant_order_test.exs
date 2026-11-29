@@ -12,14 +12,10 @@ defmodule LemonCore.ExecApprovalsGrantOrderTest do
   alias LemonCore.ExecApprovals
   alias LemonCore.ExecApprovalStore
   alias LemonCore.Store
+  alias LemonRuntime.CoreDB
+  alias LemonRuntime.DB
 
   @session_key "agent:test:main"
-  @policy_tables [
-    :exec_approvals_policy,
-    :exec_approvals_policy_agent,
-    :exec_approvals_policy_session,
-    :exec_approvals_timeout_scratch
-  ]
 
   setup do
     if Process.whereis(LemonCore.PubSub) == nil do
@@ -27,7 +23,12 @@ defmodule LemonCore.ExecApprovalsGrantOrderTest do
     end
 
     clear_tables()
-    on_exit(&clear_tables/0)
+
+    on_exit(fn ->
+      CoreDB.clear_test_hook()
+      clear_tables()
+    end)
+
     :ok
   end
 
@@ -36,8 +37,6 @@ defmodule LemonCore.ExecApprovalsGrantOrderTest do
     pending = pending_record(action)
     :ok = ExecApprovalStore.put_pending(pending.id, pending)
     LemonCore.Bus.subscribe("exec_approvals")
-
-    store = Process.whereis(Store)
 
     competing = %{
       resolution: %{
@@ -51,19 +50,48 @@ defmodule LemonCore.ExecApprovalsGrantOrderTest do
       }
     }
 
-    # Stall the store on the resolver's claim, queue a competing owner write
-    # behind it, then let both run: the claim wins, the competitor replaces it,
-    # and the resolver's completion CAS loses.
-    stall = stall_on(store, &claim_cas?(&1, pending))
-    resolver = Task.async(fn -> ExecApprovals.resolve(pending.id, :approve_session) end)
-    stalled = await_stall(stall)
+    # Right before the completion CAS runs, let a competing writer overwrite the
+    # claimed row with an expired receipt, so the resolver's completion CAS loses.
+    test_pid = self()
+    armed = :atomics.new(1, [])
+    :atomics.put(armed, 1, 1)
 
-    competitor = Task.async(fn -> Store.put(:exec_approvals_pending, pending.id, competing) end)
-    await_queued(store, &match?({:generic_put, :exec_approvals_pending, _, ^competing}, &1))
-    release(stall, stalled)
+    CoreDB.put_test_hook(fn
+      :transaction,
+      %{table: :exec_approvals_pending, op: :cas, expected: %{resolution: %{outcome: :resolving}}} ->
+        if :atomics.compare_exchange(armed, 1, 1, 0) == :ok do
+          {:before_db,
+           fn conn ->
+             now = System.system_time(:millisecond)
 
-    assert :ok = Task.await(competitor, 5_000)
-    assert {:error, _} = Task.await(resolver, 10_000)
+             :ok =
+               LemonCore.Sqlite.exec(
+                 conn,
+                 """
+                 UPDATE exec_approvals_pending
+                 SET owner_key = NULL,
+                     status = 'terminal',
+                     record_json = ?1,
+                     version = version + 1,
+                     updated_at_ms = ?2,
+                     expires_at_ms = NULL
+                 WHERE approval_id = ?3
+                 """,
+                 [CoreDB.encode_json!(competing), now, pending.id]
+               )
+
+             send(test_pid, :competing_applied)
+           end}
+        else
+          :passthrough
+        end
+
+      _op, _meta ->
+        :passthrough
+    end)
+
+    assert {:error, _} = ExecApprovals.resolve(pending.id, :approve_session)
+    assert_received :competing_applied
 
     assert {:ok, ^competing} = ExecApprovalStore.fetch_record(pending.id)
     assert policy_rows() == []
@@ -99,12 +127,11 @@ defmodule LemonCore.ExecApprovalsGrantOrderTest do
                    },
                    1_000
 
-    store = Process.whereis(Store)
-    stall = stall_on(store, &grant_put?/1)
+    stall = stall_db_on(&grant_put?/2)
     resolver = Task.async(fn -> ExecApprovals.resolve(approval_id, :approve_session) end)
     stalled = await_stall(stall)
 
-    # Hold the grant write past the store call timeout, then let it apply late.
+    # Hold the grant write past the DB call timeout, then let it apply late.
     Process.sleep(5_300)
     release(stall, stalled)
 
@@ -133,17 +160,15 @@ defmodule LemonCore.ExecApprovalsGrantOrderTest do
     pending = pending_record(action)
     :ok = ExecApprovalStore.put_pending(pending.id, pending)
 
-    store = Process.whereis(Store)
-
     # Stall on the first write after the claim, kill the resolver there, then
     # let only that one queued write apply.
-    stall = stall_on(store, fn request -> grant_put?(request) or completion_cas?(request) end)
+    stall = stall_db_on(fn op, meta -> grant_put?(op, meta) or completion_cas?(op, meta) end)
     resolver = spawn(fn -> ExecApprovals.resolve(pending.id, :approve_global) end)
     stalled = await_stall(stall)
     Process.exit(resolver, :kill)
     release(stall, stalled)
 
-    _ = :sys.get_state(store)
+    _ = DB.ping()
 
     assert policy_rows() == []
     assert {:ok, %{resolution: %{approval_id: id}}} = ExecApprovalStore.fetch_record(pending.id)
@@ -254,7 +279,7 @@ defmodule LemonCore.ExecApprovalsGrantOrderTest do
       {waiter, pending} = start_waiter()
 
       assert {:error, :outcome_unknown} =
-               timed_out(&claim_cas?(&1, pending), fn ->
+               timed_out(&claim_cas?(&1, &2, pending), fn ->
                  ExecApprovals.resolve(pending.id, :approve_session)
                end)
 
@@ -265,7 +290,7 @@ defmodule LemonCore.ExecApprovalsGrantOrderTest do
       {waiter, pending} = start_waiter()
 
       assert {:error, :outcome_unknown} =
-               timed_out(&completion_cas?/1, fn -> ExecApprovals.resolve(pending.id, :deny) end)
+               timed_out(&completion_cas?/2, fn -> ExecApprovals.resolve(pending.id, :deny) end)
 
       assert_settled_unknown(waiter, pending)
     end
@@ -278,7 +303,7 @@ defmodule LemonCore.ExecApprovalsGrantOrderTest do
       LemonCore.Bus.subscribe("exec_approvals")
 
       assert {:error, :outcome_unknown} =
-               timed_out(&completion_cas?/1, fn ->
+               timed_out(&completion_cas?/2, fn ->
                  ExecApprovals.resolve(pending.id, :approve_once)
                end)
 
@@ -297,7 +322,7 @@ defmodule LemonCore.ExecApprovalsGrantOrderTest do
       {waiter, pending} = start_waiter()
 
       assert {:error, :outcome_unknown} =
-               timed_out(&claim_cas?(&1, pending), fn ->
+               timed_out(&claim_cas?(&1, &2, pending), fn ->
                  ExecApprovals.expire_owner({:run, pending.run_id})
                end)
 
@@ -308,16 +333,22 @@ defmodule LemonCore.ExecApprovalsGrantOrderTest do
       {waiter, pending} = start_waiter()
 
       assert {:error, :outcome_unknown} =
-               timed_out(&claim_cas?(&1, pending), fn -> ExecApprovals.cancel(pending.id) end)
+               timed_out(&claim_cas?(&1, &2, pending), fn -> ExecApprovals.cancel(pending.id) end)
 
       assert_settled_unknown(waiter, pending)
     end
 
     test "a pending-creation timeout is unknown, not unavailable" do
       assert {:error, :outcome_unknown} =
-               timed_out(&match?({:generic_put_new, :exec_approvals_pending, _, _}, &1), fn ->
-                 ExecApprovals.request(request_params("create"))
-               end)
+               timed_out(
+                 fn
+                   :transaction, %{table: :exec_approvals_pending, op: :put_new} -> true
+                   _, _ -> false
+                 end,
+                 fn ->
+                   ExecApprovals.request(request_params("create"))
+                 end
+               )
     end
 
     test "a waiter-timeout write that times out is unknown, not a confirmed timeout" do
@@ -326,10 +357,10 @@ defmodule LemonCore.ExecApprovalsGrantOrderTest do
       LemonCore.Bus.subscribe("exec_approvals")
 
       predicate = fn
-        {:generic_compare_and_swap, :exec_approvals_pending, ^id, expected, _} ->
+        :transaction, %{table: :exec_approvals_pending, op: :cas, id: ^id, expected: expected} ->
           not Map.has_key?(expected, :resolution)
 
-        _ ->
+        _, _ ->
           false
       end
 
@@ -403,10 +434,10 @@ defmodule LemonCore.ExecApprovalsGrantOrderTest do
     assert policy_rows() == []
   end
 
-  # Runs `fun` while the real store is held on the first matching call past the
-  # client call timeout, then lets that call apply late.
+  # Runs `fun` while the real DB is held on the first matching write past the
+  # client call timeout, then lets that write apply late.
   defp timed_out(predicate, fun) do
-    stall = stall_on(Process.whereis(Store), predicate)
+    stall = stall_db_on(predicate)
     task = Task.async(fun)
     stalled = await_stall(stall)
     Process.sleep(5_300)
@@ -415,7 +446,7 @@ defmodule LemonCore.ExecApprovalsGrantOrderTest do
   end
 
   defp finalize(run_id) do
-    Store.finalize_run(run_id, %{ok: true, session_key: @session_key})
+    LemonCore.RunStore.finalize(run_id, %{ok: true, session_key: @session_key})
   end
 
   defp pending_record(action) do
@@ -445,26 +476,57 @@ defmodule LemonCore.ExecApprovalsGrantOrderTest do
   end
 
   defp claim_cas?(
-         {:generic_compare_and_swap, :exec_approvals_pending, _id, expected, _},
+         :transaction,
+         %{table: :exec_approvals_pending, op: :cas, expected: expected},
          pending
        ),
        do: expected == pending
 
-  defp claim_cas?(_, _), do: false
+  defp claim_cas?(_, _, _), do: false
 
   defp completion_cas?(
-         {:generic_compare_and_swap, :exec_approvals_pending, _id,
-          %{resolution: %{outcome: :resolving}}, _}
+         :transaction,
+         %{
+           table: :exec_approvals_pending,
+           op: :cas,
+           expected: %{resolution: %{outcome: :resolving}}
+         }
        ),
        do: true
 
-  defp completion_cas?(_), do: false
+  defp completion_cas?(_, _), do: false
 
-  defp grant_put?({:generic_put, table, _key, %{approved: true}}), do: table in @policy_tables
-  defp grant_put?(_), do: false
+  defp grant_put?(:exec, %{sql: sql}), do: String.contains?(sql, "INTO exec_approval_policies")
+  defp grant_put?(_, _), do: false
 
   defp policy_rows do
-    Enum.flat_map(@policy_tables, &Store.list/1)
+    ExecApprovalStore.list_grants_for_test()
+  end
+
+  defp stall_db_on(predicate) do
+    test = self()
+    ref = make_ref()
+    armed = :atomics.new(1, [])
+    :atomics.put(armed, 1, 1)
+
+    CoreDB.put_test_hook(fn op, meta ->
+      if predicate.(op, meta) and :atomics.compare_exchange(armed, 1, 1, 0) == :ok do
+        {:in_db,
+         fn _conn ->
+           send(test, {ref, :stalled, self()})
+
+           receive do
+             {^ref, :release} -> :ok
+           after
+             15_000 -> :ok
+           end
+         end}
+      else
+        :passthrough
+      end
+    end)
+
+    {DB, ref}
   end
 
   # Blocks the store process inside its own debug hook when the first matching
@@ -507,31 +569,18 @@ defmodule LemonCore.ExecApprovalsGrantOrderTest do
     {store, ref}
   end
 
-  defp await_stall({_store, ref}) do
+  defp await_stall({_target, ref}) do
     assert_receive {^ref, :stalled, pid}, 5_000
     pid
   end
 
-  defp release({_store, ref}, pid), do: send(pid, {ref, :release})
-
-  defp await_queued(store, predicate) do
-    LemonPlatformTest.Testing.AsyncHelpers.assert_eventually(
-      fn ->
-        {:messages, messages} = Process.info(store, :messages)
-
-        Enum.any?(messages, fn
-          {:"$gen_call", _from, request} -> predicate.(request)
-          _ -> false
-        end)
-      end,
-      timeout: 2_000,
-      interval: 1
-    )
-  end
+  defp release({_target, ref}, pid), do: send(pid, {ref, :release})
 
   defp clear_tables do
-    Enum.each([:exec_approvals_pending | @policy_tables], fn table ->
-      Enum.each(Store.list(table), fn {key, _} -> Store.delete(table, key) end)
+    ExecApprovalStore.clear_for_test()
+
+    Enum.each(Store.list(:exec_approvals_timeout_scratch), fn {key, _} ->
+      Store.delete(:exec_approvals_timeout_scratch, key)
     end)
   end
 end

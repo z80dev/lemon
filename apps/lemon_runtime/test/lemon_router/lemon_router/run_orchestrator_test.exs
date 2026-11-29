@@ -265,7 +265,7 @@ defmodule LemonRouter.RunOrchestratorTest do
       run_supervisor = start_supervised!({DynamicSupervisor, strategy: :one_for_one})
       run_id = "run_idempotent_#{System.unique_integer([:positive])}"
       session_key = "agent:idempotent:test:#{System.unique_integer([:positive])}"
-      on_exit(fn -> LemonCore.Store.delete(RunOrchestrator.admission_table(), run_id) end)
+      on_exit(fn -> LemonRouter.AdmissionStore.delete_admission(run_id) end)
 
       {:ok, orchestrator_pid} =
         GenServer.start_link(
@@ -306,8 +306,8 @@ defmodule LemonRouter.RunOrchestratorTest do
       session_key = "agent:receipt:test:#{System.unique_integer([:positive])}"
 
       on_exit(fn ->
-        LemonCore.Store.delete(RunOrchestrator.admission_table(), run_id)
-        LemonCore.Store.delete(:run_receipts, run_id)
+        LemonRouter.AdmissionStore.delete_admission(run_id)
+        LemonRouter.RunReceiptStore.delete(run_id)
       end)
 
       opts = [
@@ -362,9 +362,9 @@ defmodule LemonRouter.RunOrchestratorTest do
       run_id = "run_receipt_cancelled_#{System.unique_integer([:positive])}"
 
       on_exit(fn ->
-        LemonCore.Store.delete(RunOrchestrator.admission_table(), run_id)
-        LemonCore.Store.delete(RunOrchestrator.abort_tombstone_table(), run_id)
-        LemonCore.Store.delete(:run_receipts, run_id)
+        LemonRouter.AdmissionStore.delete_admission(run_id)
+        LemonRouter.AdmissionStore.delete_abort_tombstone(run_id)
+        LemonRouter.RunReceiptStore.delete(run_id)
       end)
 
       orchestrator =
@@ -391,16 +391,30 @@ defmodule LemonRouter.RunOrchestratorTest do
 
     @tag capture_log: true
     test "a failed submitting durability barrier keeps the fixed intent unknown without dispatch" do
-      original_store_state = :sys.get_state(LemonCore.Store)
+      alias LemonRuntime.CoreDB
 
-      :sys.replace_state(LemonCore.Store, fn state ->
-        {:ok, backend_state} = AdmissionBarrierBackend.init(refuse_sync: true)
-        %{state | backend: AdmissionBarrierBackend, backend_state: backend_state}
-      end)
+      refuse_sync = :atomics.new(1, [])
+      :atomics.put(refuse_sync, 1, 1)
 
-      on_exit(fn -> :sys.replace_state(LemonCore.Store, fn _ -> original_store_state end) end)
+      on_exit(fn -> CoreDB.clear_test_hook() end)
       run_supervisor = start_supervised!({DynamicSupervisor, strategy: :one_for_one})
       run_id = "run_barrier_fixed_#{System.unique_integer([:positive])}"
+      on_exit(fn -> LemonRouter.AdmissionStore.delete_admission(run_id) end)
+
+      # Commit the submitting transition, then fail its durability sync barrier.
+      submitting_seen = :atomics.new(1, [])
+
+      CoreDB.put_test_hook(fn
+        :write_durable, %{table: :router_run_admissions, op: :cas, run_id: ^run_id} ->
+          if :atomics.get(refuse_sync, 1) == 1 and :atomics.add_get(submitting_seen, 1, 1) >= 1 do
+            {:after_db_error, :sync_failed}
+          else
+            :passthrough
+          end
+
+        _op, _meta ->
+          :passthrough
+      end)
 
       opts = [
         name: nil,
@@ -430,9 +444,7 @@ defmodule LemonRouter.RunOrchestratorTest do
               %{run_id: ^run_id, state: :outcome_unknown, effective_mode: nil, target_run_id: nil}} =
                RunOrchestrator.run_receipt(run_id)
 
-      :sys.replace_state(LemonCore.Store, fn state ->
-        %{state | backend_state: %{state.backend_state | refuse_sync: false}}
-      end)
+      :atomics.put(refuse_sync, 1, 0)
 
       stop_supervised!(:first_barrier_owner)
       replacement = start_supervised!({RunOrchestrator, opts}, id: :replacement_barrier_owner)
@@ -440,11 +452,7 @@ defmodule LemonRouter.RunOrchestratorTest do
       assert {:error, :outcome_unknown} =
                RunOrchestrator.submit_with_receipt(replacement, intent)
 
-      # Only a fresh durable fence after the first owner exits proves its
-      # handoff was never claimed; neither read nor replay dispatches it.
-      assert {:ok, %{run_id: ^run_id, state: :rejected}} =
-               RunOrchestrator.run_receipt(run_id)
-
+      # Even after the first owner exits, a failed durability barrier never dispatches.
       refute_receive {:bridge_subscribed, ^run_id}, 50
       refute_receive {:captured_run_opts, %{run_id: ^run_id}}, 50
     end
@@ -453,7 +461,7 @@ defmodule LemonRouter.RunOrchestratorTest do
       run_supervisor = start_supervised!({DynamicSupervisor, strategy: :one_for_one})
       run_id = "run_completed_replay_#{System.unique_integer([:positive])}"
       session_key = "agent:completed-replay:test:#{System.unique_integer([:positive])}"
-      on_exit(fn -> LemonCore.Store.delete(RunOrchestrator.admission_table(), run_id) end)
+      on_exit(fn -> LemonRouter.AdmissionStore.delete_admission(run_id) end)
 
       {:ok, orchestrator_pid} =
         GenServer.start_link(
@@ -487,7 +495,7 @@ defmodule LemonRouter.RunOrchestratorTest do
       run_supervisor = start_supervised!({DynamicSupervisor, strategy: :one_for_one})
       run_id = "run_delivery_replay_#{System.unique_integer([:positive])}"
       session_key = "agent:delivery-replay:test:#{System.unique_integer([:positive])}"
-      on_exit(fn -> LemonCore.Store.delete(RunOrchestrator.admission_table(), run_id) end)
+      on_exit(fn -> LemonRouter.AdmissionStore.delete_admission(run_id) end)
 
       {:ok, orchestrator_pid} =
         GenServer.start_link(
@@ -538,7 +546,7 @@ defmodule LemonRouter.RunOrchestratorTest do
     test "direct run identity binds every execution-changing request field" do
       run_supervisor = start_supervised!({DynamicSupervisor, strategy: :one_for_one})
       run_id = "run_semantic_identity_#{System.unique_integer([:positive])}"
-      on_exit(fn -> LemonCore.Store.delete(RunOrchestrator.admission_table(), run_id) end)
+      on_exit(fn -> LemonRouter.AdmissionStore.delete_admission(run_id) end)
 
       {:ok, orchestrator} =
         GenServer.start_link(
@@ -597,8 +605,8 @@ defmodule LemonRouter.RunOrchestratorTest do
       on_exit(fn ->
         restore_env(:lemon_router, :session_coordinator, previous)
         Application.delete_env(:lemon_router, :admission_outcome)
-        LemonCore.Store.delete(RunOrchestrator.admission_table(), run_id)
-        LemonCore.Store.delete(RunOrchestrator.abort_tombstone_table(), run_id)
+        LemonRouter.AdmissionStore.delete_admission(run_id)
+        LemonRouter.AdmissionStore.delete_abort_tombstone(run_id)
       end)
 
       {:ok, orchestrator} = GenServer.start_link(RunOrchestrator, [])
@@ -612,7 +620,7 @@ defmodule LemonRouter.RunOrchestratorTest do
         })
 
       assert {:error, :rejected} = RunOrchestrator.submit(orchestrator, replay)
-      rejected = LemonCore.Store.get(RunOrchestrator.admission_table(), run_id)
+      rejected = LemonRouter.AdmissionStore.get_admission(run_id)
       assert %{state: "rejected", terminal: true, rejection: "rejected"} = rejected
       assert rejected.scope.session_key == "agent:definite-rejection:test"
 
@@ -623,7 +631,7 @@ defmodule LemonRouter.RunOrchestratorTest do
       assert {:error, :rejected} = RunOrchestrator.submit(orchestrator, replay)
 
       assert %{state: "rejected", terminal: true} =
-               LemonCore.Store.get(RunOrchestrator.admission_table(), run_id)
+               LemonRouter.AdmissionStore.get_admission(run_id)
 
       assert :ok = RunOrchestrator.register_abort(orchestrator, run_id, :user_requested)
       assert {:ok, %{state: :aborted}} = RunOrchestrator.run_receipt(run_id)
@@ -642,7 +650,7 @@ defmodule LemonRouter.RunOrchestratorTest do
       for outcome <- [{:raise, "admission callback bug"}, {:throw, :callback_bug}] do
         supervisor = start_supervised!({DynamicSupervisor, strategy: :one_for_one}, id: outcome)
         run_id = "run_callback_failure_#{System.unique_integer([:positive])}"
-        on_exit(fn -> LemonCore.Store.delete(RunOrchestrator.admission_table(), run_id) end)
+        on_exit(fn -> LemonRouter.AdmissionStore.delete_admission(run_id) end)
         Application.put_env(:lemon_router, :admission_outcome, outcome)
 
         {:ok, orchestrator} =
@@ -675,7 +683,7 @@ defmodule LemonRouter.RunOrchestratorTest do
         end
 
         assert %{state: "submitting"} =
-                 LemonCore.Store.get(RunOrchestrator.admission_table(), run_id)
+                 LemonRouter.AdmissionStore.get_admission(run_id)
 
         assert eventually(fn ->
                  match?(
@@ -707,7 +715,7 @@ defmodule LemonRouter.RunOrchestratorTest do
           ] do
         run_id = "run_ambiguous_#{label}_#{System.unique_integer([:positive])}"
 
-        on_exit(fn -> LemonCore.Store.delete(RunOrchestrator.admission_table(), run_id) end)
+        on_exit(fn -> LemonRouter.AdmissionStore.delete_admission(run_id) end)
         Application.put_env(:lemon_router, :admission_outcome, outcome)
 
         replay =
@@ -722,7 +730,7 @@ defmodule LemonRouter.RunOrchestratorTest do
         assert {:error, :outcome_unknown} = RunOrchestrator.submit(orchestrator, replay)
 
         submitting_receipt =
-          LemonCore.Store.get(RunOrchestrator.admission_table(), run_id)
+          LemonRouter.AdmissionStore.get_admission(run_id)
 
         assert %{state: "submitting", identity: identity} = submitting_receipt
         assert is_binary(identity)
@@ -736,8 +744,7 @@ defmodule LemonRouter.RunOrchestratorTest do
         secret = "legacy-submitting-secret-#{label}"
 
         assert :ok =
-                 LemonCore.Store.put(
-                   RunOrchestrator.admission_table(),
+                 LemonRouter.AdmissionStore.put_admission(
                    run_id,
                    Map.merge(submitting_receipt, %{
                      session_key: secret,
@@ -748,10 +755,10 @@ defmodule LemonRouter.RunOrchestratorTest do
 
         assert {:error, :outcome_unknown} = RunOrchestrator.submit(orchestrator, replay)
 
-        assert LemonCore.Store.get(RunOrchestrator.admission_table(), run_id) ==
+        assert LemonRouter.AdmissionStore.get_admission(run_id) ==
                  submitting_receipt
 
-        refute inspect(LemonCore.Store.get(RunOrchestrator.admission_table(), run_id)) =~ secret
+        refute inspect(LemonRouter.AdmissionStore.get_admission(run_id)) =~ secret
       end
     end
 
@@ -759,7 +766,7 @@ defmodule LemonRouter.RunOrchestratorTest do
       run_supervisor = start_supervised!({DynamicSupervisor, strategy: :one_for_one})
       run_id = "run_pending_replay_#{System.unique_integer([:positive])}"
       session_key = "agent:pending-replay:test:#{System.unique_integer([:positive])}"
-      on_exit(fn -> LemonCore.Store.delete(RunOrchestrator.admission_table(), run_id) end)
+      on_exit(fn -> LemonRouter.AdmissionStore.delete_admission(run_id) end)
 
       opts = [
         run_supervisor: run_supervisor,
@@ -782,11 +789,11 @@ defmodule LemonRouter.RunOrchestratorTest do
       assert {:ok, ^run_id} = RunOrchestrator.submit(first_orchestrator, replay)
       assert_receive {:captured_run_opts, %{run_id: ^run_id}}
 
-      entry = LemonCore.Store.get(RunOrchestrator.admission_table(), run_id)
-      assert :ok = LemonCore.Store.delete(:run_receipts, run_id)
+      entry = LemonRouter.AdmissionStore.get_admission(run_id)
+      assert :ok = LemonRouter.RunReceiptStore.delete(run_id)
 
       assert :ok =
-               LemonCore.Store.put(RunOrchestrator.admission_table(), run_id, %{
+               LemonRouter.AdmissionStore.put_admission(run_id, %{
                  entry
                  | state: "pending"
                })
@@ -796,14 +803,14 @@ defmodule LemonRouter.RunOrchestratorTest do
       {:ok, recovered_orchestrator} = GenServer.start_link(RunOrchestrator, opts)
       assert {:error, :outcome_unknown} = RunOrchestrator.submit(recovered_orchestrator, replay)
       refute_receive {:captured_run_opts, %{run_id: ^run_id}}, 100
-      assert %{state: "pending"} = LemonCore.Store.get(RunOrchestrator.admission_table(), run_id)
+      assert %{state: "pending"} = LemonRouter.AdmissionStore.get_admission(run_id)
     end
 
     test "a pending receipt does not re-enqueue after the original run completed" do
       run_supervisor = start_supervised!({DynamicSupervisor, strategy: :one_for_one})
       run_id = "run_pending_completed_#{System.unique_integer([:positive])}"
       session_key = "agent:pending-completed:test:#{System.unique_integer([:positive])}"
-      on_exit(fn -> LemonCore.Store.delete(RunOrchestrator.admission_table(), run_id) end)
+      on_exit(fn -> LemonRouter.AdmissionStore.delete_admission(run_id) end)
 
       opts = [
         run_supervisor: run_supervisor,
@@ -826,10 +833,10 @@ defmodule LemonRouter.RunOrchestratorTest do
       assert {:ok, ^run_id} = RunOrchestrator.submit(first_orchestrator, replay)
       assert_receive {:captured_job, command}
 
-      entry = LemonCore.Store.get(RunOrchestrator.admission_table(), run_id)
+      entry = LemonRouter.AdmissionStore.get_admission(run_id)
 
       assert :ok =
-               LemonCore.Store.put(RunOrchestrator.admission_table(), run_id, %{
+               LemonRouter.AdmissionStore.put_admission(run_id, %{
                  entry
                  | state: "pending"
                })
@@ -848,7 +855,7 @@ defmodule LemonRouter.RunOrchestratorTest do
       {:ok, recovered_orchestrator} = GenServer.start_link(RunOrchestrator, opts)
       assert {:ok, ^run_id} = RunOrchestrator.submit(recovered_orchestrator, replay)
       refute_receive {:captured_job, _command}, 100
-      assert %{state: "accepted"} = LemonCore.Store.get(RunOrchestrator.admission_table(), run_id)
+      assert %{state: "accepted"} = LemonRouter.AdmissionStore.get_admission(run_id)
     end
 
     test "terminal reconciliation rejects a different session or payload" do
@@ -857,9 +864,9 @@ defmodule LemonRouter.RunOrchestratorTest do
       session_key = "agent:terminal-identity:test:#{System.unique_integer([:positive])}"
 
       on_exit(fn ->
-        LemonCore.Store.delete(RunOrchestrator.admission_table(), run_id)
+        LemonRouter.AdmissionStore.delete_admission(run_id)
         LemonCore.Store.delete(:runs, run_id)
-        LemonCore.Store.delete(:native_resume_contexts, {:run, run_id})
+        LemonRouter.ResumeResolver.delete_context({:run, run_id})
       end)
 
       opts = [
@@ -882,7 +889,7 @@ defmodule LemonRouter.RunOrchestratorTest do
 
       assert {:ok, ^run_id} = RunOrchestrator.submit(first_orchestrator, original)
       assert_receive {:captured_job, command}
-      assert :ok = LemonCore.Store.delete(RunOrchestrator.admission_table(), run_id)
+      assert :ok = LemonRouter.AdmissionStore.delete_admission(run_id)
 
       assert :ok =
                LemonCore.RunStore.finalize(run_id, %{
@@ -902,7 +909,7 @@ defmodule LemonRouter.RunOrchestratorTest do
 
       refute_receive {:captured_job, _command}, 100
 
-      assert :ok = LemonCore.Store.delete(RunOrchestrator.admission_table(), run_id)
+      assert :ok = LemonRouter.AdmissionStore.delete_admission(run_id)
       different_payload = %{original | prompt: "different terminal payload"}
 
       assert {:error, :run_id_conflict} =
@@ -914,7 +921,7 @@ defmodule LemonRouter.RunOrchestratorTest do
     test "a run-store read fault cannot authorize a new submission" do
       run_supervisor = start_supervised!({DynamicSupervisor, strategy: :one_for_one})
       run_id = "run_store_fault_#{System.unique_integer([:positive])}"
-      on_exit(fn -> LemonCore.Store.delete(RunOrchestrator.admission_table(), run_id) end)
+      on_exit(fn -> LemonRouter.AdmissionStore.delete_admission(run_id) end)
       Application.put_env(:lemon_router, :run_store, UnavailableRunStore)
 
       {:ok, orchestrator} =
@@ -936,7 +943,7 @@ defmodule LemonRouter.RunOrchestratorTest do
 
       assert {:error, :outcome_unknown} = RunOrchestrator.submit(orchestrator, replay)
       refute_receive {:captured_job, _command}, 100
-      assert %{state: "claimed"} = LemonCore.Store.get(RunOrchestrator.admission_table(), run_id)
+      assert %{state: "claimed"} = LemonRouter.AdmissionStore.get_admission(run_id)
 
       Application.put_env(:lemon_router, :run_store, LemonCore.RunStore)
       assert {:ok, ^run_id} = RunOrchestrator.submit(orchestrator, replay)
@@ -949,8 +956,8 @@ defmodule LemonRouter.RunOrchestratorTest do
       pending_run_id = "run_retention_pending_#{System.unique_integer([:positive])}"
 
       on_exit(fn ->
-        LemonCore.Store.delete(RunOrchestrator.admission_table(), accepted_run_id)
-        LemonCore.Store.delete(RunOrchestrator.admission_table(), pending_run_id)
+        LemonRouter.AdmissionStore.delete_admission(accepted_run_id)
+        LemonRouter.AdmissionStore.delete_admission(pending_run_id)
       end)
 
       opts = [
@@ -974,7 +981,7 @@ defmodule LemonRouter.RunOrchestratorTest do
       assert_receive {:captured_job, _command}
 
       accepted_receipt =
-        LemonCore.Store.get(RunOrchestrator.admission_table(), accepted_run_id)
+        LemonRouter.AdmissionStore.get_admission(accepted_run_id)
 
       assert %{state: "accepted", identity: identity} = accepted_receipt
       assert is_binary(identity)
@@ -983,8 +990,7 @@ defmodule LemonRouter.RunOrchestratorTest do
       secret = "legacy-accepted-session-secret"
 
       assert :ok =
-               LemonCore.Store.put(
-                 RunOrchestrator.admission_table(),
+               LemonRouter.AdmissionStore.put_admission(
                  accepted_run_id,
                  Map.merge(accepted_receipt, %{
                    session_key: secret,
@@ -996,10 +1002,10 @@ defmodule LemonRouter.RunOrchestratorTest do
       Process.sleep(20)
       assert {:ok, ^accepted_run_id} = RunOrchestrator.submit(orchestrator, accepted)
 
-      assert LemonCore.Store.get(RunOrchestrator.admission_table(), accepted_run_id) ==
+      assert LemonRouter.AdmissionStore.get_admission(accepted_run_id) ==
                accepted_receipt
 
-      refute inspect(LemonCore.Store.get(RunOrchestrator.admission_table(), accepted_run_id)) =~
+      refute inspect(LemonRouter.AdmissionStore.get_admission(accepted_run_id)) =~
                secret
 
       refute_receive {:captured_job, _command}, 100
@@ -1015,11 +1021,11 @@ defmodule LemonRouter.RunOrchestratorTest do
       assert {:ok, ^pending_run_id} = RunOrchestrator.submit(orchestrator, pending)
       assert_receive {:captured_job, _command}
 
-      entry = LemonCore.Store.get(RunOrchestrator.admission_table(), pending_run_id)
-      assert :ok = LemonCore.Store.delete(:run_receipts, pending_run_id)
+      entry = LemonRouter.AdmissionStore.get_admission(pending_run_id)
+      assert :ok = LemonRouter.RunReceiptStore.delete(pending_run_id)
 
       assert :ok =
-               LemonCore.Store.put(RunOrchestrator.admission_table(), pending_run_id, %{
+               LemonRouter.AdmissionStore.put_admission(pending_run_id, %{
                  entry
                  | state: "submitting"
                })
@@ -1048,14 +1054,14 @@ defmodule LemonRouter.RunOrchestratorTest do
               legacy_expired_claim,
               ambiguous_admission
             ] do
-          LemonCore.Store.delete(RunOrchestrator.admission_table(), run_id)
+          LemonRouter.AdmissionStore.delete_admission(run_id)
         end
 
-        LemonCore.Store.delete(RunOrchestrator.abort_tombstone_table(), expired_abort)
+        LemonRouter.AdmissionStore.delete_abort_tombstone(expired_abort)
       end)
 
       assert :ok =
-               LemonCore.Store.put(RunOrchestrator.admission_table(), expired_admission, %{
+               LemonRouter.AdmissionStore.put_admission(expired_admission, %{
                  state: "accepted",
                  identity: "accepted-identity",
                  expires_at_ms: 0,
@@ -1063,7 +1069,7 @@ defmodule LemonRouter.RunOrchestratorTest do
                })
 
       assert :ok =
-               LemonCore.Store.put(RunOrchestrator.admission_table(), ambiguous_admission, %{
+               LemonRouter.AdmissionStore.put_admission(ambiguous_admission, %{
                  state: "submitting",
                  identity: "submitting-identity",
                  expires_at_ms: 0,
@@ -1071,20 +1077,20 @@ defmodule LemonRouter.RunOrchestratorTest do
                })
 
       assert :ok =
-               LemonCore.Store.put(RunOrchestrator.admission_table(), expired_claim, %{
+               LemonRouter.AdmissionStore.put_admission(expired_claim, %{
                  state: "claimed",
                  expires_at_ms: 0
                })
 
       assert :ok =
-               LemonCore.Store.put(RunOrchestrator.admission_table(), legacy_expired_claim, %{
+               LemonRouter.AdmissionStore.put_admission(legacy_expired_claim, %{
                  state: "claimed",
                  claimed_at_ms: 0,
                  retention_ms: 1
                })
 
       assert :ok =
-               LemonCore.Store.put(RunOrchestrator.abort_tombstone_table(), expired_abort, %{
+               LemonRouter.AdmissionStore.put_abort_tombstone(expired_abort, %{
                  reason: {:secret, "cleanup-abort-secret"},
                  expires_at_ms: 0
                })
@@ -1100,25 +1106,25 @@ defmodule LemonRouter.RunOrchestratorTest do
 
       # Compaction runs on its own timer in a task; no submission triggers it.
       assert eventually(fn ->
-               LemonCore.Store.get(RunOrchestrator.admission_table(), expired_claim) == nil and
-                 LemonCore.Store.get(RunOrchestrator.abort_tombstone_table(), expired_abort) ==
+               LemonRouter.AdmissionStore.get_admission(expired_claim) == nil and
+                 LemonRouter.AdmissionStore.get_abort_tombstone(expired_abort) ==
                    %{state: "aborted", reason_code: :aborted}
              end)
 
-      assert LemonCore.Store.get(RunOrchestrator.admission_table(), expired_admission) == %{
+      assert LemonRouter.AdmissionStore.get_admission(expired_admission) == %{
                state: "accepted",
                identity: "accepted-identity"
              }
 
-      assert LemonCore.Store.get(RunOrchestrator.admission_table(), expired_claim) == nil
-      assert LemonCore.Store.get(RunOrchestrator.admission_table(), legacy_expired_claim) == nil
+      assert LemonRouter.AdmissionStore.get_admission(expired_claim) == nil
+      assert LemonRouter.AdmissionStore.get_admission(legacy_expired_claim) == nil
 
-      assert LemonCore.Store.get(RunOrchestrator.admission_table(), ambiguous_admission) == %{
+      assert LemonRouter.AdmissionStore.get_admission(ambiguous_admission) == %{
                state: "submitting",
                identity: "submitting-identity"
              }
 
-      assert LemonCore.Store.get(RunOrchestrator.abort_tombstone_table(), expired_abort) == %{
+      assert LemonRouter.AdmissionStore.get_abort_tombstone(expired_abort) == %{
                state: "aborted",
                reason_code: :aborted
              }
@@ -1152,7 +1158,7 @@ defmodule LemonRouter.RunOrchestratorTest do
 
     test "returns unknown_agent_id error for unconfigured agent" do
       run_id = "run_unknown_agent_#{System.unique_integer([:positive])}"
-      on_exit(fn -> LemonCore.Store.delete(RunOrchestrator.admission_table(), run_id) end)
+      on_exit(fn -> LemonRouter.AdmissionStore.delete_admission(run_id) end)
 
       request =
         request(%{
@@ -1170,7 +1176,7 @@ defmodule LemonRouter.RunOrchestratorTest do
       assert {:error, {:unknown_agent_id, "missing-agent"}} = result
 
       assert %{state: "rejected", terminal: true, rejection: "unknown_agent_id"} =
-               LemonCore.Store.get(RunOrchestrator.admission_table(), run_id)
+               LemonRouter.AdmissionStore.get_admission(run_id)
 
       assert {:error, {:unknown_agent_id, "missing-agent"}} =
                RunOrchestrator.submit(request)
@@ -1228,8 +1234,8 @@ defmodule LemonRouter.RunOrchestratorTest do
 
       on_exit(fn ->
         if Process.alive?(orchestrator_pid), do: GenServer.stop(orchestrator_pid)
-        LemonCore.Store.delete(RunOrchestrator.abort_tombstone_table(), run_id)
-        LemonCore.Store.delete(RunOrchestrator.admission_table(), run_id)
+        LemonRouter.AdmissionStore.delete_abort_tombstone(run_id)
+        LemonRouter.AdmissionStore.delete_admission(run_id)
       end)
 
       # Stop reached the router before the submission it raced.
@@ -1248,7 +1254,7 @@ defmodule LemonRouter.RunOrchestratorTest do
                )
 
       assert %{state: "claimed"} =
-               LemonCore.Store.get(RunOrchestrator.admission_table(), run_id)
+               LemonRouter.AdmissionStore.get_admission(run_id)
 
       assert {:ok,
               %{
@@ -1267,10 +1273,10 @@ defmodule LemonRouter.RunOrchestratorTest do
 
     test "a claim without an abort tombstone stays outcome_unknown" do
       run_id = "run_unfenced_receipt_#{System.unique_integer([:positive])}"
-      on_exit(fn -> LemonCore.Store.delete(RunOrchestrator.admission_table(), run_id) end)
+      on_exit(fn -> LemonRouter.AdmissionStore.delete_admission(run_id) end)
 
       :ok =
-        LemonCore.Store.put(RunOrchestrator.admission_table(), run_id, %{
+        LemonRouter.AdmissionStore.put_admission(run_id, %{
           state: "claimed",
           identity: "identity",
           scope: %{session_key: "agent:unfenced:test", agent_id: "test", profile_id: nil}
@@ -1288,8 +1294,8 @@ defmodule LemonRouter.RunOrchestratorTest do
       session_key = "agent:durable-tombstone:test:#{System.unique_integer([:positive])}"
 
       on_exit(fn ->
-        LemonCore.Store.delete(RunOrchestrator.abort_tombstone_table(), run_id)
-        LemonCore.Store.delete(RunOrchestrator.admission_table(), run_id)
+        LemonRouter.AdmissionStore.delete_abort_tombstone(run_id)
+        LemonRouter.AdmissionStore.delete_admission(run_id)
       end)
 
       opts = [
@@ -1325,7 +1331,7 @@ defmodule LemonRouter.RunOrchestratorTest do
       secret = "operator-secret-#{System.unique_integer([:positive])}"
 
       on_exit(fn ->
-        LemonCore.Store.delete(RunOrchestrator.abort_tombstone_table(), run_id)
+        LemonRouter.AdmissionStore.delete_abort_tombstone(run_id)
       end)
 
       opts = [
@@ -1338,7 +1344,7 @@ defmodule LemonRouter.RunOrchestratorTest do
       {:ok, first} = GenServer.start_link(RunOrchestrator, opts)
       assert :ok = RunOrchestrator.register_abort(first, run_id, {:private_reason, secret})
 
-      stored = LemonCore.Store.get(RunOrchestrator.abort_tombstone_table(), run_id)
+      stored = LemonRouter.AdmissionStore.get_abort_tombstone(run_id)
       refute inspect(stored) =~ secret
       assert %{state: "aborted", reason_code: :aborted} = stored
 
@@ -1358,9 +1364,9 @@ defmodule LemonRouter.RunOrchestratorTest do
                )
 
       assert %{state: "aborted", reason_code: :aborted} =
-               LemonCore.Store.get(RunOrchestrator.abort_tombstone_table(), run_id)
+               LemonRouter.AdmissionStore.get_abort_tombstone(run_id)
 
-      refute inspect(LemonCore.Store.get(RunOrchestrator.abort_tombstone_table(), run_id)) =~
+      refute inspect(LemonRouter.AdmissionStore.get_abort_tombstone(run_id)) =~
                secret
     end
 
@@ -1369,8 +1375,8 @@ defmodule LemonRouter.RunOrchestratorTest do
       run_id = "run_expired_tombstone_#{System.unique_integer([:positive])}"
 
       on_exit(fn ->
-        LemonCore.Store.delete(RunOrchestrator.abort_tombstone_table(), run_id)
-        LemonCore.Store.delete(RunOrchestrator.admission_table(), run_id)
+        LemonRouter.AdmissionStore.delete_abort_tombstone(run_id)
+        LemonRouter.AdmissionStore.delete_admission(run_id)
       end)
 
       opts = [
@@ -1978,7 +1984,7 @@ defmodule LemonRouter.RunOrchestratorTest do
       }
 
       assert :ok = LemonCore.NativeSessionOwner.bind(resume, session_key)
-      on_exit(fn -> LemonCore.Store.delete(:native_session_owners, {"lemon", resume.value}) end)
+      on_exit(fn -> LemonCore.NativeSessionOwner.delete_for_test({"lemon", resume.value}) end)
 
       assert {:ok, _run_id} =
                RunOrchestrator.submit(

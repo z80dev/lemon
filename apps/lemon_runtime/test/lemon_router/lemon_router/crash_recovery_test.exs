@@ -2,7 +2,15 @@ defmodule LemonRouter.CrashRecoveryTest do
   use ExUnit.Case, async: false
 
   alias LemonCore.{ResumeToken, RunRequest, RunStore, Store}
-  alias LemonRouter.{RestartCarryover, RunOrchestrator, RunReceiptStore}
+
+  alias LemonRouter.{
+    AdmissionStore,
+    RestartCarryover,
+    ResumeResolver,
+    RunOrchestrator,
+    RunReceiptStore
+  }
+
   alias LemonRouter.RestartCarryover.CrashRecovery
 
   @moduletag :tmp_dir
@@ -12,6 +20,27 @@ defmodule LemonRouter.CrashRecoveryTest do
     :router_restart_carryover,
     :router_crash_recovery
   ]
+
+  defp fetch_all_table(:router_run_admissions), do: AdmissionStore.fetch_all_admissions()
+
+  defp fetch_all_table(:router_abort_tombstones),
+    do: {:ok, AdmissionStore.list_abort_tombstones()}
+
+  defp fetch_all_table(:router_restart_carryover), do: RestartCarryover.fetch_all()
+  defp fetch_all_table(:router_crash_recovery), do: CrashRecovery.fetch_all_descriptors()
+
+  defp put_table(:router_run_admissions, id, row), do: AdmissionStore.put_admission(id, row)
+
+  defp put_table(:router_abort_tombstones, id, row),
+    do: AdmissionStore.put_abort_tombstone(id, row)
+
+  defp put_table(:router_restart_carryover, id, row), do: RestartCarryover.put_carryover(id, row)
+  defp put_table(:router_crash_recovery, id, row), do: CrashRecovery.put_descriptor(id, row)
+
+  defp delete_table(:router_run_admissions, id), do: AdmissionStore.delete_admission(id)
+  defp delete_table(:router_abort_tombstones, id), do: AdmissionStore.delete_abort_tombstone(id)
+  defp delete_table(:router_restart_carryover, id), do: RestartCarryover.delete_carryover(id)
+  defp delete_table(:router_crash_recovery, id), do: CrashRecovery.delete_descriptor(id)
 
   defmodule JournalProvider do
     def interrupted_tool_calls(cwd, _resume) do
@@ -99,14 +128,16 @@ defmodule LemonRouter.CrashRecoveryTest do
       Map.new(settings, fn {app, key} -> {{app, key}, Application.fetch_env(app, key)} end)
 
     Application.put_env(:lemon_router, :restart_replay_after, [])
-    :ok = Application.stop(:lemon_runtime)
+    {:ok, _} = Application.ensure_all_started(:lemon_runtime)
 
     saved =
       Map.new(@tables, fn table ->
-        {:ok, rows} = Store.fetch_all(table)
-        Enum.each(rows, fn {id, _} -> :ok = Store.delete(table, id) end)
+        {:ok, rows} = fetch_all_table(table)
+        Enum.each(rows, fn {id, _} -> :ok = delete_table(table, id) end)
         {table, rows}
       end)
+
+    :ok = Application.stop(:lemon_runtime)
 
     Application.put_env(:lemon_router, :session_coordinator, Coordinator)
     Application.put_env(:lemon_router, :crash_test_pid, self())
@@ -117,15 +148,17 @@ defmodule LemonRouter.CrashRecoveryTest do
     {:ok, _} = Application.ensure_all_started(:lemon_runtime)
 
     on_exit(fn ->
-      :ok = Application.stop(:lemon_runtime)
+      {:ok, _} = Application.ensure_all_started(:lemon_runtime)
       cleanup_runs()
       token = JournalProvider.token(dir)
-      :ok = Store.delete(:native_resume_contexts, {token.engine, token.value})
+      :ok = ResumeResolver.delete_context({token.engine, token.value})
 
       Enum.each(saved, fn {table, _rows} ->
-        {:ok, current} = Store.fetch_all(table)
-        Enum.each(current, fn {id, _} -> :ok = Store.delete(table, id) end)
+        {:ok, current} = fetch_all_table(table)
+        Enum.each(current, fn {id, _} -> :ok = delete_table(table, id) end)
       end)
+
+      :ok = Application.stop(:lemon_runtime)
 
       Enum.each(original, fn
         {{app, key}, {:ok, value}} -> Application.put_env(app, key, value)
@@ -143,9 +176,11 @@ defmodule LemonRouter.CrashRecoveryTest do
 
       if MapSet.member?(apps, :lemon_runtime), do: await_replayer()
 
-      Enum.each(saved, fn {table, rows} ->
-        Enum.each(rows, fn {id, row} -> :ok = Store.put(table, id, row) end)
-      end)
+      if MapSet.member?(apps, :lemon_runtime) do
+        Enum.each(saved, fn {table, rows} ->
+          Enum.each(rows, fn {id, row} -> :ok = put_table(table, id, row) end)
+        end)
+      end
     end)
 
     %{cwd: dir}
@@ -165,7 +200,7 @@ defmodule LemonRouter.CrashRecoveryTest do
     assert %ResumeToken{} = command.resume
     assert command.resume == JournalProvider.token(ctx.cwd)
 
-    {:ok, admissions} = Store.fetch_all(RunOrchestrator.admission_table())
+    {:ok, admissions} = AdmissionStore.fetch_all_admissions()
     assert %{skipped: 1, resumed: 0} = CrashRecovery.reconcile(admissions)
     refute_receive {:execution, _, _}
     assert Process.alive?(resumed)
@@ -188,7 +223,7 @@ defmodule LemonRouter.CrashRecoveryTest do
     assert {:ok, %{status: :completed}} = LemonCore.TerminalOutbox.decision(request.run_id)
 
     assert {:ok, %{terminal: true}} =
-             Store.fetch(RunOrchestrator.admission_table(), request.run_id)
+             AdmissionStore.fetch_admission(request.run_id)
 
     assert {:ok, []} = CrashRecovery.operator_view()
   end
@@ -202,7 +237,7 @@ defmodule LemonRouter.CrashRecoveryTest do
     await_replayer()
     kill_execution(resumed)
 
-    {:ok, admissions} = Store.fetch_all(RunOrchestrator.admission_table())
+    {:ok, admissions} = AdmissionStore.fetch_all_admissions()
     assert %{skipped: 1, resumed: 0} = CrashRecovery.reconcile(admissions)
     refute_receive {:execution, _, _}
   end
@@ -257,7 +292,7 @@ defmodule LemonRouter.CrashRecoveryTest do
     {request, pid} = start_run(ctx.cwd)
 
     :ok =
-      Store.put(RestartCarryover.table(), {1, 0}, %{
+      RestartCarryover.put_carryover({1, 0}, %{
         items: [%{request: request, interrupted_run_id: request.run_id}],
         attempts: 0
       })
@@ -267,7 +302,7 @@ defmodule LemonRouter.CrashRecoveryTest do
     assert command.run_id == request.run_id
     await_replayer()
     refute_receive {:execution, _, _}
-    assert {:ok, []} = Store.fetch_all(RestartCarryover.table())
+    assert {:ok, []} = RestartCarryover.fetch_all()
   end
 
   test "a graceful continuation replaces the orphan scan rather than duplicating it", ctx do
@@ -275,7 +310,7 @@ defmodule LemonRouter.CrashRecoveryTest do
     carried = %{request | run_id: request.run_id <> "_carried"}
 
     :ok =
-      Store.put(RestartCarryover.table(), {1, 0}, %{
+      RestartCarryover.put_carryover({1, 0}, %{
         items: [%{request: carried, interrupted_run_id: request.run_id}],
         attempts: 0
       })
@@ -336,7 +371,7 @@ defmodule LemonRouter.CrashRecoveryTest do
     id = "run_crash_claim_#{System.unique_integer([:positive])}"
 
     :ok =
-      Store.put(RunOrchestrator.admission_table(), id, %{
+      AdmissionStore.put_admission(id, %{
         state: "claimed",
         identity: "never-dispatched",
         scope: %{session_key: "agent:default:main:#{id}", agent_id: "default"}
@@ -388,7 +423,7 @@ defmodule LemonRouter.CrashRecoveryTest do
     carried = %{request | run_id: request.run_id <> "_carried"}
 
     :ok =
-      Store.put(RestartCarryover.table(), {1, 0}, %{
+      RestartCarryover.put_carryover({1, 0}, %{
         items: [%{request: carried, interrupted_run_id: request.run_id}],
         attempts: 0
       })
@@ -396,7 +431,7 @@ defmodule LemonRouter.CrashRecoveryTest do
     restart_router()
     await_replayer()
     refute_receive {:execution, _, _}
-    assert {:ok, []} = Store.fetch_all(RestartCarryover.table())
+    assert {:ok, []} = RestartCarryover.fetch_all()
   end
 
   describe "pre-fix channel requests without trusted provenance" do
@@ -419,7 +454,7 @@ defmodule LemonRouter.CrashRecoveryTest do
       }
 
       :ok =
-        Store.put(RestartCarryover.table(), {1, 0}, %{
+        RestartCarryover.put_carryover({1, 0}, %{
           items: [%{kind: :replay, request: legacy}],
           attempts: 0
         })
@@ -428,20 +463,20 @@ defmodule LemonRouter.CrashRecoveryTest do
       await_replayer()
 
       refute_receive {:execution, _, _}
-      assert {:ok, []} = Store.fetch_all(RestartCarryover.table())
+      assert {:ok, []} = RestartCarryover.fetch_all()
     end
 
     test "crash recovery abandons them truthfully instead of running them", ctx do
       {request, pid} = start_channel_run(ctx.cwd)
 
       assert {:ok, %{request: stored} = descriptor} =
-               Store.fetch(CrashRecovery.table(), request.run_id)
+               CrashRecovery.fetch_descriptor(request.run_id)
 
       # Shape persisted before channel provenance existed.
       legacy_meta = Map.drop(stored.meta, [:channel_context, :channel_identity])
 
       :ok =
-        Store.put(CrashRecovery.table(), request.run_id, %{
+        CrashRecovery.put_descriptor(request.run_id, %{
           descriptor
           | request: %{stored | meta: legacy_meta}
         })
@@ -533,7 +568,7 @@ defmodule LemonRouter.CrashRecoveryTest do
 
   defp await_replayer do
     case List.keyfind(
-           Supervisor.which_children(LemonRouter.Supervisor),
+           Supervisor.which_children(LemonRouter.ConversationSupervisor),
            LemonRouter.RestartCarryover.Replayer,
            0
          ) do
@@ -579,17 +614,17 @@ defmodule LemonRouter.CrashRecoveryTest do
   end
 
   defp cleanup_runs do
-    {:ok, receipts} = Store.fetch_all(:run_receipts)
-    {:ok, admissions} = Store.fetch_all(RunOrchestrator.admission_table())
+    {:ok, receipts} = RunReceiptStore.fetch_all()
+    {:ok, admissions} = AdmissionStore.fetch_all_admissions()
     rows = Map.merge(Map.new(admissions), Map.new(receipts))
 
     Enum.each(rows, fn {id, record} ->
       if is_binary(id) and String.starts_with?(id, "run_crash_") do
-        :ok = Store.delete(:run_receipts, id)
+        :ok = RunReceiptStore.delete(id)
         :ok = Store.delete(:runs, id)
-        :ok = Store.delete(:native_resume_contexts, {:run, id})
+        :ok = ResumeResolver.delete_context({:run, id})
         session_key = record[:session_key] || get_in(record, [:scope, :session_key])
-        RunStore.delete_session(session_key)
+        if is_binary(session_key), do: RunStore.delete_session(session_key)
       end
     end)
   end

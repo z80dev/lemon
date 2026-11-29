@@ -23,20 +23,7 @@ defmodule LemonControlPlane.Methods.ExecApprovalsTest do
   end
 
   defp clean_policies do
-    for table <- [
-          :exec_approvals_policy,
-          :exec_approvals_policy_agent,
-          :exec_approvals_policy_session,
-          :exec_approvals_pending
-        ] do
-      try do
-        for {key, _} <- LemonCore.Store.list(table) do
-          LemonCore.Store.delete(table, key)
-        end
-      rescue
-        _ -> :ok
-      end
-    end
+    LemonCore.ExecApprovalStore.clear_for_test()
   end
 
   describe "ExecApprovalResolve" do
@@ -83,7 +70,7 @@ defmodule LemonControlPlane.Methods.ExecApprovalsTest do
         expires_at_ms: System.system_time(:millisecond) + 300_000
       }
 
-      LemonCore.Store.put(:exec_approvals_pending, approval_id, pending)
+      LemonCore.ExecApprovalStore.put_pending(approval_id, pending)
 
       {:ok, result} =
         ExecApprovalResolve.handle(
@@ -115,7 +102,7 @@ defmodule LemonControlPlane.Methods.ExecApprovalsTest do
         expires_at_ms: System.system_time(:millisecond) + 300_000
       }
 
-      LemonCore.Store.put(:exec_approvals_pending, approval_id, pending)
+      LemonCore.ExecApprovalStore.put_pending(approval_id, pending)
 
       {:ok, result} =
         ExecApprovalResolve.handle(
@@ -142,7 +129,7 @@ defmodule LemonControlPlane.Methods.ExecApprovalsTest do
         expires_at_ms: System.system_time(:millisecond) + 300_000
       }
 
-      LemonCore.Store.put(:exec_approvals_pending, approval_id, pending)
+      LemonCore.ExecApprovalStore.put_pending(approval_id, pending)
 
       {:ok, _} =
         ExecApprovalResolve.handle(
@@ -192,7 +179,7 @@ defmodule LemonControlPlane.Methods.ExecApprovalsTest do
       expired_id = LemonCore.Id.approval_id()
       now_ms = LemonCore.Clock.now_ms()
 
-      LemonCore.Store.put(:exec_approvals_pending, active_id, %{
+      LemonCore.ExecApprovalStore.put_pending(active_id, %{
         id: active_id,
         run_id: "run-oauth",
         session_key: "agent:oauth:main",
@@ -208,7 +195,7 @@ defmodule LemonControlPlane.Methods.ExecApprovalsTest do
         expires_at_ms: nil
       })
 
-      LemonCore.Store.put(:exec_approvals_pending, expired_id, %{
+      LemonCore.ExecApprovalStore.put_pending(expired_id, %{
         "id" => expired_id,
         "run_id" => "run-expired",
         "session_key" => "agent:expired:main",
@@ -262,7 +249,7 @@ defmodule LemonControlPlane.Methods.ExecApprovalsTest do
       for {url, index} <- Enum.with_index([safe_url | unsafe_urls]) do
         approval_id = LemonCore.Id.approval_id()
 
-        LemonCore.Store.put(:exec_approvals_pending, approval_id, %{
+        LemonCore.ExecApprovalStore.put_pending(approval_id, %{
           id: approval_id,
           action: %{
             "authorization_url" => url,

@@ -1,7 +1,7 @@
 defmodule LemonCore.PolicyStoreTest do
   use ExUnit.Case, async: false
 
-  alias LemonCore.{PolicyStore, Store}
+  alias LemonCore.PolicyStore
 
   # Policies are durable: these pin the tables and keys existing stores hold
   # them under, so a user's persisted policies keep loading.
@@ -13,11 +13,23 @@ defmodule LemonCore.PolicyStoreTest do
     :ok = PolicyStore.put_session(session_key, policy)
 
     assert PolicyStore.fetch_session(session_key) == {:ok, policy}
-    assert Store.get(:session_policies, session_key) == policy
+
+    assert {:ok, [json]} =
+             LemonRuntime.DB.query_one(
+               "SELECT policy_json FROM policies WHERE scope_kind = 'session' AND scope_key = ?1",
+               [session_key]
+             )
+
+    assert {:ok, ^policy} = LemonRuntime.CoreDB.decode_json(json)
 
     :ok = PolicyStore.delete_session(session_key)
     assert PolicyStore.fetch_session(session_key) == {:ok, nil}
-    assert Store.get(:session_policies, session_key) == nil
+
+    assert {:ok, nil} =
+             LemonRuntime.DB.query_one(
+               "SELECT policy_json FROM policies WHERE scope_kind = 'session' AND scope_key = ?1",
+               [session_key]
+             )
   end
 
   test "update_session merges against the stored row by compare-and-swap" do

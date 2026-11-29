@@ -1,13 +1,13 @@
 defmodule LemonCore.PolicyStore do
   @moduledoc """
-  The policy plane: per-session and per-chat policy rows.
+  The policy plane: per-session and per-chat policy rows in `LemonRuntime.DB`.
 
-  A session row (`:session_policies`, keyed by session key) holds the
+  A session row (`scope_kind = "session"`, keyed by session key) holds the
   session's model and thinking overrides and its tool-policy override.
   `sessions.patch` and the channel `/model` commands write it;
   `LemonControlPlane.SessionLifecycle` deletes it with the session.
 
-  A chat row (`:chat_policies`, keyed by a `t:chat_route/0`) holds the
+  A chat row (`scope_kind = "chat"`, keyed by a `t:chat_route/0`) holds the
   model and thinking defaults for every session of one channel route: a
   thread, a peer (chat), an account or a whole channel. The channel `/model`
   (future sessions), `/thinking` commands and `lemon policy` write it. A
@@ -20,15 +20,16 @@ defmodule LemonCore.PolicyStore do
   defaults; there is no agent, channel-wide tool or global runtime policy row.
 
   Policy rows restrict execution, so reads fail closed: `{:ok, nil}` means the
-  Store confirmed no row exists, and a backend error, call timeout or missing
-  Store process is `{:error, :store_unavailable}`. Callers must reject the
+  database confirmed no row exists, and a backend error, call timeout or missing
+  process is `{:error, :store_unavailable}`. Callers must reject the
   operation on that error rather than treat it as "no restriction".
   """
 
-  alias LemonCore.{SessionKey, Store}
+  alias LemonCore.{SessionKey, Sqlite}
+  alias LemonRuntime.CoreDB
 
-  @session_table :session_policies
-  @chat_table :chat_policies
+  @session_kind "session"
+  @chat_kind "chat"
   @max_update_attempts 8
 
   @type fetched :: {:ok, map() | nil} | {:error, :store_unavailable}
@@ -51,20 +52,39 @@ defmodule LemonCore.PolicyStore do
 
   @doc "Fetches the policy for the given session; `{:ok, nil}` only when none is stored."
   @spec fetch_session(binary()) :: fetched()
-  def fetch_session(session_key), do: Store.fetch(@session_table, session_key)
+  def fetch_session(session_key) do
+    case fetch_row(@session_kind, session_key) do
+      {:ok, {row, _version}} -> {:ok, row}
+      {:error, _} -> {:error, :store_unavailable}
+    end
+  end
 
   @doc "Stores a policy for the given session."
   @spec put_session(binary(), map()) :: :ok | {:error, term()}
-  def put_session(session_key, policy), do: Store.put(@session_table, session_key, policy)
+  def put_session(session_key, policy) do
+    now = System.system_time(:millisecond)
+
+    CoreDB.exec(
+      """
+      INSERT INTO policies (scope_kind, scope_key, policy_json, version, updated_at_ms)
+      VALUES (?1, ?2, ?3, 1, ?4)
+      ON CONFLICT(scope_kind, scope_key) DO UPDATE SET
+        policy_json = excluded.policy_json,
+        version = policies.version + 1,
+        updated_at_ms = excluded.updated_at_ms
+      """,
+      [@session_kind, session_key, CoreDB.encode_json!(policy), now]
+    )
+  end
 
   @doc """
   Atomically replaces the session row with `fun.(current)`.
 
   `current` is the strictly fetched row (`nil` when none is stored). The write
-  is a compare-and-swap against that exact row, retried on a concurrent change,
-  so a failed read can never overwrite fields this caller did not see. Returns
-  the stored row, `{:error, :store_unavailable}` when the row cannot be read,
-  or the Store's write error.
+  is a compare-and-swap against that exact version, retried on a concurrent
+  change, so a failed read can never overwrite fields this caller did not see.
+  Returns the stored row, `{:error, :store_unavailable}` when the row cannot be
+  read, or the database's write error.
   """
   @spec update_session(binary(), (map() | nil -> map())) :: {:ok, map()} | {:error, term()}
   def update_session(session_key, fun) when is_function(fun, 1),
@@ -73,9 +93,9 @@ defmodule LemonCore.PolicyStore do
   defp update_session(_session_key, _fun, 0), do: {:error, :concurrent_update}
 
   defp update_session(session_key, fun, attempts) do
-    with {:ok, current} <- fetch_session(session_key),
+    with {:ok, {current, version}} <- fetch_row(@session_kind, session_key),
          updated when is_map(updated) <- fun.(current) do
-      case Store.compare_and_swap(@session_table, session_key, current, updated) do
+      case cas_put(@session_kind, session_key, version, updated) do
         :ok -> {:ok, updated}
         {:error, :mismatch} -> update_session(session_key, fun, attempts - 1)
         {:error, _reason} = error -> error
@@ -85,7 +105,12 @@ defmodule LemonCore.PolicyStore do
 
   @doc "Deletes the policy for the given session."
   @spec delete_session(binary()) :: :ok | {:error, term()}
-  def delete_session(session_key), do: Store.delete(@session_table, session_key)
+  def delete_session(session_key) do
+    CoreDB.exec(
+      "DELETE FROM policies WHERE scope_kind = ?1 AND scope_key = ?2",
+      [@session_kind, session_key]
+    )
+  end
 
   @doc """
   The chat route of a channel session key, or `nil` for a non-channel session.
@@ -138,17 +163,28 @@ defmodule LemonCore.PolicyStore do
   @doc "Fetches the chat row stored for exactly `route`; `{:ok, nil}` only when none is stored."
   @spec fetch_chat(chat_route()) :: fetched() | {:error, :invalid_chat_route}
   def fetch_chat(route) do
-    if chat_route?(route),
-      do: Store.fetch(@chat_table, route),
-      else: {:error, :invalid_chat_route}
+    if chat_route?(route) do
+      case fetch_row(@chat_kind, encode_route(route)) do
+        {:ok, {row, _version}} -> {:ok, row}
+        {:error, _} -> {:error, :store_unavailable}
+      end
+    else
+      {:error, :invalid_chat_route}
+    end
   end
 
   @doc "Strict read of every chat row (the `lemon policy list` view)."
   @spec fetch_chats() :: {:ok, [{chat_route(), map()}]} | {:error, :store_unavailable}
   def fetch_chats do
-    case Store.fetch_all(@chat_table) do
-      {:ok, rows} -> {:ok, rows}
-      {:error, _reason} -> {:error, :store_unavailable}
+    case CoreDB.query_all(
+           "SELECT scope_key, policy_json FROM policies WHERE scope_kind = ?1",
+           [@chat_kind]
+         ) do
+      {:ok, rows} ->
+        decode_chat_rows(rows, [])
+
+      {:error, _reason} ->
+        {:error, :store_unavailable}
     end
   end
 
@@ -170,7 +206,9 @@ defmodule LemonCore.PolicyStore do
   defp update_chat(_route, _fun, 0), do: {:error, :concurrent_update}
 
   defp update_chat(route, fun, attempts) do
-    with {:ok, current} <- fetch_chat(route) do
+    key = encode_route(route)
+
+    with {:ok, {current, version}} <- fetch_row(@chat_kind, key) do
       updated = fun.(current)
 
       result =
@@ -178,11 +216,11 @@ defmodule LemonCore.PolicyStore do
           {nil, nil} ->
             :ok
 
-          {current, nil} ->
-            Store.compare_and_delete(@chat_table, route, current)
+          {_current, nil} ->
+            cas_delete(@chat_kind, key, version)
 
-          {current, row} when is_map(row) ->
-            Store.compare_and_swap(@chat_table, route, current, row)
+          {_current, row} when is_map(row) ->
+            cas_put(@chat_kind, key, version, row)
         end
 
       case result do
@@ -196,9 +234,14 @@ defmodule LemonCore.PolicyStore do
   @doc "Deletes the chat row for exactly `route`."
   @spec delete_chat(chat_route()) :: :ok | {:error, term()}
   def delete_chat(route) do
-    if chat_route?(route),
-      do: Store.delete(@chat_table, route),
-      else: {:error, :invalid_chat_route}
+    if chat_route?(route) do
+      CoreDB.exec(
+        "DELETE FROM policies WHERE scope_kind = ?1 AND scope_key = ?2",
+        [@chat_kind, encode_route(route)]
+      )
+    else
+      {:error, :invalid_chat_route}
+    end
   end
 
   @doc """
@@ -221,7 +264,7 @@ defmodule LemonCore.PolicyStore do
     |> Enum.reduce_while(
       {:ok, %{model: nil, model_route: nil, thinking_level: nil, thinking_route: nil}},
       fn key, {:ok, acc} ->
-        case Store.fetch(@chat_table, key) do
+        case fetch_chat(key) do
           {:ok, row} ->
             acc =
               acc
@@ -235,6 +278,104 @@ defmodule LemonCore.PolicyStore do
         end
       end
     )
+  end
+
+  defp fetch_row(kind, key) do
+    case CoreDB.query_one(
+           "SELECT policy_json, version FROM policies WHERE scope_kind = ?1 AND scope_key = ?2",
+           [kind, key]
+         ) do
+      {:ok, nil} ->
+        {:ok, {nil, nil}}
+
+      {:ok, [json, version]} ->
+        case CoreDB.decode_json(json) do
+          {:ok, row} -> {:ok, {row, version}}
+          _ -> {:error, :store_unavailable}
+        end
+
+      {:error, _} ->
+        {:error, :store_unavailable}
+    end
+  end
+
+  defp cas_put(kind, key, nil, value) do
+    now = System.system_time(:millisecond)
+    json = CoreDB.encode_json!(value)
+
+    CoreDB.transaction(fn conn ->
+      case Sqlite.exec_changes(
+             conn,
+             """
+             INSERT OR IGNORE INTO policies (scope_kind, scope_key, policy_json, version, updated_at_ms)
+             VALUES (?1, ?2, ?3, 1, ?4)
+             """,
+             [kind, key, json, now]
+           ) do
+        {:ok, 1} -> :ok
+        {:ok, 0} -> {:error, :mismatch}
+        {:error, reason} -> {:error, reason}
+      end
+    end)
+  end
+
+  defp cas_put(kind, key, version, value) when is_integer(version) do
+    now = System.system_time(:millisecond)
+    json = CoreDB.encode_json!(value)
+
+    CoreDB.transaction(fn conn ->
+      case Sqlite.exec_changes(
+             conn,
+             """
+             UPDATE policies
+             SET policy_json = ?1, version = version + 1, updated_at_ms = ?2
+             WHERE scope_kind = ?3 AND scope_key = ?4 AND version = ?5
+             """,
+             [json, now, kind, key, version]
+           ) do
+        {:ok, 1} -> :ok
+        {:ok, 0} -> {:error, :mismatch}
+        {:error, reason} -> {:error, reason}
+      end
+    end)
+  end
+
+  defp cas_delete(kind, key, version) when is_integer(version) do
+    CoreDB.transaction(fn conn ->
+      case Sqlite.exec_changes(
+             conn,
+             "DELETE FROM policies WHERE scope_kind = ?1 AND scope_key = ?2 AND version = ?3",
+             [kind, key, version]
+           ) do
+        {:ok, 1} -> :ok
+        {:ok, 0} -> {:error, :mismatch}
+        {:error, reason} -> {:error, reason}
+      end
+    end)
+  end
+
+  defp encode_route({ch, acc, peer, thread}), do: Jason.encode!([ch, acc, peer, thread])
+
+  defp decode_route(json) do
+    case Jason.decode(json) do
+      {:ok, [ch, acc, peer, thread]} ->
+        route = {ch, acc, peer, thread}
+        if chat_route?(route), do: {:ok, route}, else: :error
+
+      _ ->
+        :error
+    end
+  end
+
+  defp decode_chat_rows([], acc), do: {:ok, Enum.reverse(acc)}
+
+  defp decode_chat_rows([[scope_key, json] | rest], acc) do
+    with {:ok, route} <- decode_route(scope_key),
+         {:ok, row} when is_map(row) <- CoreDB.decode_json(json) do
+      decode_chat_rows(rest, [{route, row} | acc])
+    else
+      _ -> {:error, :store_unavailable}
+    end
   end
 
   defp inherit(acc, field, route_field, row, key) do

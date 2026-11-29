@@ -1,6 +1,7 @@
 defmodule LemonRouter.RestartCarryover.CrashRecovery do
   @moduledoc """
-  Durable private restart descriptors and a bounded, content-free operator view.
+  Durable private restart descriptors and a bounded, content-free operator view
+  backed by `router_crash_recovery` in `LemonRuntime.DB`.
 
   Descriptors are committed before dispatch, independently of the permanent,
   content-free admission fences. Boot recovery is serialized by RunOrchestrator;
@@ -8,8 +9,9 @@ defmodule LemonRouter.RestartCarryover.CrashRecovery do
   policy is shared with graceful carryover and counts before execution starts.
   """
 
-  alias LemonCore.{ExecutionCommand, MapHelpers, ResumeToken, RunRequest, RunStore, Store}
+  alias LemonCore.{ExecutionCommand, MapHelpers, ResumeToken, RunRequest, RunStore, Sqlite, Store}
   alias LemonRouter.{RestartCarryover, RunOrchestrator}
+  alias LemonRuntime.CoreDB
 
   @table :router_crash_recovery
   @max_attempts 3
@@ -19,8 +21,6 @@ defmodule LemonRouter.RestartCarryover.CrashRecovery do
   def max_attempts, do: @max_attempts
 
   @doc false
-  # `enabled?` is the `crash_resume` feature from the admission's config
-  # snapshot (`LemonRouter.SubmissionBuilder.admission_settings/0`).
   def capture(%{request: %RunRequest{} = request, execution_request: command}, enabled?) do
     if enabled?, do: capture_resumable(request, command), else: :ok
   end
@@ -34,14 +34,16 @@ defmodule LemonRouter.RestartCarryover.CrashRecovery do
         meta: RunStore.execution_projection(request.meta || %{})
     }
 
+    now = System.system_time(:millisecond)
+
     descriptor =
       case portable(request, command.meta || %{}) do
         {:ok, request} -> %{request: request, state: :ready}
         {:error, reason} -> %{state: :unresumable, reason: reason}
       end
-      |> Map.put(:updated_at_ms, System.system_time(:millisecond))
+      |> Map.put(:updated_at_ms, now)
 
-    case Store.put_new(Store, @table, request.run_id, descriptor, durable: true) do
+    case put_descriptor_new(Store, request.run_id, descriptor) do
       :ok -> :ok
       {:error, :exists} -> :ok
       _ -> {:error, :outcome_unknown}
@@ -64,7 +66,7 @@ defmodule LemonRouter.RestartCarryover.CrashRecovery do
 
   @doc false
   def bind_resume(run_id, %ResumeToken{engine: "lemon"} = resume) do
-    case Store.fetch(@table, run_id) do
+    case fetch_descriptor(Store, run_id) do
       {:ok, %{request: %RunRequest{} = request} = descriptor} ->
         command = %ExecutionCommand{
           run_id: run_id,
@@ -76,13 +78,11 @@ defmodule LemonRouter.RestartCarryover.CrashRecovery do
 
         with :ok <- LemonRouter.ResumeResolver.bind(resume, command),
              :ok <-
-               Store.compare_and_swap(
+               cas_descriptor(
                  Store,
-                 @table,
                  run_id,
                  descriptor,
-                 %{descriptor | request: %{request | resume: resume}},
-                 durable: true
+                 %{descriptor | request: %{request | resume: resume}}
                ) do
           :ok
         end
@@ -99,7 +99,7 @@ defmodule LemonRouter.RestartCarryover.CrashRecovery do
 
   @doc false
   def continuation(run_id, attempt) do
-    case Store.fetch(@table, run_id) do
+    case fetch_descriptor(Store, run_id) do
       {:ok, %{request: %RunRequest{} = request}} ->
         with {:ok, calls} <- unknown_calls(request) do
           titles = Enum.map(calls, &"#{&1.name} (#{&1.id})")
@@ -163,9 +163,6 @@ defmodule LemonRouter.RestartCarryover.CrashRecovery do
     end)
   end
 
-  # A timed-out serialized call may still be applied for this fixed run ID. It
-  # stays pending for the next boot; one slow admission never ends the boot's
-  # recovery of the others.
   defp settle_orphan(fun) do
     fun.()
   catch
@@ -182,12 +179,12 @@ defmodule LemonRouter.RestartCarryover.CrashRecovery do
 
   @doc false
   def settle(server, run_id) do
-    case Store.fetch(server, @table, run_id) do
+    case fetch_descriptor(server, run_id) do
       {:ok, nil} ->
         :ok
 
       {:ok, %{state: :resumed, request: _request} = current} ->
-        Store.put(server, @table, run_id, Map.delete(current, :request), durable: true)
+        put_descriptor(server, run_id, Map.delete(current, :request))
 
       {:ok, %{state: :resumed}} ->
         :ok
@@ -196,7 +193,7 @@ defmodule LemonRouter.RestartCarryover.CrashRecovery do
         :ok
 
       {:ok, _} ->
-        Store.delete(server, @table, run_id, durable: true)
+        delete_descriptor(server, run_id)
 
       error ->
         error
@@ -212,13 +209,13 @@ defmodule LemonRouter.RestartCarryover.CrashRecovery do
       updated_at_ms: System.system_time(:millisecond)
     }
 
-    with {:ok, current} <- Store.fetch(@table, run_id) do
+    with {:ok, current} <- fetch_descriptor(Store, run_id) do
       descriptor =
         if state == :resumed and is_map(current),
           do: Map.merge(current, replacement),
           else: replacement
 
-      Store.put(Store, @table, run_id, descriptor, durable: true)
+      put_descriptor(Store, run_id, descriptor)
     end
   end
 
@@ -226,7 +223,7 @@ defmodule LemonRouter.RestartCarryover.CrashRecovery do
   def operator_view(opts \\ []) do
     limit = opts |> Keyword.get(:limit, 20) |> max(0) |> min(@max_view)
 
-    with {:ok, rows} <- Store.fetch_all(@table) do
+    with {:ok, rows} <- fetch_all_descriptors() do
       entries =
         rows
         |> Enum.filter(fn {_id, row} -> row[:state] in [:resumed, :abandoned] end)
@@ -237,6 +234,157 @@ defmodule LemonRouter.RestartCarryover.CrashRecovery do
         end)
 
       {:ok, entries}
+    end
+  end
+
+  @doc false
+  def fetch_descriptor(server \\ Store, run_id) do
+    if CoreDB.default_db?(server) do
+      case CoreDB.query_one(
+             "SELECT descriptor_json FROM router_crash_recovery WHERE run_id = ?1",
+             [run_id]
+           ) do
+        {:ok, nil} ->
+          {:ok, nil}
+
+        {:ok, [json]} ->
+          case CoreDB.decode_json(json) do
+            {:ok, row} -> {:ok, row}
+            _ -> {:error, :store_unavailable}
+          end
+
+        {:error, _} ->
+          {:error, :store_unavailable}
+      end
+    else
+      Store.fetch(server, @table, run_id)
+    end
+  end
+
+  @doc false
+  def delete_descriptor(server \\ Store, run_id) do
+    if CoreDB.default_db?(server) do
+      CoreDB.write_durable(fn conn ->
+        Sqlite.exec(conn, "DELETE FROM router_crash_recovery WHERE run_id = ?1", [run_id])
+      end)
+    else
+      Store.delete(server, @table, run_id, durable: true)
+    end
+  end
+
+  @doc false
+  def fetch_all_descriptors do
+    case CoreDB.query_all("SELECT run_id, descriptor_json FROM router_crash_recovery") do
+      {:ok, rows} -> decode_descriptor_rows(rows, [])
+      {:error, _} -> {:error, :store_unavailable}
+    end
+  end
+
+  @doc false
+  def clear_for_test do
+    CoreDB.exec("DELETE FROM router_crash_recovery")
+  end
+
+  defp put_descriptor_new(server, run_id, descriptor) do
+    if CoreDB.default_db?(server) do
+      now = Map.get(descriptor, :updated_at_ms) || System.system_time(:millisecond)
+      json = CoreDB.encode_json!(descriptor)
+
+      CoreDB.write_durable(fn conn ->
+        case Sqlite.exec_changes(
+               conn,
+               """
+               INSERT OR IGNORE INTO router_crash_recovery
+                 (run_id, descriptor_json, version, updated_at_ms)
+               VALUES (?1, ?2, 1, ?3)
+               """,
+               [run_id, json, now]
+             ) do
+          {:ok, 1} -> :ok
+          {:ok, 0} -> {:error, :exists}
+          {:error, reason} -> {:error, reason}
+        end
+      end)
+    else
+      Store.put_new(server, @table, run_id, descriptor, durable: true)
+    end
+  end
+
+  @doc false
+  def put_descriptor(server \\ Store, run_id, descriptor) do
+    if CoreDB.default_db?(server) do
+      now = Map.get(descriptor, :updated_at_ms) || System.system_time(:millisecond)
+      json = CoreDB.encode_json!(descriptor)
+
+      CoreDB.write_durable(fn conn ->
+        Sqlite.exec(
+          conn,
+          """
+          INSERT INTO router_crash_recovery (run_id, descriptor_json, version, updated_at_ms)
+          VALUES (?1, ?2, 1, ?3)
+          ON CONFLICT(run_id) DO UPDATE SET
+            descriptor_json = excluded.descriptor_json,
+            version = router_crash_recovery.version + 1,
+            updated_at_ms = excluded.updated_at_ms
+          """,
+          [run_id, json, now]
+        )
+      end)
+    else
+      Store.put(server, @table, run_id, descriptor, durable: true)
+    end
+  end
+
+  defp cas_descriptor(server, run_id, expected, replacement) do
+    if CoreDB.default_db?(server) do
+      now = Map.get(replacement, :updated_at_ms) || System.system_time(:millisecond)
+      json = CoreDB.encode_json!(replacement)
+
+      CoreDB.write_durable(fn conn ->
+        case Sqlite.query_one(
+               conn,
+               "SELECT descriptor_json, version FROM router_crash_recovery WHERE run_id = ?1",
+               [run_id]
+             ) do
+          {:ok, [stored_json, version]} ->
+            with {:ok, current} <- CoreDB.decode_json(stored_json),
+                 true <- current == expected do
+              case Sqlite.exec_changes(
+                     conn,
+                     """
+                     UPDATE router_crash_recovery
+                     SET descriptor_json = ?1, version = version + 1, updated_at_ms = ?2
+                     WHERE run_id = ?3 AND version = ?4
+                     """,
+                     [json, now, run_id, version]
+                   ) do
+                {:ok, 1} -> :ok
+                {:ok, 0} -> {:error, :mismatch}
+                {:error, reason} -> {:error, reason}
+              end
+            else
+              false -> {:error, :mismatch}
+              {:error, _} -> {:error, :outcome_unknown}
+            end
+
+          {:ok, nil} ->
+            {:error, :mismatch}
+
+          {:error, reason} ->
+            {:error, reason}
+        end
+      end)
+    else
+      Store.compare_and_swap(server, @table, run_id, expected, replacement, durable: true)
+    end
+  end
+
+  defp decode_descriptor_rows([], acc), do: {:ok, Enum.reverse(acc)}
+
+  defp decode_descriptor_rows([[run_id, json] | rest], acc) do
+    case CoreDB.decode_json(json) do
+      {:ok, row} -> decode_descriptor_rows(rest, [{run_id, row} | acc])
+      _ -> {:error, :store_unavailable}
     end
   end
 end

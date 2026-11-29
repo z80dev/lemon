@@ -36,7 +36,7 @@ defmodule LemonControlPlane.Methods.SessionsRoutingMetaTest do
       key = fresh_key()
       now = System.system_time(:millisecond)
 
-      LemonCore.Store.put(:sessions_index, key, %{
+      LemonCore.RunStore.put_session_index_for_test(key, %{
         session_key: key,
         agent_id: "default",
         origin: :control_plane,

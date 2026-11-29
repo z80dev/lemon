@@ -226,7 +226,8 @@ defmodule LemonCore.StoreInstanceTest do
 
       assert LemonCore.RunHistoryStore.get(session_key, limit: 10) == []
 
-      assert File.exists?(Path.join(tmp_dir, "run_history_run_history_instance_test.sqlite3"))
+      assert File.exists?(Path.join(tmp_dir, "lemon_history_run_history_instance_test.sqlite3"))
+      refute File.exists?(Path.join(tmp_dir, "run_history.sqlite3"))
     end
 
     @tag :tmp_dir
@@ -250,7 +251,11 @@ defmodule LemonCore.StoreInstanceTest do
       assert [{"run_file", %{summary: %{}}}] =
                LemonCore.RunHistoryStore.get(name, "file-store-session", limit: 10)
 
-      assert File.exists?(Path.join(tmp_dir, "run_history_run_history_primary_file_test.sqlite3"))
+      assert File.exists?(
+               Path.join(tmp_dir, "lemon_history_run_history_primary_file_test.sqlite3")
+             )
+
+      refute File.exists?(Path.join(tmp_dir, "run_history.sqlite3"))
       refute File.dir?(primary_path)
     end
   end

@@ -50,7 +50,7 @@ defmodule LemonRouter.NativeFollowupAdmissionTest do
           String.starts_with?(secret.name, "native_followup/" <> profile_id <> "/"),
           do: Secrets.delete(secret.name)
 
-      Store.delete(:native_followup_admission_configs, profile_id)
+      LemonRouter.NativeFollowupAdmissionStore.delete(profile_id)
       restore_env(:lemon_core, :paths, previous_paths)
       restore_env(:lemon_core, :secrets, previous_secrets)
       restore_env(:lemon_router, :native_followup_allowed_origins, previous_origins)
@@ -156,7 +156,7 @@ defmodule LemonRouter.NativeFollowupAdmissionTest do
   end
 
   test "receipt distinguishes absent configuration, unknown profile and invalid profile", ctx do
-    Store.delete(:native_followup_admission_configs, ctx.profile_id)
+    LemonRouter.NativeFollowupAdmissionStore.delete(ctx.profile_id)
 
     assert {:ok, %{"profileId" => id, "configured" => false} = receipt} =
              NativeFollowupAdmission.receipt(ctx.profile_id)

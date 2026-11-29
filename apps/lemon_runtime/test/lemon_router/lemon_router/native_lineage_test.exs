@@ -153,11 +153,11 @@ defmodule LemonRouter.NativeLineageTest do
           String.starts_with?(secret.name, "native_followup/" <> profile_id <> "/"),
           do: Secrets.delete(secret.name)
 
-      Store.delete(:native_followup_admission_configs, profile_id)
+      LemonRouter.NativeFollowupAdmissionStore.delete(profile_id)
 
-      for {id, _} <- Store.list(RunOrchestrator.admission_table()),
+      for {id, _} <- LemonRouter.AdmissionStore.list_admissions(),
           is_binary(id) and String.starts_with?(id, prefix),
-          do: Store.delete(RunOrchestrator.admission_table(), id)
+          do: LemonRouter.AdmissionStore.delete_admission(id)
 
       for {{app, key}, value} <- previous, do: restore_env(app, key, value)
 
@@ -193,7 +193,7 @@ defmodule LemonRouter.NativeLineageTest do
     assert source.invocation_context_key == "original-actor"
     assert source.memory_context_key == "original-private-audience"
     assert {:error, :not_pending} = NativeLineage.pending_destination(ctx.run_id, "local")
-    assert {:ok, row} = Store.fetch(RunOrchestrator.admission_table(), ctx.run_id)
+    assert {:ok, row} = LemonRouter.AdmissionStore.fetch_admission(ctx.run_id)
     handle = submission.execution_request.meta.native_lineage_handle
     assert is_binary(row.native_source.handle_hash)
     refute inspect(row) =~ handle
@@ -257,7 +257,7 @@ defmodule LemonRouter.NativeLineageTest do
              {:error, :admission_unavailable}
 
     assert {:ok, %{terminal: true, native_failure: :admission_unavailable}} =
-             Store.fetch(RunOrchestrator.admission_table(), denied.run_id)
+             LemonRouter.AdmissionStore.fetch_admission(denied.run_id)
 
     refute_receive {:issuer_pending, _, _, _, _, _, _, _}, 50
 
@@ -370,7 +370,7 @@ defmodule LemonRouter.NativeLineageTest do
     }
 
     assert RunOrchestrator.submit(ctx.server, forged) == {:error, :invalid_native_lineage}
-    assert {:ok, row} = Store.fetch(RunOrchestrator.admission_table(), ctx.run_id)
+    assert {:ok, row} = LemonRouter.AdmissionStore.fetch_admission(ctx.run_id)
     refute Map.has_key?(row, :native_source)
 
     assert {:error, :invalid_native_lineage} =
@@ -416,7 +416,7 @@ defmodule LemonRouter.NativeLineageTest do
       refute Map.has_key?(submission.execution_request.meta, key)
     end
 
-    assert {:ok, row} = Store.fetch(RunOrchestrator.admission_table(), ctx.run_id)
+    assert {:ok, row} = LemonRouter.AdmissionStore.fetch_admission(ctx.run_id)
     refute Map.has_key?(row, :native_source)
   end
 
@@ -436,7 +436,7 @@ defmodule LemonRouter.NativeLineageTest do
       candidate = change.(server)
       request = root_request(ctx, id, [candidate])
       assert RunOrchestrator.submit(ctx.server, request) == {:error, :admission_unavailable}
-      assert {:ok, row} = Store.fetch(RunOrchestrator.admission_table(), id)
+      assert {:ok, row} = LemonRouter.AdmissionStore.fetch_admission(id)
       refute Map.has_key?(row, :native_source)
       refute Map.has_key?(row, :native_root_binding)
     end
@@ -495,7 +495,7 @@ defmodule LemonRouter.NativeLineageTest do
              {:error, :admission_unavailable}
 
     assert {:ok, %{terminal: true, native_failure: :admission_unavailable}} =
-             Store.fetch(RunOrchestrator.admission_table(), ctx.run_id)
+             LemonRouter.AdmissionStore.fetch_admission(ctx.run_id)
   end
 
   test "proofless managed root cannot acknowledge native startup after current ceiling rotation",
@@ -655,14 +655,14 @@ defmodule LemonRouter.NativeLineageTest do
         for {pid, _} <- Registry.lookup(LemonRouter.RunRegistry, id),
             do: DynamicSupervisor.terminate_child(LemonRouter.RunSupervisor, pid)
 
-        Store.delete(:run_receipts, id)
+        LemonRouter.RunReceiptStore.delete(id)
         Store.delete(:runs, id)
-        Store.delete(:native_resume_contexts, {:run, id})
+        LemonRouter.ResumeResolver.delete_context({:run, id})
       end
 
       Store.delete(:runs, ctx.run_id)
-      Store.delete(:sessions_index, root.session_key)
-      Store.delete(:sessions_index, session_key)
+      LemonCore.RunStore.delete_session_index(root.session_key)
+      LemonCore.RunStore.delete_session_index(session_key)
     end)
 
     filters = %{"sessionKey" => session_key, "agentId" => target_profile, "limit" => 1}
@@ -934,7 +934,7 @@ defmodule LemonRouter.NativeLineageTest do
       assert Task.await(task) == {:error, outcome}
 
       assert {:ok, %{terminal: true, native_followup: %{status: ^outcome}}} =
-               Store.fetch(RunOrchestrator.admission_table(), id)
+               LemonRouter.AdmissionStore.fetch_admission(id)
 
       assert RunOrchestrator.submit_native_followup(ctx.server, captured(root), fresh) ==
                {:error, outcome}
@@ -961,7 +961,7 @@ defmodule LemonRouter.NativeLineageTest do
     refute_receive {:native_dispatch, _}, 50
 
     assert {:ok, %{terminal: true, native_followup: %{status: :rejected}}} =
-             Store.fetch(RunOrchestrator.admission_table(), id)
+             LemonRouter.AdmissionStore.fetch_admission(id)
 
     assert RunOrchestrator.submit_native_followup(ctx.server, captured(root), fresh) ==
              {:error, :rejected}
@@ -1142,7 +1142,7 @@ defmodule LemonRouter.NativeLineageTest do
                {:error, :admission_unavailable}
 
       assert {:ok, %{terminal: true, native_failure: :admission_unavailable}} =
-               Store.fetch(RunOrchestrator.admission_table(), fresh.run_id)
+               LemonRouter.AdmissionStore.fetch_admission(fresh.run_id)
 
       assert RunOrchestrator.submit_native_followup(ctx.server, captured(root), fresh) ==
                {:error, :admission_unavailable}
@@ -1191,7 +1191,7 @@ defmodule LemonRouter.NativeLineageTest do
       assert Task.await(task) == {:error, :admission_unavailable}
 
       assert {:ok, %{terminal: true, native_followup: %{status: :admission_unavailable}}} =
-               Store.fetch(RunOrchestrator.admission_table(), id)
+               LemonRouter.AdmissionStore.fetch_admission(id)
     end
 
     refute_receive {:native_dispatch, _}, 50
@@ -1231,7 +1231,7 @@ defmodule LemonRouter.NativeLineageTest do
       assert Task.await(task) == {:error, :admission_unavailable}
 
       assert {:ok, %{terminal: true, native_followup: %{status: :admission_unavailable}} = row} =
-               Store.fetch(RunOrchestrator.admission_table(), id)
+               LemonRouter.AdmissionStore.fetch_admission(id)
 
       refute Map.has_key?(row, :native_source)
 
@@ -1316,7 +1316,7 @@ defmodule LemonRouter.NativeLineageTest do
       assert Task.await(task) == {:error, :admission_unavailable}
 
       assert {:ok, %{terminal: true, native_followup: %{status: :admission_unavailable}}} =
-               Store.fetch(RunOrchestrator.admission_table(), id)
+               LemonRouter.AdmissionStore.fetch_admission(id)
     end
 
     refute_receive {:native_dispatch, _}, 50
@@ -1355,12 +1355,12 @@ defmodule LemonRouter.NativeLineageTest do
           for {pid, _} <- Registry.lookup(LemonRouter.RunRegistry, id),
               do: DynamicSupervisor.terminate_child(LemonRouter.RunSupervisor, pid)
 
-          Store.delete(:run_receipts, id)
+          LemonRouter.RunReceiptStore.delete(id)
           Store.delete(:runs, id)
-          Store.delete(:native_resume_contexts, {:run, id})
+          LemonRouter.ResumeResolver.delete_context({:run, id})
         end
 
-        Store.delete(:sessions_index, session)
+        LemonCore.RunStore.delete_session_index(session)
       end)
 
       for id <- ids do
@@ -1416,7 +1416,7 @@ defmodule LemonRouter.NativeLineageTest do
       assert :sys.get_state(coordinator).queue == []
 
       assert {:ok, %{terminal: true} = row} =
-               Store.fetch(RunOrchestrator.admission_table(), queued_id)
+               LemonRouter.AdmissionStore.fetch_admission(queued_id)
 
       if provenance == :followup do
         assert row.native_followup.status == :admission_unavailable
@@ -1473,8 +1473,8 @@ defmodule LemonRouter.NativeLineageTest do
     on_exit(fn ->
       if Process.alive?(run), do: GenServer.stop(run)
       Store.delete(:runs, id)
-      Store.delete(:run_receipts, id)
-      Store.delete(:sessions_index, submission.session_key)
+      LemonRouter.RunReceiptStore.delete(id)
+      LemonCore.RunStore.delete_session_index(submission.session_key)
     end)
 
     assert_receive %LemonCore.Event{
@@ -1493,7 +1493,7 @@ defmodule LemonRouter.NativeLineageTest do
                    2000
 
     assert {:ok, %{terminal: true, native_followup: %{status: :admission_unavailable}}} =
-             Store.fetch(RunOrchestrator.admission_table(), id)
+             LemonRouter.AdmissionStore.fetch_admission(id)
 
     refute_receive {:native_runtime_payload, _}, 50
     refute_receive {:issuer_pending, _, _, _, _, _, _, _}, 50
@@ -1567,7 +1567,7 @@ defmodule LemonRouter.NativeLineageTest do
              {:error, :admission_unavailable}
 
     assert {:ok, %{terminal: true, native_failure: :admission_unavailable}} =
-             Store.fetch(RunOrchestrator.admission_table(), fresh.run_id)
+             LemonRouter.AdmissionStore.fetch_admission(fresh.run_id)
 
     assert RunOrchestrator.submit_native_followup(ctx.server, captured(root), fresh) ==
              {:error, :admission_unavailable}
@@ -1763,7 +1763,7 @@ defmodule LemonRouter.NativeLineageTest do
              {:error, :admission_unavailable}
 
     assert {:ok, %{terminal: true, native_failure: :admission_unavailable}} =
-             Store.fetch(RunOrchestrator.admission_table(), ctx.run_id)
+             LemonRouter.AdmissionStore.fetch_admission(ctx.run_id)
 
     id = ctx.prefix <> "-moved"
     assert RunOrchestrator.submit(ctx.server, root_request(ctx, id, servers(id))) == {:ok, id}
@@ -1775,7 +1775,7 @@ defmodule LemonRouter.NativeLineageTest do
   test "unknown, unsupported and offline ID-shadowed placements fail closed without local fallback",
        ctx do
     fenced = fn id ->
-      assert {:ok, row} = Store.fetch(RunOrchestrator.admission_table(), id)
+      assert {:ok, row} = LemonRouter.AdmissionStore.fetch_admission(id)
       refute Map.has_key?(row, :native_source)
       refute Map.has_key?(row, :native_root_binding)
     end
