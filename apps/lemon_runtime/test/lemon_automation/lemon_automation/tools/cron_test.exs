@@ -641,9 +641,6 @@ defmodule LemonAutomation.Tools.CronTest do
         GenServer.stop(pid)
       end
 
-      table = :lemon_native_processes_dets
-      if :dets.info(table) != :undefined, do: :dets.close(table)
-
       case original do
         {:ok, value} -> Application.put_env(:lemon_core, :native_process_ledger, value)
         :error -> Application.delete_env(:lemon_core, :native_process_ledger)
@@ -652,7 +649,7 @@ defmodule LemonAutomation.Tools.CronTest do
       File.rm_rf!(directory)
     end)
 
-    %{directory: directory, ledger: Path.join(directory, "processes.dets")}
+    %{directory: directory, ledger: Path.join(directory, "processes.sqlite3")}
   end
 
   # Command jobs are operator-owned: created and run through `CronManager`, never
@@ -675,17 +672,9 @@ defmodule LemonAutomation.Tools.CronTest do
   end
 
   defp persisted_native_rows(directory, ledger, id, suffix) do
-    copy = Path.join(directory, suffix <> ".dets")
+    copy = Path.join(directory, suffix <> ".sqlite3")
     File.cp!(ledger, copy)
-
-    {:ok, table} =
-      :dets.open_file(:cron_native_test_copy, file: String.to_charlist(copy), repair: false)
-
-    try do
-      :dets.lookup(table, id)
-    after
-      :dets.close(table)
-    end
+    LemonCore.NativeProcess.lookup_ledger(copy, id)
   end
 
   defp await_command_run(job_id, status, attempts \\ 250)
