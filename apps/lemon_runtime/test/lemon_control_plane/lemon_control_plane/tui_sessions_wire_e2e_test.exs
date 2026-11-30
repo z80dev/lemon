@@ -1,7 +1,7 @@
 defmodule LemonControlPlane.TuiSessionsWireE2ETest do
   use ExUnit.Case, async: false
 
-  alias LemonCore.{RunStore, Store}
+  alias LemonCore.{RunStore, SessionMetadataStore}
   alias LemonControlPlane.SessionLifecycle
 
   @operator_token "tui-session-wire-operator-token"
@@ -139,7 +139,7 @@ defmodule LemonControlPlane.TuiSessionsWireE2ETest do
       row = SessionLifecycle.get(session_key)
 
       :ok =
-        Store.put(:sessions_index, session_key, %{
+        RunStore.put_session_index_for_test(session_key, %{
           session_key: session_key,
           agent_id: row.agent_id,
           origin: row.origin,
@@ -150,16 +150,25 @@ defmodule LemonControlPlane.TuiSessionsWireE2ETest do
     end
   end
 
-  defp snapshot_table(table), do: Store.list(table)
+  defp snapshot_table(:sessions_index), do: RunStore.list_sessions()
+  defp snapshot_table(:session_metadata_v1), do: SessionMetadataStore.list()
 
-  defp clear_table(table) do
-    table
-    |> Store.list()
-    |> Enum.each(fn {key, _value} -> Store.delete(table, key) end)
+  defp clear_table(:sessions_index) do
+    RunStore.list_sessions()
+    |> Enum.each(fn {key, _value} -> RunStore.delete_session_index(key) end)
   end
 
-  defp restore_table(table, rows) do
-    Enum.each(rows, fn {key, value} -> Store.put(table, key, value) end)
+  defp clear_table(:session_metadata_v1) do
+    SessionMetadataStore.list()
+    |> Enum.each(fn {key, _value} -> SessionMetadataStore.delete(key) end)
+  end
+
+  defp restore_table(:sessions_index, rows) do
+    Enum.each(rows, fn {key, value} -> RunStore.put_session_index_for_test(key, value) end)
+  end
+
+  defp restore_table(:session_metadata_v1, rows) do
+    Enum.each(rows, fn {_key, value} -> SessionMetadataStore.restore(value) end)
   end
 
   defp restore_env(key, nil), do: Application.delete_env(:lemon_control_plane, key)

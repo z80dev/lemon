@@ -148,8 +148,17 @@ defmodule LemonRouter.RunCompletionTest do
     run_id = command.run_id
     :ok = Bus.subscribe(Bus.run_topic(run_id))
 
-    # A run record finalization rejects is a deterministic persistence failure.
     :ok = Store.put(:runs, run_id, %{events: [], started_at: 0})
+
+    LemonRuntime.CoreDB.put_test_hook(fn
+      :write_durable, %{table: :run_terminals, op: :finalize, run_id: ^run_id} ->
+        {:error, :injected_storage_failure}
+
+      _op, _meta ->
+        :passthrough
+    end)
+
+    on_exit(fn -> LemonRuntime.CoreDB.clear_test_hook() end)
 
     {pid, ref} = spawn_monitor(fn -> RunCompletion.publish(command, event) end)
     assert_receive {:DOWN, ^ref, :process, ^pid, :terminal_persistence_failed}, 2_000

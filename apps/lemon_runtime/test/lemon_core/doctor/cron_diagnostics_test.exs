@@ -32,6 +32,7 @@ defmodule LemonCore.Doctor.CronDiagnosticsTest do
 
   test "summarizes cron jobs and runs without raw prompt, output, or identifiers" do
     token = System.unique_integer([:positive, :monotonic])
+    now = System.system_time(:millisecond) + 60_000
     job_id = "cron_diag_job_#{token}"
     run_id = "cron_diag_run_#{token}"
     audit_id = "cron_diag_audit_#{token}"
@@ -53,10 +54,11 @@ defmodule LemonCore.Doctor.CronDiagnosticsTest do
       DB.exec(
         """
         INSERT INTO cron_jobs (job_id, enabled, next_run_at_ms, job_json, updated_at_ms)
-        VALUES (?1, 1, 4000, ?2, 2000)
+        VALUES (?1, 1, ?2, ?3, ?4)
         """,
         [
           job_id,
+          now + 2_000,
           DB.encode_json!(%{
             id: job_id,
             name: "private cron job #{token}",
@@ -74,12 +76,13 @@ defmodule LemonCore.Doctor.CronDiagnosticsTest do
             timeout_ms: 123_000,
             max_retries: 2,
             retry_backoff_ms: 5_000,
-            created_at_ms: 1_000,
-            updated_at_ms: 2_000,
-            last_run_at_ms: 3_000,
-            next_run_at_ms: 4_000,
+            created_at_ms: now - 1_000,
+            updated_at_ms: now,
+            last_run_at_ms: now + 1_000,
+            next_run_at_ms: now + 2_000,
             meta: %{private_key: "private meta value"}
-          })
+          }),
+          now
         ]
       )
 
@@ -87,18 +90,19 @@ defmodule LemonCore.Doctor.CronDiagnosticsTest do
       DB.exec(
         """
         INSERT INTO cron_runs (run_id, job_id, status, started_at_ms, retry_due_at_ms, run_json)
-        VALUES (?1, ?2, 'failed', 5000, NULL, ?3)
+        VALUES (?1, ?2, 'failed', ?3, NULL, ?4)
         """,
         [
           run_id,
           job_id,
+          now + 3_000,
           DB.encode_json!(%{
             id: run_id,
             job_id: job_id,
             run_id: router_run_id,
             status: :failed,
-            started_at_ms: 5_000,
-            completed_at_ms: 6_000,
+            started_at_ms: now + 3_000,
+            completed_at_ms: now + 4_000,
             duration_ms: 1_000,
             triggered_by: :manual,
             output: private_output,
@@ -119,7 +123,7 @@ defmodule LemonCore.Doctor.CronDiagnosticsTest do
       CronStore.put_audit_event(%{
         id: audit_id,
         action: "run_aborted",
-        ts_ms: 7_000,
+        ts_ms: now + 5_000,
         job_id: job_id,
         run_id: run_id,
         router_run_id: router_run_id,
@@ -195,6 +199,7 @@ defmodule LemonCore.Doctor.CronDiagnosticsTest do
 
   test "classifies aborted runs as aborted, not unknown" do
     token = System.unique_integer([:positive, :monotonic])
+    now = System.system_time(:millisecond) + 60_000
     job_id = "cron_diag_aborted_job_#{token}"
     run_id = "cron_diag_aborted_run_#{token}"
 
@@ -206,17 +211,18 @@ defmodule LemonCore.Doctor.CronDiagnosticsTest do
       DB.exec(
         """
         INSERT INTO cron_runs (run_id, job_id, status, started_at_ms, retry_due_at_ms, run_json)
-        VALUES (?1, ?2, 'aborted', 1000, NULL, ?3)
+        VALUES (?1, ?2, 'aborted', ?3, NULL, ?4)
         """,
         [
           run_id,
           job_id,
+          now,
           DB.encode_json!(%{
             id: run_id,
             job_id: job_id,
             status: :aborted,
-            started_at_ms: 1_000,
-            completed_at_ms: 2_000,
+            started_at_ms: now,
+            completed_at_ms: now + 1_000,
             triggered_by: :manual
           })
         ]

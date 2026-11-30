@@ -406,9 +406,19 @@ defmodule LemonRouter.RunProcessExecutionTest do
     runner = await_runner(run)
     run_id = run.command.run_id
 
-    # Finalization rejects a row without a summary key. Insert it only after
-    # admission so the failure occurs specifically at terminal persistence.
+    # Inject a deterministic terminal persistence failure after admission so the
+    # failure occurs specifically at terminal commit.
     :ok = Store.put(:runs, run_id, %{events: [], started_at: 0})
+
+    LemonRuntime.CoreDB.put_test_hook(fn
+      :write_durable, %{table: :run_terminals, op: :finalize, run_id: ^run_id} ->
+        {:error, :injected_storage_failure}
+
+      _op, _meta ->
+        :passthrough
+    end)
+
+    on_exit(fn -> LemonRuntime.CoreDB.clear_test_hook() end)
     TestExecutor.complete(runner, %{answer: "uncommittable"})
 
     assert_down(run, :terminal_persistence_failed)
@@ -1007,7 +1017,13 @@ defmodule LemonRouter.RunProcessExecutionTest do
     assert :ok = RunCompletion.abandon(command.run_id, summary)
 
     # Model a notification delivered before this owner can observe it.
-    assert :ok = LemonCore.Store.update_terminal_effect(command.run_id, :notification, :done)
+    assert :ok =
+             LemonCore.TerminalOutbox.update_effect(
+               LemonCore.Store,
+               command.run_id,
+               :notification,
+               :done
+             )
 
     summary
   end

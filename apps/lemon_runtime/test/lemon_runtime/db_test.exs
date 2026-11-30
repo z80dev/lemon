@@ -42,8 +42,21 @@ defmodule LemonRuntime.DBTest do
     end
 
     test "enforces partial unique index on coding_parent_questions and unique node constraints" do
-      DB.truncate_tables!(["coding_parent_questions", "nodes_registry", "nodes_pairing"])
+      token = System.unique_integer([:positive, :monotonic])
+      req1 = "req-1-#{token}"
+      req2 = "req-2-#{token}"
+      scope = "scope-1-#{token}"
+      node1 = "n1-#{token}"
+      node2 = "n2-#{token}"
+      node_name = "alpha-#{token}"
       now = System.system_time(:millisecond)
+
+      on_exit(fn ->
+        _ =
+          DB.exec("DELETE FROM coding_parent_questions WHERE request_id IN (?1, ?2)", [req1, req2])
+
+        _ = DB.exec("DELETE FROM nodes_registry WHERE node_id IN (?1, ?2)", [node1, node2])
+      end)
 
       assert :ok =
                DB.exec(
@@ -52,7 +65,7 @@ defmodule LemonRuntime.DBTest do
                    (request_id, child_scope_id, status, record_json, updated_at_ms)
                  VALUES (?1, ?2, 'waiting', '{}', ?3)
                  """,
-                 ["req-1", "scope-1", now]
+                 [req1, scope, now]
                )
 
       # Second waiting question for same child_scope_id must fail unique constraint
@@ -63,7 +76,7 @@ defmodule LemonRuntime.DBTest do
                    (request_id, child_scope_id, status, record_json, updated_at_ms)
                  VALUES (?1, ?2, 'waiting', '{}', ?3)
                  """,
-                 ["req-2", "scope-1", now]
+                 [req2, scope, now]
                )
 
       # Non-waiting status for same scope is allowed
@@ -74,23 +87,21 @@ defmodule LemonRuntime.DBTest do
                    (request_id, child_scope_id, status, record_json, updated_at_ms)
                  VALUES (?1, ?2, 'answered', '{}', ?3)
                  """,
-                 ["req-2", "scope-1", now]
+                 [req2, scope, now]
                )
 
       # nodes_registry.node_name UNIQUE
       assert :ok =
                DB.exec(
-                 "INSERT INTO nodes_registry (node_id, node_name, node_json, updated_at_ms) VALUES ('n1', 'alpha', '{}', ?1)",
-                 [now]
+                 "INSERT INTO nodes_registry (node_id, node_name, node_json, updated_at_ms) VALUES (?1, ?2, '{}', ?3)",
+                 [node1, node_name, now]
                )
 
       assert {:error, _reason} =
                DB.exec(
-                 "INSERT INTO nodes_registry (node_id, node_name, node_json, updated_at_ms) VALUES ('n2', 'alpha', '{}', ?1)",
-                 [now]
+                 "INSERT INTO nodes_registry (node_id, node_name, node_json, updated_at_ms) VALUES (?1, ?2, '{}', ?3)",
+                 [node2, node_name, now]
                )
-
-      DB.truncate_tables!(["coding_parent_questions", "nodes_registry", "nodes_pairing"])
     end
 
     test "JSON helpers, sweep_expired, reset_for_test!, and truncate_tables! work cleanly" do
@@ -101,28 +112,43 @@ defmodule LemonRuntime.DBTest do
       assert ^payload = DB.decode_json!(encoded)
       assert {:ok, ^payload} = DB.decode_json(encoded)
 
+      name = :"test_runtime_db_helpers_#{System.unique_integer([:positive])}"
+      start_supervised!({DB, name: name, path: :memory, sweep: false}, id: name)
+
       assert :ok =
                DB.exec(
+                 name,
                  "INSERT INTO chat_states (scope_key, state_json, updated_at_ms, expires_at_ms) VALUES (?1, ?2, ?3, ?4)",
                  ["chat:expired", encoded, now, now - 1_000]
                )
 
       assert :ok =
                DB.exec(
+                 name,
                  "INSERT INTO chat_states (scope_key, state_json, updated_at_ms, expires_at_ms) VALUES (?1, ?2, ?3, ?4)",
                  ["chat:live", encoded, now, now + 60_000]
                )
 
       assert {:ok, 1} =
-               DB.write(fn conn ->
+               DB.write(name, fn conn ->
                  DB.sweep_expired(conn, "chat_states", now)
                end)
 
-      assert {:ok, [["chat:live"]]} = DB.query_all("SELECT scope_key FROM chat_states")
+      assert {:ok, [["chat:live"]]} = DB.query_all(name, "SELECT scope_key FROM chat_states", [])
 
-      assert :ok = DB.reset_for_test!()
-      assert {:ok, []} = DB.query_all("SELECT scope_key FROM chat_states")
-      assert {:ok, [[1]]} = DB.query_all("SELECT COUNT(*) FROM schema_migrations")
+      assert :ok = DB.truncate_tables!(name, ["chat_states"])
+      assert {:ok, []} = DB.query_all(name, "SELECT scope_key FROM chat_states", [])
+
+      assert :ok =
+               DB.exec(
+                 name,
+                 "INSERT INTO chat_states (scope_key, state_json, updated_at_ms, expires_at_ms) VALUES (?1, ?2, ?3, ?4)",
+                 ["chat:reset", encoded, now, now + 60_000]
+               )
+
+      assert :ok = DB.reset_for_test!(name)
+      assert {:ok, []} = DB.query_all(name, "SELECT scope_key FROM chat_states", [])
+      assert {:ok, [[1]]} = DB.query_all(name, "SELECT COUNT(*) FROM schema_migrations", [])
     end
   end
 

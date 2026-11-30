@@ -177,9 +177,11 @@ defmodule LemonControlPlane.Methods.AgentIdempotencyTest do
     run_id = LemonCore.Id.run_id()
     pending = %{"run_id" => run_id, "session_key" => ctx.session_key}
     assert {:new, _} = LemonCore.Idempotency.begin(:agent, ctx.key, pending)
-    table = LemonRouter.RunOrchestrator.admission_table()
-    assert :ok = Store.put(table, run_id, %{state: "rejected", terminal: true})
-    on_exit(fn -> Store.delete(table, run_id) end)
+
+    assert :ok =
+             LemonRouter.AdmissionStore.put_admission(run_id, %{state: "rejected", terminal: true})
+
+    on_exit(fn -> LemonRouter.AdmissionStore.delete_admission(run_id) end)
 
     assert {:error,
             {:conflict, _message,
@@ -191,10 +193,15 @@ defmodule LemonControlPlane.Methods.AgentIdempotencyTest do
   end
 
   test "an unknown outcome keeps its run id past the TTL and is never resubmitted", ctx do
-    FaultBackend.set_op(:put_new, :router_run_admissions, :error)
+    LemonRuntime.CoreDB.put_test_hook(fn
+      :write_durable, %{table: :router_run_admissions, op: :put_new} -> {:error, :boom}
+      _op, _meta -> :passthrough
+    end)
+
+    on_exit(fn -> LemonRuntime.CoreDB.clear_test_hook() end)
 
     assert {:error, {_code, _message, %{"runId" => run_id}}} = Agent.handle(params(ctx), %{})
-    FaultBackend.clear()
+    LemonRuntime.CoreDB.clear_test_hook()
     refute_receive {:submitted, _run_id}, 200
 
     # A day and more later the claim still names the original run.

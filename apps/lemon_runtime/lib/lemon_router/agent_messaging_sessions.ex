@@ -394,18 +394,26 @@ defmodule LemonRouter.AgentMessagingSessions do
   defp latest_record(key, index) do
     case MapHelpers.get_key(index, :__recent_run_ids__) do
       [run_id | _] ->
-        RunStore.fetch(run_id)
+        case RunStore.fetch(run_id) do
+          {:ok, nil} -> fetch_latest_history(key)
+          {:error, :evicted} -> fetch_latest_history(key)
+          other -> other
+        end
 
       _ ->
         if MapHelpers.get_key(index, :run_count) == 0 do
           {:ok, nil}
         else
-          case LemonCore.RunHistoryStore.fetch(key, limit: 1) do
-            {:ok, [{_, record}]} -> {:ok, record}
-            {:ok, []} -> {:error, :context_unavailable}
-            _ -> {:error, :unavailable}
-          end
+          fetch_latest_history(key)
         end
+    end
+  end
+
+  defp fetch_latest_history(key) do
+    case LemonCore.RunHistoryStore.fetch(key, limit: 1) do
+      {:ok, [{_, record}]} -> {:ok, record}
+      {:ok, []} -> {:error, :context_unavailable}
+      _ -> {:error, :unavailable}
     end
   end
 

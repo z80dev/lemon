@@ -1,19 +1,37 @@
 defmodule LemonGateway.M6IntegrationTest do
   use ExUnit.Case, async: false
 
-  import LemonGateway.Test.AppIsolation
-
   alias LemonCore.{BindingResolver, ChatScope, ChatState, ChatStateStore, GatewayConfig}
 
   setup do
+    {:ok, _} = Application.ensure_all_started(:lemon_runtime)
+
     test_toml_dir =
       Path.join(
         System.tmp_dir!(),
         "lemon-m6-integration-#{System.unique_integer([:positive, :monotonic])}"
       )
 
-    on_exit(fn -> File.rm_rf!(test_toml_dir) end)
-    isolate_gateway([:config_path], system_env: ["HOME"])
+    prev_home = System.get_env("HOME")
+    prev_gateway_test_config = Application.fetch_env(:lemon_core, :gateway_test_config)
+    prev_config_path = Application.fetch_env(:lemon_gateway, :config_path)
+
+    on_exit(fn ->
+      if is_nil(prev_home), do: System.delete_env("HOME"), else: System.put_env("HOME", prev_home)
+
+      case prev_gateway_test_config do
+        {:ok, value} -> Application.put_env(:lemon_core, :gateway_test_config, value)
+        :error -> Application.delete_env(:lemon_core, :gateway_test_config)
+      end
+
+      case prev_config_path do
+        {:ok, value} -> Application.put_env(:lemon_gateway, :config_path, value)
+        :error -> Application.delete_env(:lemon_gateway, :config_path)
+      end
+
+      LemonCore.ConfigCache.clear()
+      File.rm_rf!(test_toml_dir)
+    end)
 
     # Set up test directories
     File.mkdir_p!(test_toml_dir)
@@ -22,8 +40,6 @@ defmodule LemonGateway.M6IntegrationTest do
     # Clean up any existing config
     Application.delete_env(:lemon_core, :gateway_test_config)
     Application.delete_env(:lemon_gateway, :config_path)
-
-    on_exit(fn -> LemonCore.ConfigCache.clear() end)
 
     {:ok, %{test_toml_dir: test_toml_dir}}
   end

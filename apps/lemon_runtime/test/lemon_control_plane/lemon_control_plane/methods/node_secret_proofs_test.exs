@@ -94,12 +94,10 @@ defmodule LemonControlPlane.Methods.NodeSecretProofsTest do
   end
 
   test "existing terminal or malformed owner row never falls back to a new root", ctx do
-    table = LemonRouter.RunOrchestrator.admission_table()
-
     for row <- [%{terminal: true, admission_status: :native_rejected}, %{}] do
       run_id = LemonCore.Id.uuid()
-      assert :ok = Store.put(table, run_id, row)
-      on_exit(fn -> Store.delete(table, run_id) end)
+      assert :ok = LemonRouter.AdmissionStore.put_admission(run_id, row)
+      on_exit(fn -> LemonRouter.AdmissionStore.delete_admission(run_id) end)
 
       assert {:error, {:conflict, _, %{"reason" => "private_proof_not_pending"}}} =
                NodeSecretProofs.dispatch_opts(ctx.node_id, proof(run_id))
@@ -191,9 +189,8 @@ defmodule LemonControlPlane.Methods.NodeSecretProofsTest do
 
         case change do
           :owner_row ->
-            table = LemonRouter.RunOrchestrator.admission_table()
-            assert :ok = Store.put(table, run_id, %{terminal: true})
-            on_exit(fn -> Store.delete(table, run_id) end)
+            assert :ok = LemonRouter.AdmissionStore.put_admission(run_id, %{terminal: true})
+            on_exit(fn -> LemonRouter.AdmissionStore.delete_admission(run_id) end)
 
           :generation ->
             assert :ok =

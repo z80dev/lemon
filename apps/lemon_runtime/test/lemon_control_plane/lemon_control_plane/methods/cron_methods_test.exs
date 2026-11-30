@@ -673,7 +673,7 @@ defmodule LemonControlPlane.Methods.CronMethodsTest do
   test "cron.audit pages with beforeMs and nextBeforeMs", %{job: job} do
     for ts <- [100, 200, 300] do
       event = CronStore.record_audit(:page_probe, %{job_id: job.id})
-      :ok = LemonCore.Store.put(:cron_audit_events, event.id, %{event | ts_ms: ts})
+      :ok = CronStore.put_audit_event(%{event | ts_ms: ts})
     end
 
     params = %{"jobId" => job.id, "action" => "page_probe", "limit" => 2}

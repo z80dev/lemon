@@ -593,6 +593,38 @@ defmodule LemonRouter.AgentMessagingTest do
     assert Enum.any?(entries, &(&1.id == id))
   end
 
+  test "filtered discovery skips an unrelated session whose volatile run record was evicted",
+       %{suffix: suffix} do
+    query = "evicted-#{suffix}"
+
+    source =
+      seed_native(
+        "agent:default:main:sub:#{query}",
+        System.tmp_dir!(),
+        "query-model",
+        query
+      )
+
+    id = "session://" <> source.session_key
+    evicted_key = "agent:evicted_#{suffix}:main"
+    evicted_run = "run-evicted-#{suffix}"
+    on_exit(fn -> RunStore.delete_session(evicted_key) end)
+
+    assert :ok =
+             RunStore.finalize(evicted_run, %{
+               session_key: evicted_key,
+               agent_id: "evicted_#{suffix}",
+               completed: %{ok: true, answer: "done"}
+             })
+
+    assert :ok = Store.delete(:runs, evicted_run)
+    LemonCore.Store.ReadCache.delete(Store, :runs, evicted_run)
+    assert {:error, :evicted} = RunStore.fetch(evicted_run)
+
+    assert {:ok, entries} = AgentMessaging.list("operator", query: query, limit: 200)
+    assert Enum.any?(entries, &(&1.id == id))
+  end
+
   test "an unavailable native owner query is unknown, never an invented idle status", %{
     suffix: suffix
   } do

@@ -204,6 +204,9 @@ defmodule LemonRouter.ResumeResolver do
   end
 
   @doc false
+  def fetch_context(key, store \\ Store), do: fetch_context_digest(store, key)
+
+  @doc false
   def delete_context(key, store \\ Store) do
     if CoreDB.default_db?(store) do
       CoreDB.exec(

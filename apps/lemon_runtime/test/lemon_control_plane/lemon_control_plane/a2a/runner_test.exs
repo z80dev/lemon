@@ -374,14 +374,18 @@ defmodule LemonControlPlane.A2A.RunnerTest do
     assert {:stream, task_id} = start_message(context_id, message_id)
     assert_receive {:a2a_submit_blocked, %{run_id: run_id}, runner_pid}
     runner_ref = Process.monitor(runner_pid)
-    table = LemonRouter.RunOrchestrator.admission_table()
 
     on_exit(fn ->
-      Store.delete(table, run_id)
+      LemonRouter.AdmissionStore.delete_admission(run_id)
       cleanup_task(task_id, context_id, message_id, run_id)
     end)
 
-    assert :ok = Store.put(table, run_id, %{state: "rejected", terminal: true})
+    assert :ok =
+             LemonRouter.AdmissionStore.put_admission(run_id, %{
+               state: "rejected",
+               terminal: true
+             })
+
     send(runner_pid, {:release_a2a_submit, {:error, :outcome_unknown}})
     assert_receive {:DOWN, ^runner_ref, :process, ^runner_pid, :normal}, 1_000
 

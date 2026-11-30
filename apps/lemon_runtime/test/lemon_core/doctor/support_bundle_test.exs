@@ -297,6 +297,7 @@ defmodule LemonCore.Doctor.SupportBundleTest do
     previous_usage_summary = LemonAgent.UsageStore.get_summary(:current)
     previous_today_usage = LemonAgent.UsageStore.get_record(today_key)
     cron_token = System.unique_integer([:positive, :monotonic])
+    cron_now = System.system_time(:millisecond) + 60_000
     cron_job_id = "cron_support_job_#{cron_token}"
     cron_run_id = "cron_support_run_#{cron_token}"
     cron_prompt = "private scheduled support prompt #{cron_token}"
@@ -306,8 +307,8 @@ defmodule LemonCore.Doctor.SupportBundleTest do
     cron_memory_file = "/private/support-cron-memory-#{cron_token}.md"
 
     on_exit(fn ->
-      LemonCore.Store.delete(:cron_jobs, cron_job_id)
-      LemonCore.Store.delete(:cron_runs, cron_run_id)
+      LemonAutomation.CronStore.delete_job(cron_job_id)
+      LemonAutomation.CronStore.delete_run(cron_run_id)
 
       if previous_usage_summary do
         LemonAgent.UsageStore.put_summary(:current, previous_usage_summary)
@@ -322,39 +323,63 @@ defmodule LemonCore.Doctor.SupportBundleTest do
       end
     end)
 
-    LemonCore.Store.put(:cron_jobs, cron_job_id, %{
-      id: cron_job_id,
-      name: "private support cron #{cron_token}",
-      schedule: "*/10 * * * *",
-      enabled: true,
-      agent_id: "support-cron-agent-#{cron_token}",
-      session_key: cron_session_key,
-      prompt: cron_prompt,
-      memory_file: cron_memory_file,
-      timezone: "UTC",
-      jitter_sec: 5,
-      timeout_ms: 60_000,
-      created_at_ms: 1_000,
-      updated_at_ms: 2_000,
-      last_run_at_ms: 3_000,
-      next_run_at_ms: 4_000,
-      meta: %{private_key: "private support meta"}
-    })
+    :ok =
+      LemonRuntime.DB.exec(
+        """
+        INSERT INTO cron_jobs (job_id, enabled, next_run_at_ms, job_json, updated_at_ms)
+        VALUES (?1, 1, ?2, ?3, ?4)
+        """,
+        [
+          cron_job_id,
+          cron_now + 2_000,
+          LemonRuntime.DB.encode_json!(%{
+            id: cron_job_id,
+            name: "private support cron #{cron_token}",
+            schedule: "*/10 * * * *",
+            enabled: true,
+            agent_id: "support-cron-agent-#{cron_token}",
+            session_key: cron_session_key,
+            prompt: cron_prompt,
+            memory_file: cron_memory_file,
+            timezone: "UTC",
+            jitter_sec: 5,
+            timeout_ms: 60_000,
+            created_at_ms: cron_now - 1_000,
+            updated_at_ms: cron_now,
+            last_run_at_ms: cron_now + 1_000,
+            next_run_at_ms: cron_now + 2_000,
+            meta: %{private_key: "private support meta"}
+          }),
+          cron_now
+        ]
+      )
 
-    LemonCore.Store.put(:cron_runs, cron_run_id, %{
-      id: cron_run_id,
-      job_id: cron_job_id,
-      run_id: "router_#{cron_run_id}",
-      status: :failed,
-      started_at_ms: 5_000,
-      completed_at_ms: 6_000,
-      duration_ms: 1_000,
-      triggered_by: :manual,
-      output: cron_output,
-      error: cron_error,
-      suppressed: false,
-      meta: %{agent_id: "support-cron-agent-#{cron_token}", session_key: cron_session_key}
-    })
+    :ok =
+      LemonRuntime.DB.exec(
+        """
+        INSERT INTO cron_runs (run_id, job_id, status, started_at_ms, retry_due_at_ms, run_json)
+        VALUES (?1, ?2, 'failed', ?3, NULL, ?4)
+        """,
+        [
+          cron_run_id,
+          cron_job_id,
+          cron_now + 3_000,
+          LemonRuntime.DB.encode_json!(%{
+            id: cron_run_id,
+            job_id: cron_job_id,
+            run_id: "router_#{cron_run_id}",
+            status: :failed,
+            started_at_ms: cron_now + 3_000,
+            completed_at_ms: cron_now + 4_000,
+            duration_ms: 1_000,
+            triggered_by: :manual,
+            output: cron_output,
+            error: cron_error,
+            suppressed: false,
+            meta: %{agent_id: "support-cron-agent-#{cron_token}", session_key: cron_session_key}
+          })
+        ]
+      )
 
     LemonAgent.UsageStore.put_summary(:current, %{
       total_cost: 0.42,

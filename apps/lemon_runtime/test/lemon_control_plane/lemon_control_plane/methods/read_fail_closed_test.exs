@@ -103,33 +103,39 @@ defmodule LemonControlPlane.Methods.ReadFailClosedTest do
   end
 
   test "cron.status reports unknown counts and names unreadable sections" do
-    assert {:ok, status} = CronStatus.handle(%{}, @ctx)
+    with_unregistered(LemonRuntime.DB, fn ->
+      assert {:ok, status} = CronStatus.handle(%{}, @ctx)
 
-    assert status["enabled"] == true
-    assert status["unavailable"] == ["runs", "audit"]
+      assert status["enabled"] == true
+      assert status["unavailable"] == ["runs", "audit"]
 
-    for key <- ~w(activeRunCount recentRunCount failedRunCount suppressedSlotCount) do
-      assert is_nil(status[key]), "#{key} must be unknown, not zero"
-      assert is_nil(status["summary"][key])
-    end
+      for key <- ~w(activeRunCount recentRunCount failedRunCount suppressedSlotCount) do
+        assert is_nil(status[key]), "#{key} must be unknown, not zero"
+        assert is_nil(status["summary"][key])
+      end
+    end)
   end
 
   test "cron.status reports enabled: nil when the job list cannot be read" do
-    with_unregistered(LemonAutomation.CronManager, fn ->
-      assert {:ok, status} = CronStatus.handle(%{}, @ctx)
+    with_unregistered(LemonRuntime.DB, fn ->
+      with_unregistered(LemonAutomation.CronManager, fn ->
+        assert {:ok, status} = CronStatus.handle(%{}, @ctx)
 
-      assert is_nil(status["enabled"])
-      assert is_nil(status["summary"]["enabled"])
-      assert is_nil(status["jobCount"])
-      assert "jobs" in status["unavailable"]
+        assert is_nil(status["enabled"])
+        assert is_nil(status["summary"]["enabled"])
+        assert is_nil(status["jobCount"])
+        assert "jobs" in status["unavailable"]
+      end)
     end)
   end
 
   test "ACP session listing and lookup fail closed instead of listing nothing" do
-    assert {:error, -32_603, "session store unavailable"} = ACP.list_sessions(%{}, [])
+    with_unregistered(LemonRuntime.DB, fn ->
+      assert {:error, -32_603, "session store unavailable"} = ACP.list_sessions(%{}, [])
 
-    assert {:error, -32_603, "session store unavailable"} =
-             ACP.close_session(%{"sessionId" => "acp-session-unreadable"})
+      assert {:error, -32_603, "session store unavailable"} =
+               ACP.close_session(%{"sessionId" => "acp-session-unreadable"})
+    end)
   end
 
   test "A2A task reads fail closed instead of reporting an unknown task" do
@@ -154,9 +160,11 @@ defmodule LemonControlPlane.Methods.ReadFailClosedTest do
 
   defp session_key, do: "agent:fail-closed:#{System.unique_integer([:positive])}"
 
-  # Store faults are installed by `setup`; RunHistoryStore is its own SQLite
-  # owner, so it is detached from its name while the read runs.
-  defp with_fault(:store, fun), do: fun.()
+  # Store faults are installed by `setup`; `LemonRuntime.DB` is also detached so
+  # handlers backed by the relational SQLite store cannot read either.
+  # RunHistoryStore is its own SQLite owner, so it is detached from its name
+  # while the read runs.
+  defp with_fault(:store, fun), do: with_unregistered(LemonRuntime.DB, fun)
 
   defp with_fault(:run_history, fun) do
     restore_store()

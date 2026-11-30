@@ -81,7 +81,7 @@ defmodule LemonChannels.OutboxAdapterContractTest do
   end
 
   test "every built-in adapter is covered by this contract" do
-    {:ok, modules} = :application.get_key(:lemon_channels, :modules)
+    {:ok, modules} = :application.get_key(:lemon_runtime, :modules)
 
     plugins =
       Enum.filter(modules, fn module ->
