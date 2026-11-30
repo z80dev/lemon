@@ -5,7 +5,7 @@ defmodule LemonChannels.Telegram.OffsetStore do
 
   @spec get(term(), term()) :: integer() | nil
   def get(account_id, token) do
-    if db_available?() do
+    if DB.available?() do
       case DB.query_one(
              "SELECT offset_val FROM telegram_offsets WHERE account_id = ?1",
              [key(account_id, token)]
@@ -24,7 +24,7 @@ defmodule LemonChannels.Telegram.OffsetStore do
 
   @spec put(term(), term(), integer()) :: :ok
   def put(account_id, token, offset) when is_integer(offset) do
-    if db_available?() do
+    if DB.available?() do
       now = System.system_time(:millisecond)
 
       _ =
@@ -45,10 +45,6 @@ defmodule LemonChannels.Telegram.OffsetStore do
     _ -> :ok
   catch
     :exit, _ -> :ok
-  end
-
-  defp db_available? do
-    Code.ensure_loaded?(DB) and is_pid(Process.whereis(DB))
   end
 
   defp key(account_id, token) do

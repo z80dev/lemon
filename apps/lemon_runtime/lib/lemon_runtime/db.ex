@@ -16,6 +16,7 @@ defmodule LemonRuntime.DB do
   """
 
   alias LemonCore.Paths
+  alias LemonCore.RuntimeCache
   alias LemonCore.Sqlite
   alias LemonCore.Sqlite.Server
   alias LemonRuntime.DB.Migrations
@@ -199,6 +200,51 @@ defmodule LemonRuntime.DB do
   @spec run_sweeps(server()) :: :ok | {:error, :read_only | :runtime_owned}
   def run_sweeps(server \\ __MODULE__), do: Server.run_sweeps(server)
 
+  @doc "Reports whether `server` is registered and running."
+  @spec available?(server()) :: boolean()
+  def available?(server \\ __MODULE__) do
+    not is_nil(GenServer.whereis(server))
+  rescue
+    _ -> false
+  end
+
+  @doc "Reports whether `server` is running and currently accepts writes."
+  @spec writable?(server()) :: boolean()
+  def writable?(server \\ __MODULE__) do
+    available?(server) and Server.write_access(server) == :ok
+  catch
+    :exit, _ -> false
+  end
+
+  @doc """
+  Registers sweep `id` on `server` once per server process.
+
+  Registration is cached in `LemonCore.RuntimeCache`, so hot paths may call this
+  on every operation. Failures are ignored: a missing sweep only delays expiry.
+  """
+  @spec ensure_sweep(server(), term(), Server.sweep_fun()) :: :ok
+  def ensure_sweep(server, id, fun) do
+    with pid when is_pid(pid) <- GenServer.whereis(server) do
+      cache_key = {:lemon_db_sweep, pid, id}
+
+      if cache_get(cache_key) != true do
+        _ = Server.register_sweep(server, id, fun)
+        cache_put(cache_key, true)
+      end
+    end
+
+    :ok
+  rescue
+    _ -> :ok
+  catch
+    :exit, _ -> :ok
+  end
+
+  @doc "`ensure_sweep/3` for a `sweep_expired/3` job over `table`."
+  @spec ensure_expiry_sweep(server(), term(), String.t()) :: :ok
+  def ensure_expiry_sweep(server, id, table) when is_binary(table),
+    do: ensure_sweep(server, id, &sweep_expired(&1, table, &2))
+
   @doc "Deletes expired rows from `table` (`expires_at_ms IS NOT NULL AND expires_at_ms < now_ms`)."
   @spec sweep_expired(Sqlite.conn(), String.t(), integer()) ::
           {:ok, non_neg_integer()} | {:error, term()}
@@ -262,6 +308,19 @@ defmodule LemonRuntime.DB do
       :ok -> :ok
       {:error, reason} -> raise "LemonRuntime.DB.truncate_tables!/2 failed: #{inspect(reason)}"
     end
+  end
+
+  # RuntimeCache raises ArgumentError when its table is absent (e.g. lemon_core stopped).
+  defp cache_get(key) do
+    RuntimeCache.get(key)
+  rescue
+    ArgumentError -> nil
+  end
+
+  defp cache_put(key, value) do
+    RuntimeCache.put(key, value)
+  rescue
+    ArgumentError -> :ok
   end
 
   defp resolve_env_or_default_path do

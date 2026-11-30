@@ -54,6 +54,34 @@ defmodule CodingAgent.RuntimeTables do
   @doc false
   def delete(key), do: GenServer.call(__MODULE__, {:delete, key})
 
+  @doc """
+  Reports whether a store owning `table` was alive before an unclean stop.
+
+  The marker survives the store's own restart, so a crash-restarted store can
+  reclaim its persisted rows as-is instead of renormalizing them.
+  """
+  def store_alive?(table) do
+    available?() and :ets.member(@cache_table, {:store_alive, table})
+  rescue
+    ArgumentError -> false
+  end
+
+  @doc false
+  def mark_store_alive(table) do
+    if available?(), do: fetch({:store_alive, table}, fn -> true end)
+    :ok
+  catch
+    :exit, _ -> :ok
+  end
+
+  @doc false
+  def clear_store_alive(table) do
+    if available?(), do: delete({:store_alive, table})
+    :ok
+  catch
+    :exit, _ -> :ok
+  end
+
   @impl true
   def init(opts) do
     Enum.each(Keyword.get(opts, :tables, @tables), &new_table/1)

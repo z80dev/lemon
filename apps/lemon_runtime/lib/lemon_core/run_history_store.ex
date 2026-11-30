@@ -29,6 +29,7 @@ defmodule LemonCore.RunHistoryStore do
   alias LemonCore.Sqlite.Server, as: SqliteServer
   alias LemonRuntime.{CoreDB, DB}
   alias LemonRuntime.DB.Migrations
+  alias LemonRuntime.DB.Safe, as: SafeDB
 
   @default_retention_ms 7 * 24 * 60 * 60 * 1000
   @default_max_per_session 50

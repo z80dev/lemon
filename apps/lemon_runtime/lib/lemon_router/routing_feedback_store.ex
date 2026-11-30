@@ -18,6 +18,7 @@ defmodule LemonRouter.RoutingFeedbackStore do
   alias LemonCore.Sqlite.Server, as: SqliteServer
   alias LemonRuntime.{CoreDB, DB}
   alias LemonRuntime.DB.Migrations
+  alias LemonRuntime.DB.Safe, as: SafeDB
 
   @default_min_sample_size 5
   @default_min_success_rate 0.75
