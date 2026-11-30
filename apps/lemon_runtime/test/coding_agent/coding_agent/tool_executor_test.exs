@@ -89,15 +89,19 @@ defmodule CodingAgent.ToolExecutorTest do
         |> String.slice(0, 16)
 
       # Pre-approve the tool globally (using hashed action key)
-      key = {"bash", action_hash}
-
       assert :ok =
-               LemonCore.Store.put_new(:exec_approvals_policy, key, %{
+               LemonCore.ExecApprovalStore.put_global_policy("bash", action_hash, %{
                  approved: true,
                  approved_at_ms: System.system_time(:millisecond)
                })
 
-      on_exit(fn -> assert :ok = LemonCore.Store.delete(:exec_approvals_policy, key) end)
+      on_exit(fn ->
+        _ =
+          LemonRuntime.CoreDB.exec(
+            "DELETE FROM exec_approval_policies WHERE scope_kind = 'global' AND tool = ?1 AND action_hash = ?2",
+            ["bash", action_hash]
+          )
+      end)
 
       context = %{
         run_id: "test-run",

@@ -1099,6 +1099,14 @@ defmodule CodingAgent.ProcessSession do
     end
   end
 
+  @doc false
+  def validate_output_limits(opts) do
+    case output_limits(opts) do
+      {:ok, _limits} -> :ok
+      {:error, _} = error -> error
+    end
+  end
+
   defp output_limits(opts) do
     configured = Application.get_env(:coding_agent, :process_output, [])
 

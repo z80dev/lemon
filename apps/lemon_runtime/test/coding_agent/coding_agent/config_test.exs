@@ -270,6 +270,19 @@ defmodule CodingAgent.ConfigTest do
 
       assert result == "------"
     end
+
+    test "bounds very long paths under POSIX filename limits while staying collision-resistant" do
+      base = "/Users/example/" <> String.duplicate("very-long-segment/", 18)
+      encoded_a = Config.encode_cwd(base <> "alpha")
+      encoded_b = Config.encode_cwd(base <> "beta")
+
+      assert byte_size(encoded_a) <= 240
+      assert byte_size(encoded_b) <= 240
+      assert String.starts_with?(encoded_a, "--")
+      assert String.ends_with?(encoded_a, "--")
+      assert encoded_a == Config.encode_cwd(base <> "alpha")
+      refute encoded_a == encoded_b
+    end
   end
 
   describe "decode_cwd/1" do

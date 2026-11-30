@@ -380,8 +380,10 @@ defmodule CodingAgent.TaskRuntime.Child do
 
   def handle_event(:state_timeout, :park, :idle, data) do
     stop_child(data)
+    data = detach_session(data)
+    TaskRuntime.publish(data.id, projection(%{data | phase: :parked}))
     TaskStore.set_agent_state(data.id, :parked)
-    next(:parked, detach_session(data))
+    next(:parked, data)
   end
 
   def handle_event(:state_timeout, :force_cancel, :cancelling, data) do
@@ -505,12 +507,17 @@ defmodule CodingAgent.TaskRuntime.Child do
   end
 
   defp session_down(phase, data) do
+    data = detach_session(data)
+
     phase =
       case phase do
         :running ->
           :dead
 
         idle when idle in [:idle, :parked] ->
+          # Publish the detached session before persisting `:parked` so
+          # observers never see `status: :parked` alongside a dead session pid.
+          TaskRuntime.publish(data.id, projection(%{data | phase: :parked}))
           TaskStore.set_agent_state(data.id, :parked)
           :parked
 
@@ -518,7 +525,7 @@ defmodule CodingAgent.TaskRuntime.Child do
           other
       end
 
-    next(phase, detach_session(data))
+    next(phase, data)
   end
 
   defp parent_down(phase, data) do

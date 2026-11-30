@@ -3,7 +3,7 @@ defmodule LemonOmp.Worktree do
   Git worktrees created and owned by Lemon, never caller-supplied paths.
 
   Validation is read-only. Each invocation branches from the validated HEAD;
-  cleanup is conservative, bounded to two seconds, and never uses force.
+  cleanup is conservative, bounded to five seconds, and never uses force.
 
   Every read (validation, the session-discovery inventory and its reflog
   lookups, and cleanup's dirty and commit counts) runs through
@@ -16,7 +16,7 @@ defmodule LemonOmp.Worktree do
   alias LemonCore.SafeGit
 
   @command_timeout 5_000
-  @cleanup_timeout 2_000
+  @cleanup_timeout 5_000
 
   def validate(_cwd, isolate) when isolate in [nil, false], do: {:ok, nil}
 

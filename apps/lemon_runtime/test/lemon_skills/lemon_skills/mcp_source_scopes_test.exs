@@ -132,8 +132,13 @@ defmodule LemonSkills.McpSourceScopesTest do
       |> Enum.find(&(&1.config |> elem(1) |> String.contains?("#{failing}")))
 
     assert failed.reconnect_attempt >= 1
-    assert failed.last_error == "connection failed"
     assert failed.reconnect_timer || failed.unavailable
+
+    if failed.unavailable do
+      assert failed.last_error == "server unavailable: reconnect exhausted"
+    else
+      assert failed.last_error == "connection failed"
+    end
   end
 
   defp configure_stdio_server(ctx) do

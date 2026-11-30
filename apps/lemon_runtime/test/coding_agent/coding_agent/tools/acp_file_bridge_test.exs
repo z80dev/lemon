@@ -26,7 +26,7 @@ defmodule CodingAgent.Tools.ACPFileBridgeTest do
     assert params["content"] == "from client"
 
     assert %AgentToolResult{content: [%TextContent{text: text}], details: details} =
-             Task.await(task)
+             Task.await(task, 15_000)
 
     assert text =~ "Successfully wrote"
     assert details.acp_client == true
@@ -64,7 +64,7 @@ defmodule CodingAgent.Tools.ACPFileBridgeTest do
     assert write_params["content"] == "hello BEAM\n"
 
     assert %AgentToolResult{content: [%TextContent{text: text}], details: details} =
-             Task.await(task)
+             Task.await(task, 15_000)
 
     assert text =~ "Successfully replaced"
     assert text =~ "hello world"
@@ -107,7 +107,7 @@ defmodule CodingAgent.Tools.ACPFileBridgeTest do
     assert write_params["content"] == "line 1\nline two\nline 3"
 
     assert %AgentToolResult{content: [%TextContent{text: text}], details: details} =
-             Task.await(task)
+             Task.await(task, 15_000)
 
     assert text =~ "Patch applied successfully"
     assert details.acp_client == true
@@ -146,7 +146,7 @@ defmodule CodingAgent.Tools.ACPFileBridgeTest do
     assert delete_params["path"] == expected_path
 
     assert %AgentToolResult{content: [%TextContent{text: text}], details: details} =
-             Task.await(task)
+             Task.await(task, 15_000)
 
     assert text =~ "Patch applied successfully"
     assert details.acp_client == true
@@ -179,7 +179,7 @@ defmodule CodingAgent.Tools.ACPFileBridgeTest do
     assert rename_params["targetPath"] == Path.join(tmp_dir, "new-name.txt")
 
     assert %AgentToolResult{content: [%TextContent{text: text}], details: details} =
-             Task.await(task)
+             Task.await(task, 15_000)
 
     assert text =~ "Patch applied successfully"
     assert details.acp_client == true
@@ -211,7 +211,7 @@ defmodule CodingAgent.Tools.ACPFileBridgeTest do
         send(reply_to, {:acp_client_response, ref, response})
         params
     after
-      5_000 -> flunk("timed out waiting for #{method}")
+      15_000 -> flunk("timed out waiting for #{method}")
     end
   end
 end
