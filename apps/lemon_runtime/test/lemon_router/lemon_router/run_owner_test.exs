@@ -35,12 +35,13 @@ defmodule LemonRouter.RunOwnerTest do
     root = Path.expand("../../../../..", __DIR__)
 
     writers =
-      for app <- ["lemon_router", "lemon_gateway"],
-          file <- Path.wildcard(Path.join([root, "apps", app, "lib", "**", "*.ex"])),
+      for area <- ["lemon_router", "lemon_gateway"],
+          file <-
+            Path.wildcard(Path.join([root, "apps", "lemon_runtime", "lib", area, "**", "*.ex"])),
           File.read!(file) =~ "RunStore.finalize(",
           do: Path.relative_to(file, root)
 
-    assert writers == ["apps/lemon_router/lib/lemon_router/run_completion.ex"]
+    assert writers == ["apps/lemon_runtime/lib/lemon_router/run_completion.ex"]
   end
 
   test "an executed run has one owner, which is its only terminal writer" do

@@ -119,9 +119,7 @@ Call-site migration to `LemonCore.Env.get/2` is out of scope for this pass and i
 
 | Env Var | Type | Default | Secret | Apps | Description |
 |---|---|---|---|---|---|
-| `LEMON_A2A_HOST` | string | _(none)_ |  | `lemon_control_plane` | Host address for the A2A peer listener. |
 | `LEMON_A2A_MAX_CONTEXT_TURNS` | integer | _(none)_ |  | `lemon_control_plane` | Maximum accepted inbound turns per A2A context. |
-| `LEMON_A2A_PORT` | integer | _(none)_ |  | `lemon_control_plane` | Port for the A2A peer listener. |
 | `LEMON_A2A_PUBLIC_URL` | string | _(none)_ |  | `lemon_control_plane` | Public A2A JSON-RPC URL advertised in Lemon's Agent Card. |
 | `LEMON_A2A_RATE_LIMIT_PER_MINUTE` | integer | _(none)_ |  | `lemon_control_plane` | Per-peer A2A JSON-RPC request limit per minute. |
 | `LEMON_A2A_REPLY_TIMEOUT_MS` | integer | _(none)_ |  | `lemon_control_plane` | Maximum synchronous wait for an A2A peer run. |
@@ -131,12 +129,11 @@ Call-site migration to `LemonCore.Env.get/2` is out of scope for this pass and i
 | `LEMON_CONTROL_PLANE_BIND_IP` | string | `127.0.0.1` |  | `lemon_control_plane` | Control-plane bind address; non-loopback requires an operator token and disables tokenless compatibility. |
 | `LEMON_CONTROL_PLANE_OPERATOR_TOKEN` | string | _(none)_ | yes | `lemon_control_plane` | Shared operator credential required by control-plane WebSocket operator connections. |
 | `LEMON_CONTROL_PLANE_PORT` | integer | _(none)_ |  | `lemon_control_plane` | Port the control-plane HTTP server listens on. |
-| `LEMON_GATEWAY_ENABLE_A2A` | boolean | `false` |  | `lemon_control_plane` | Enable the A2A peer listener. |
-| `LEMON_GATEWAY_HEALTH_PORT` | integer | _(none)_ |  | `lemon_gateway` | Port the gateway health-check endpoint listens on. |
-| `LEMON_ROUTER_HEALTH_PORT` | integer | _(none)_ |  | `lemon_router` | Port the router health-check endpoint listens on. |
-| `LEMON_WEB_BIND_IP` | string | `127.0.0.1` |  | `lemon_web` | LemonWeb bind address; non-loopback requires an operator token and TLS should terminate in front. |
+| `LEMON_GATEWAY_ENABLE_A2A` | boolean | `false` |  | `lemon_control_plane` | Enable the A2A peer surface on the unified External Ingress listener. |
+| `LEMON_INGRESS_BIND_IP` | string | `127.0.0.1` |  | `lemon_control_plane` | Bind address for the unified External Ingress listener. |
+| `LEMON_INGRESS_ENABLED` | boolean | `false` |  | `lemon_control_plane` | Enable the unified External Ingress HTTP/WebSocket listener (default off). |
+| `LEMON_INGRESS_PORT` | integer | `4090` |  | `lemon_control_plane` | Port for the unified External Ingress listener. |
 | `LEMON_WEB_HOST` | string | `localhost` |  | `lemon_web` | Public hostname for the LemonWeb prod endpoint. |
-| `LEMON_WEB_PORT` | integer | `4080` |  | `lemon_web` | Port LemonWeb listens on. |
 | `LEMON_WEB_SECRET_KEY_BASE` | string | _(none)_ | yes | `lemon_web` | Per-install Phoenix secret_key_base for LemonWeb (also derives the LiveView signing salt); launchers generate and persist it. |
 | `LEMON_WEB_SECURE_COOKIES` | boolean | `false` |  | `lemon_web` | Mark the LemonWeb session cookie Secure even over a plain-HTTP backend connection; set it when TLS terminates in front (forwarded headers are never trusted). Direct http:// access then cannot sign in. |
 | `LEMON_WEB_UPLOADS_DIR` | string | _(none)_ |  | `lemon_web` | Directory used for LemonWeb file uploads. |
@@ -166,8 +163,6 @@ Call-site migration to `LemonCore.Env.get/2` is out of scope for this pass and i
 
 | Env Var | Type | Default | Secret | Apps | Description |
 |---|---|---|---|---|---|
-| `LEMON_CONTROL_PLANE_NODE_BIND_IP` | string | `127.0.0.1` |  | `lemon_control_plane` | Node-only gateway bind address; accepts authenticated nodes and enrollment, never operators. |
-| `LEMON_CONTROL_PLANE_NODE_PORT` | integer | `4044` |  | `lemon_control_plane` | Node-only WebSocket gateway port; 0 disables the listener. |
 | `LEMON_CONTROL_PLANE_PUBLIC_WS_URL` | string | _(none)_ |  | `lemon_control_plane` | Reachable secure control-plane WebSocket URL embedded in node invitations; ws is allowed only for loopback. |
 | `LEMON_NODE_INSTALL_BASE_URL` | string | _(none)_ |  | `lemon_control_plane` | HTTPS operator-supported pinned node artifact base URL passed to the existing installer; never defaults to published artifacts. |
 | `LEMON_NODE_INSTALL_VERSION` | string | _(none)_ |  | `lemon_control_plane` | Exact operator-supported node artifact CalVer; requires an HTTPS node install base URL and actual feature checks. |
@@ -197,9 +192,7 @@ Call-site migration to `LemonCore.Env.get/2` is out of scope for this pass and i
 | Env Var | Type | Default | Secret | Apps | Description |
 |---|---|---|---|---|---|
 | `LEMON_SMS_INBOX_TTL_MS` | integer | _(none)_ |  | `lemon_gateway` | TTL (ms) for deduplicated inbound SMS message tracking. |
-| `LEMON_SMS_WEBHOOK_BIND` | string | _(none)_ |  | `lemon_gateway` | Bind address for the SMS webhook server. |
-| `LEMON_SMS_WEBHOOK_ENABLED` | boolean | _(none)_ |  | `lemon_gateway` | Whether the inbound SMS webhook server is enabled. |
-| `LEMON_SMS_WEBHOOK_PORT` | integer | _(none)_ |  | `lemon_gateway` | Port the SMS webhook server listens on. |
+| `LEMON_SMS_WEBHOOK_ENABLED` | boolean | _(none)_ |  | `lemon_gateway` | Whether the inbound SMS webhook surface is enabled. |
 | `TWILIO_ACCOUNT_SID` | string | _(none)_ | yes | `lemon_gateway` | Twilio account SID (ecosystem-standard name, grandfathered). |
 | `TWILIO_AUTH_TOKEN` | string | _(none)_ | yes | `lemon_gateway` | Twilio auth token (ecosystem-standard name, grandfathered). |
 | `TWILIO_INBOX_NUMBER` | string | _(none)_ |  | `lemon_gateway` | Twilio inbox phone number used for inbound SMS routing. |

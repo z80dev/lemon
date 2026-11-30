@@ -50,10 +50,9 @@ defmodule LemonCore.Release.SmokeTest do
   end
 
   describe "runtime modules" do
-    test "Env resolves valid control and web port boundaries" do
+    test "Env resolves valid control port boundaries" do
       env = Env.resolve()
       assert env.control_port in 1..65_535
-      assert env.web_port in 1..65_535
     end
   end
 

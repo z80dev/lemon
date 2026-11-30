@@ -1070,12 +1070,12 @@ defmodule LemonAutomation.CronStore do
   @doc false
   @spec set_fault_hook((term() -> nil | term()) | nil) :: :ok
   def set_fault_hook(nil) do
-    :persistent_term.erase(@fault_hook_key)
+    LemonCore.RuntimeCache.put(@fault_hook_key, nil)
     :ok
   end
 
   def set_fault_hook(fun) when is_function(fun, 1) do
-    :persistent_term.put(@fault_hook_key, fun)
+    LemonCore.RuntimeCache.put(@fault_hook_key, fun)
     :ok
   end
 
@@ -1084,7 +1084,7 @@ defmodule LemonAutomation.CronStore do
   # ============================================================================
 
   defp check_fault(op) do
-    case :persistent_term.get(@fault_hook_key, nil) do
+    case LemonCore.RuntimeCache.get(@fault_hook_key, nil) do
       nil ->
         :ok
 

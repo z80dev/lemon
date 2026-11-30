@@ -11,7 +11,7 @@ defmodule LemonCore.RawProcessArchitectureTest do
   @allowlist %{
     "apps/lemon_runtime/lib/coding_agent/eval/bridge.ex" =>
       {1, "Lock-lifetime guardian kills a tool when its eval lock owner dies, including :kill."},
-    "apps/lemon_runtime/lib/coding_agent/execution_node/worker.ex" =>
+    "apps/lemon_runtime/lib/coding_agent/execution_node/worker/services.ex" =>
       {1, "Cancellation reaper must finish the abort grace and force-kill after worker teardown."},
     "apps/lemon_runtime/lib/coding_agent/executor/remote_session_runner.ex" =>
       {1, "Approval guardian outlives both owners to cancel a row only after waiter death."},

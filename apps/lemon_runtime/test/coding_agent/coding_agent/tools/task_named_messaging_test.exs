@@ -6,7 +6,6 @@ defmodule CodingAgent.Tools.TaskNamedMessagingTest do
   alias CodingAgent.Tools.Task.Messaging
   alias LemonAgent.AbortSignal
   alias LemonAgent.Types.AgentToolResult
-  alias LemonRouter.AgentMessaging
 
   # A stateful runtime boundary: admission is sender-scoped, fixed IDs reserve
   # one intent, and status reads reconcile it without dispatching another turn.

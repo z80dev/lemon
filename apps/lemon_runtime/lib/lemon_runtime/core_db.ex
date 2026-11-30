@@ -10,14 +10,14 @@ defmodule LemonRuntime.CoreDB do
   @doc false
   @spec put_test_hook((atom(), map() -> term())) :: :ok
   def put_test_hook(fun) when is_function(fun, 2) do
-    :persistent_term.put(@test_hook_key, fun)
+    LemonCore.RuntimeCache.put(@test_hook_key, fun)
     :ok
   end
 
   @doc false
   @spec clear_test_hook() :: :ok
   def clear_test_hook do
-    :persistent_term.erase(@test_hook_key)
+    LemonCore.RuntimeCache.put(@test_hook_key, nil)
     :ok
   end
 
@@ -598,7 +598,7 @@ defmodule LemonRuntime.CoreDB do
   # ── Safe GenServer error normalization ───────────────────────────────────
 
   defp run_with_hook(op, meta, kind, exec_fun) do
-    case :persistent_term.get(@test_hook_key, nil) do
+    case LemonCore.RuntimeCache.get(@test_hook_key, nil) do
       nil ->
         exec_fun.(nil)
 

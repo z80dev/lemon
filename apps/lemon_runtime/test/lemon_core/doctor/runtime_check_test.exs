@@ -19,7 +19,7 @@ defmodule LemonCore.Doctor.RuntimeCheckTest do
     body = ~s({"ok":false,"profile":"runtime_full","missing":["lemon_automation"]})
     {port, server} = serve_once("HTTP/1.1 503 Service Unavailable", body)
 
-    checks = Runtime.run(env: %LemonCore.Runtime.Env{control_port: port, web_port: port})
+    checks = Runtime.run(env: %LemonCore.Runtime.Env{control_port: port})
     Task.await(server)
     by_name = Map.new(checks, &{&1.name, &1})
 

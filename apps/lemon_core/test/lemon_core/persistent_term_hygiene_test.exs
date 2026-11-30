@@ -20,6 +20,7 @@ defmodule LemonCore.PersistentTermHygieneTest do
     "apps/lemon_runtime/lib/lemon_browser/registry.ex" => [:put_runtime],
     "apps/lemon_runtime/lib/lemon_channels/registry.ex" => [:init, :publish_plugins],
     "apps/lemon_runtime/lib/lemon_channels/inbound_http/routes.ex" => [:init, :handle_call],
+    "apps/lemon_runtime/lib/lemon_control_plane/http/web_mount.ex" => [:register],
     "apps/lemon_runtime/lib/lemon_gateway/transport_registry.ex" => [:init],
     "apps/lemon_core/lib/lemon_core/config_cache.ex" => [:init],
     "apps/lemon_core/lib/lemon_core/bus.ex" => [:child_spec_for_backend],

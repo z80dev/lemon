@@ -561,7 +561,7 @@
     },
     {
       "id": "codex-local-tool-grammar",
-      "path": "apps/coding_agent/priv/tool_dialects/apply_patch.lark",
+      "path": "apps/lemon_runtime/priv/tool_dialects/apply_patch.lark",
       "sources": ["codex-tool-grammar"],
       "selector": "(?s)\\A.*\\Z",
       "sha256": "d6367f4826ed608c424b0a308f3d6163527df63c22513d089b91863552f8bfeb",
