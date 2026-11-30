@@ -224,7 +224,7 @@ defmodule CodingAgent.ExtensionLifecycleTest do
       operator_root = Path.dirname(LemonCore.Paths.global_config())
 
       assert ExtensionLifecycle.extension_paths(%{extension_paths: ["exts"]}) == [
-               Path.join(operator_root, "exts")
+               Path.expand("exts", operator_root)
              ]
     end
   end

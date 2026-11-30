@@ -34,7 +34,7 @@ defmodule LemonOmp.Session do
   cannot leave a configuration continuation issuing more commands.
   """
 
-  use GenServer, restart: :temporary, shutdown: 5_000
+  use GenServer, restart: :temporary, shutdown: 10_000
 
   @impl true
   def format_status(status) do

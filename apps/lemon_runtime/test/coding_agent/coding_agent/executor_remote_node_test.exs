@@ -425,8 +425,7 @@ defmodule CodingAgent.ExecutorRemoteNodeTest do
     :ok = ExecApprovalStore.put_global_policy("computer", seeded_hash, grant)
 
     on_exit(fn ->
-      LemonCore.Store.delete(:exec_approvals_policy, {"computer", seeded_hash})
-      LemonCore.Store.delete(:exec_approvals_policy, {"computer", fresh_hash})
+      ExecApprovalStore.clear_for_test()
     end)
 
     assert :ok =
@@ -475,9 +474,10 @@ defmodule CodingAgent.ExecutorRemoteNodeTest do
     assert ExecApprovalStore.get_global_policy("computer", fresh_hash) == nil
 
     refute Enum.any?(
-             LemonCore.Store.list(:exec_approvals_policy_session) ++
-               LemonCore.Store.list(:exec_approvals_policy_agent),
-             fn {{_scope, tool, hash}, _} -> tool == "computer" and hash == fresh_hash end
+             ExecApprovalStore.list_grants_for_test(),
+             fn {{kind, _scope, tool, hash}, _} ->
+               kind in ["session", "agent"] and tool == "computer" and hash == fresh_hash
+             end
            )
 
     assert :ok =
@@ -517,37 +517,40 @@ defmodule CodingAgent.ExecutorRemoteNodeTest do
       payload: %{pending: %{id: controller_id}}
     }
 
-    # Hold the real store on the controller's completion CAS past the timeout.
-    store = Process.whereis(LemonCore.Store)
+    # Hold the real SQLite store on the controller's completion CAS past the timeout.
     parent = self()
     ref = make_ref()
+    armed = :atomics.new(1, [])
+    :atomics.put(armed, 1, 1)
 
-    hook = fn
-      :armed,
-      {:in,
-       {:"$gen_call", _from,
-        {:generic_compare_and_swap, :exec_approvals_pending, ^controller_id, %{resolution: _}, _}}},
-      _proc ->
-        send(parent, {ref, :stalled, self()})
+    LemonRuntime.CoreDB.put_test_hook(fn
+      :transaction,
+      %{
+        table: :exec_approvals_pending,
+        op: :cas,
+        expected: %{resolution: %{outcome: :resolving}}
+      } ->
+        if :atomics.compare_exchange(armed, 1, 1, 0) == :ok do
+          {:in_db,
+           fn _conn ->
+             send(parent, {ref, :stalled, self()})
 
-        receive do
-          {^ref, :release} -> :done
-        after
-          15_000 -> :done
+             receive do
+               {^ref, :release} -> :ok
+             after
+               15_000 -> :ok
+             end
+           end}
+        else
+          :passthrough
         end
 
-      state, _event, _proc ->
-        state
-    end
-
-    :ok = :sys.install(store, {hook, :armed})
+      _op, _meta ->
+        :passthrough
+    end)
 
     on_exit(fn ->
-      try do
-        :sys.remove(store, hook, 20_000)
-      catch
-        :exit, _ -> :ok
-      end
+      LemonRuntime.CoreDB.clear_test_hook()
     end)
 
     resolver =

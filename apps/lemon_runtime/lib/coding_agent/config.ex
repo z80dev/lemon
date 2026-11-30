@@ -216,6 +216,8 @@ defmodule CodingAgent.Config do
       iex> CodingAgent.Config.encode_cwd("/")
       "------"
   """
+  @max_encoded_cwd_bytes 240
+
   @spec encode_cwd(String.t()) :: String.t()
   def encode_cwd(cwd) do
     encoded =
@@ -224,8 +226,33 @@ defmodule CodingAgent.Config do
       |> String.replace(~r{[/\\:]+}, "-")
 
     encoded = if encoded == "", do: "--", else: encoded
+    full = "--#{encoded}--"
 
-    "--#{encoded}--"
+    if byte_size(full) <= @max_encoded_cwd_bytes do
+      full
+    else
+      digest = :crypto.hash(:sha256, cwd) |> Base.encode16(case: :lower) |> binary_part(0, 16)
+      max_prefix = @max_encoded_cwd_bytes - byte_size("----") - byte_size(digest) - 1
+      prefix = truncate_utf8_bytes(encoded, max_prefix)
+      "--#{prefix}-#{digest}--"
+    end
+  end
+
+  defp truncate_utf8_bytes(str, max_bytes) do
+    str
+    |> String.graphemes()
+    |> Enum.reduce_while({[], 0}, fn grapheme, {acc, size} ->
+      gsize = byte_size(grapheme)
+
+      if size + gsize <= max_bytes do
+        {:cont, {[grapheme | acc], size + gsize}}
+      else
+        {:halt, {acc, size}}
+      end
+    end)
+    |> elem(0)
+    |> Enum.reverse()
+    |> IO.iodata_to_binary()
   end
 
   @doc """

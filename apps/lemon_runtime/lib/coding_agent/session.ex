@@ -39,6 +39,7 @@ defmodule CodingAgent.Session do
   # work after it, so a slow abort returns `:ok` or `{:error, :busy}` instead
   # of exiting the caller while the reset may still complete.
   @reset_call_timeout_ms @reset_abort_wait_ms + 10_000
+  @prompt_call_timeout_ms 15_000
   @todo_call_timeout_ms 30_000
 
   # Calls that report `{:error, :busy}` while a manual compaction/summary runs.
@@ -304,11 +305,17 @@ defmodule CodingAgent.Session do
 
   @doc "Send a user prompt to the session."
   @spec prompt(GenServer.server(), String.t(), keyword()) :: :ok | {:error, :busy}
-  def prompt(session, text, opts \\ []), do: GenServer.call(session, {:prompt, text, opts})
+  def prompt(session, text, opts \\ []),
+    do: GenServer.call(session, {:prompt, text, opts}, @prompt_call_timeout_ms)
 
   @doc "Subscribe and accept a prompt in one session operation. Returns `{:ok, subscription}`."
   def subscribe_prompt(session, text, prompt_opts \\ [], subscription_opts \\ []),
-    do: GenServer.call(session, {:subscribe_prompt, self(), text, prompt_opts, subscription_opts})
+    do:
+      GenServer.call(
+        session,
+        {:subscribe_prompt, self(), text, prompt_opts, subscription_opts},
+        @prompt_call_timeout_ms
+      )
 
   @doc "Inject a steering message to interrupt the agent mid-run."
   @spec steer(GenServer.server(), String.t(), keyword()) :: :ok | {:ok, map()} | {:error, term()}

@@ -122,9 +122,11 @@ defmodule CodingAgent.ProcessManager do
 
   defp admit_new_launch(backend, opts) do
     with :ok <- ensure_backend_available(backend),
-         :ok <- TerminalBackendPolicy.validate(backend) do
+         :ok <- TerminalBackendPolicy.validate(backend),
+         :ok <- ProcessSession.validate_output_limits(opts) do
       exec_with_lane_queue(opts)
     else
+      {:error, {:invalid_process_output_limit, _} = reason} -> reject_launch(opts, reason)
       {:error, reason} -> reject_launch(opts, backend_rejection(reason))
     end
   rescue
