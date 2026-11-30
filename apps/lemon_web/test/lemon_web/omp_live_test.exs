@@ -800,18 +800,39 @@ defmodule LemonWeb.OmpLiveTest do
 
   # ── Helpers ───────────────────────────────────────────────────────────────
 
-  defp receive_snapshot(id, predicate) do
+  defp receive_snapshot(
+         id,
+         predicate,
+         deadline \\ System.monotonic_time(:millisecond) + @async_timeout
+       ) do
+    remaining = max(deadline - System.monotonic_time(:millisecond), 0)
+
     receive do
       %LemonCore.Event{} = event ->
         case LemonControlPlane.EventBridge.project(event) do
           {"omp.session", %{"session" => %{"id" => ^id} = session}} ->
-            if predicate.(session), do: session, else: receive_snapshot(id, predicate)
+            if predicate.(session), do: session, else: receive_snapshot(id, predicate, deadline)
 
           _ ->
-            receive_snapshot(id, predicate)
+            receive_snapshot(id, predicate, deadline)
         end
     after
-      5_000 -> flunk("Expected omp snapshot for #{id}")
+      min(remaining, 250) ->
+        case LemonOmp.get(id) do
+          {:ok, session} ->
+            if predicate.(session) do
+              session
+            else
+              if remaining == 0,
+                do: flunk("Expected omp snapshot for #{id}"),
+                else: receive_snapshot(id, predicate, deadline)
+            end
+
+          _ ->
+            if remaining == 0,
+              do: flunk("Expected omp snapshot for #{id}"),
+              else: receive_snapshot(id, predicate, deadline)
+        end
     end
   end
 

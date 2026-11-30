@@ -4,7 +4,7 @@ defmodule LemonCli.SessionsCommandTest do
   import ExUnit.CaptureIO
 
   alias LemonCli.CLI
-  alias LemonCore.{RunStore, Store}
+  alias LemonCore.RunStore
   alias LemonControlPlane.SessionLifecycle
 
   setup do
@@ -398,7 +398,7 @@ defmodule LemonCli.SessionsCommandTest do
       row = SessionLifecycle.get(session_key)
 
       :ok =
-        Store.put(:sessions_index, session_key, %{
+        RunStore.put_session_index_for_test(session_key, %{
           session_key: session_key,
           agent_id: row.agent_id,
           origin: row.origin,

@@ -34,15 +34,34 @@ defmodule LemonCli.Onboarding.RuntimeOwnedOnboardingTest do
     System.put_env("LEMON_SECRETS_MASTER_KEY", Base.encode64(:crypto.strong_rand_bytes(32)))
     Application.put_env(:lemon_core, :secrets, key_providers: [:env])
 
-    # The controller's provider identity already exists in the shared store.
-    seed =
+    # The controller's provider identity already exists in the runtime DB,
+    # and the shared SQLite store file already exists for read-only defer.
+    previous_identity =
+      case LemonRuntime.CoreDB.query_one(
+             "SELECT identity_id, created_at_ms FROM provider_management_identities WHERE role = ?1",
+             ["controller"]
+           ) do
+        {:ok, [id, created_at_ms]} -> {id, created_at_ms}
+        _ -> nil
+      end
+
+    :ok =
+      LemonRuntime.CoreDB.exec(
+        """
+        INSERT INTO provider_management_identities (role, identity_id, created_at_ms)
+        VALUES (?1, ?2, ?3)
+        ON CONFLICT(role) DO UPDATE SET identity_id = excluded.identity_id
+        """,
+        ["controller", "controller:test-target", System.system_time(:millisecond)]
+      )
+
+    _seed =
       start_supervised!(
         {Store,
          name: :onboarding_seed, backend: Store.SqliteBackend, backend_opts: [path: database]},
         id: :seed
       )
 
-    :ok = Store.put(seed, :provider_management_identity, :controller, "controller:test-target")
     :ok = stop_supervised(:seed)
 
     lock = LemonCore.RuntimeOwner.lock_path(database)
@@ -77,6 +96,26 @@ defmodule LemonCli.Onboarding.RuntimeOwnedOnboardingTest do
       case client do
         {:ok, module} -> Application.put_env(:lemon_cli, :control_plane_client, module)
         :error -> Application.delete_env(:lemon_cli, :control_plane_client)
+      end
+
+      case previous_identity do
+        {id, created_at_ms} ->
+          LemonRuntime.CoreDB.exec(
+            """
+            INSERT INTO provider_management_identities (role, identity_id, created_at_ms)
+            VALUES (?1, ?2, ?3)
+            ON CONFLICT(role) DO UPDATE SET
+              identity_id = excluded.identity_id,
+              created_at_ms = excluded.created_at_ms
+            """,
+            ["controller", id, created_at_ms]
+          )
+
+        nil ->
+          LemonRuntime.CoreDB.exec(
+            "DELETE FROM provider_management_identities WHERE role = ?1",
+            ["controller"]
+          )
       end
 
       restart_store(store_config, override)

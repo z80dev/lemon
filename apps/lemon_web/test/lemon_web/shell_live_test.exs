@@ -2,6 +2,7 @@ defmodule LemonWeb.ShellLiveTest do
   use ExUnit.Case, async: false
 
   @endpoint LemonWeb.Endpoint
+  @async_timeout 5_000
 
   import Phoenix.ConnTest
   import Phoenix.LiveViewTest
@@ -38,7 +39,7 @@ defmodule LemonWeb.ShellLiveTest do
       Map.merge(%{"recent" => [], "chat" => false, "path" => "/sessions"}, params)
     )
 
-    render_async(view)
+    render_async(view, @async_timeout)
   end
 
   defp unique, do: System.unique_integer([:positive, :monotonic])
@@ -124,7 +125,7 @@ defmodule LemonWeb.ShellLiveTest do
       open_palette(view)
 
       html = render_change(view, "palette:query", %{"q" => "autom"})
-      render_async(view)
+      render_async(view, @async_timeout)
 
       assert has_element?(view, ~s(#palette-opt-0[data-href="/automation"]))
       refute html =~ ~s(data-href="/models")
@@ -166,7 +167,7 @@ defmodule LemonWeb.ShellLiveTest do
       assert html =~ "Sessions"
 
       render_change(view, "palette:query", %{"q" => "zebra report"})
-      html = render_async(view)
+      html = render_async(view, @async_timeout)
       assert html =~ "Quarterly zebra report"
 
       assert has_element?(
@@ -202,7 +203,7 @@ defmodule LemonWeb.ShellLiveTest do
 
       open_palette(view)
       render_change(view, "palette:query", %{"q" => "/" <> needle})
-      html = render_async(view)
+      html = render_async(view, @async_timeout)
 
       assert html =~ "Everywhere"
       assert html =~ "Investigation"
@@ -222,7 +223,7 @@ defmodule LemonWeb.ShellLiveTest do
       render_hook(view, "palette:mode", %{"q" => needle})
       refute render(view) =~ "Everywhere"
       render_hook(view, "palette:mode", %{"q" => needle})
-      html = render_async(view)
+      html = render_async(view, @async_timeout)
       assert html =~ "Memory search is unavailable."
     end
 

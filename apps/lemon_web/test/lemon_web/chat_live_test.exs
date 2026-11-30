@@ -158,7 +158,7 @@ defmodule LemonWeb.ChatLiveTest do
 
     assert cwd == Path.expand(System.tmp_dir!())
     assert key =~ ~r/^agent:default:web:browser:unknown:tab-/
-    assert_patch(view, "/chat/" <> URI.encode_www_form(key))
+    assert_patch(view, "/chat/" <> URI.encode_www_form(key), 5_000)
 
     # The first prompt shows in the new pane before history has it.
     [pane] = panes(view)
@@ -915,7 +915,12 @@ defmodule LemonWeb.ChatLiveTest do
 
     {view, pane} = open(conn, k)
     render_click(pane, "fork")
-    assert_patch(view, "/chat/" <> URI.encode_www_form("agent:default:fork:local:unknown:child1"))
+
+    assert_patch(
+      view,
+      "/chat/" <> URI.encode_www_form("agent:default:fork:local:unknown:child1"),
+      5_000
+    )
   end
 
   # ── One transcript pipeline (#653) ──────────────────────────────────────

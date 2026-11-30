@@ -24,8 +24,11 @@ defmodule LemonCli.Onboarding.PromptUI do
   @spec terminal?() :: boolean()
   def terminal? do
     case :io.getopts(:standard_io) do
-      options when is_list(options) -> Keyword.get(options, :terminal, false)
-      _ -> false
+      options when is_list(options) ->
+        Keyword.get(options, :terminal, false) and Keyword.get(options, :stdin, true)
+
+      _ ->
+        false
     end
   end
 

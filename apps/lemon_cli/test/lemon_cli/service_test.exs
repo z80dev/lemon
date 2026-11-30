@@ -525,9 +525,10 @@ defmodule LemonCli.ServiceTest do
     refute Enum.any?(args, &String.contains?(&1, code))
     assert command_opts[:input] == code <> "\n"
     env = Map.new(command_opts[:env])
-    assert env["LEMON_GATEWAY_HEALTH_PORT"] == "0"
-    assert env["LEMON_ROUTER_HEALTH_PORT"] == "0"
+    assert env["LEMON_SERVICE_ROLE"] == "worker"
     assert env["HOME"] == opts[:home]
+    refute Map.has_key?(env, "LEMON_GATEWAY_HEALTH_PORT")
+    refute Map.has_key?(env, "LEMON_ROUTER_HEALTH_PORT")
     refute inspect(env) =~ code
     refute_received {:enroll, _, _}
   end
@@ -580,31 +581,18 @@ defmodule LemonCli.ServiceTest do
     end
   end
 
-  test "enrollment can bind its health listeners while controller health ports are occupied", %{
+  test "enrollment isolates caller environment and delivers the invite code through stdin", %{
     opts: opts
   } do
-    {:ok, gateway} = :gen_tcp.listen(0, ip: {127, 0, 0, 1}, active: false)
-    {:ok, router} = :gen_tcp.listen(0, ip: {127, 0, 0, 1}, active: false)
-
-    on_exit(fn ->
-      :gen_tcp.close(gateway)
-      :gen_tcp.close(router)
-    end)
-
-    {:ok, {_, gateway_port}} = :inet.sockname(gateway)
-    {:ok, {_, router_port}} = :inet.sockname(router)
     launcher = Path.join(opts[:home], ".lemon/bin/lemon")
     File.mkdir_p!(Path.dirname(launcher))
 
     File.write!(launcher, """
     #!/usr/bin/env elixir
-    for {key, occupied} <- [{"LEMON_GATEWAY_HEALTH_PORT", #{gateway_port}}, {"LEMON_ROUTER_HEALTH_PORT", #{router_port}}] do
-      port = System.get_env(key, Integer.to_string(occupied)) |> String.to_integer()
-      case :gen_tcp.listen(port, ip: {127, 0, 0, 1}, active: false) do
-        {:ok, _socket} -> :ok
-        {:error, _} -> System.halt(2)
-      end
+    for key <- ["LEMON_CONTROL_PLANE_PORT", "LEMON_GATEWAY_HEALTH_PORT", "LEMON_ROUTER_HEALTH_PORT"] do
+      if System.get_env(key) != nil, do: System.halt(2)
     end
+    if System.get_env("LEMON_SERVICE_ROLE") != "worker", do: System.halt(2)
     if byte_size(IO.read(:stdio, 45)) != 44, do: System.halt(2)
     """)
 
@@ -625,8 +613,9 @@ defmodule LemonCli.ServiceTest do
         command_runner: runner,
         login_path: path <> ":/usr/bin:/bin",
         env: %{
-          "LEMON_GATEWAY_HEALTH_PORT" => to_string(gateway_port),
-          "LEMON_ROUTER_HEALTH_PORT" => to_string(router_port)
+          "LEMON_CONTROL_PLANE_PORT" => "4040",
+          "LEMON_GATEWAY_HEALTH_PORT" => "4042",
+          "LEMON_ROUTER_HEALTH_PORT" => "4043"
         },
         invite_code: String.duplicate("x", 43)
       )
