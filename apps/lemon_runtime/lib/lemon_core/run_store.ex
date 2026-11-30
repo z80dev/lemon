@@ -296,7 +296,8 @@ defmodule LemonCore.RunStore do
         fn conn ->
           commit_terminal_tx(conn, run_id, run_key, summary, digest, live)
         end,
-        [:invalid_terminal_decision, :invalid_terminal_payload, :invalid_session_index]
+        [:invalid_terminal_decision, :invalid_terminal_payload, :invalid_session_index],
+        %{table: :run_terminals, op: :finalize, run_id: run_id}
       )
 
     case commit_result do

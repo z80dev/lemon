@@ -12,7 +12,6 @@ defmodule LemonRouter.AgentMessagingRecoveryTest do
     ResumeToken,
     RunRequest,
     RunStore,
-    Store,
     ToolPolicy
   }
 
@@ -53,19 +52,19 @@ defmodule LemonRouter.AgentMessagingRecoveryTest do
     end
   end
 
-  @moduletag :tmp_dir
-
-  setup %{tmp_dir: root} do
+  setup do
     suffix = Integer.to_string(System.unique_integer([:positive]))
+    root = Path.join(System.tmp_dir!(), "lm-rec-#{suffix}")
+    File.mkdir_p!(root)
     original_agent_dir = System.get_env("LEMON_AGENT_DIR")
     original_runtime = Application.get_env(:lemon_router, :test_executor)
     original_pid = Application.get_env(:lemon_router, :named_agent_recovery_test_pid)
     original_provider = Application.get_env(:coding_agent, :control_plane_provider)
-    System.put_env("LEMON_AGENT_DIR", Path.join(root, "agent"))
+    System.put_env("LEMON_AGENT_DIR", Path.join(root, "a"))
     Application.put_env(:lemon_router, :test_executor, ControlledExecutor)
     Application.put_env(:lemon_router, :named_agent_recovery_test_pid, self())
     Application.put_env(:coding_agent, :control_plane_provider, ControlPlaneProvider)
-    cwd = Path.join(root, "original-workspace")
+    cwd = Path.join(root, "w")
     File.mkdir_p!(cwd)
 
     on_exit(fn ->
@@ -77,16 +76,13 @@ defmodule LemonRouter.AgentMessagingRecoveryTest do
         do: System.put_env("LEMON_AGENT_DIR", original_agent_dir),
         else: System.delete_env("LEMON_AGENT_DIR")
 
-      case Store.fetch_all(:agent_message_receipts) do
-        {:ok, rows} ->
-          Enum.each(rows, fn {id, _} ->
-            if String.ends_with?(id, "-#{suffix}"),
-              do: Store.delete(:agent_message_receipts, id)
-          end)
+      _ =
+        LemonRuntime.CoreDB.exec(
+          "DELETE FROM agent_message_receipts WHERE message_id LIKE ?1",
+          ["%-#{suffix}"]
+        )
 
-        _ ->
-          :ok
-      end
+      File.rm_rf!(root)
     end)
 
     %{suffix: suffix, cwd: cwd, root: root}
@@ -193,14 +189,14 @@ defmodule LemonRouter.AgentMessagingRecoveryTest do
     target_id = "session://" <> fork.key
 
     assert {:ok, %{run_count: 0}} = RunStore.fetch_session_index(fork.key)
-    assert {:ok, nil} = Store.fetch(:agent_messaging_sessions, fork.key)
+    assert nil == AgentMessagingSessions.get_for_test(fork.key)
     assert {:ok, recovered} = ControlPlaneProvider.session_addressing_context(fork.key)
     assert ToolPolicy.allowed?(recovered.tool_policy, "read")
     refute ToolPolicy.allowed?(recovered.tool_policy, "exec")
     assert recovered.cwd == context.cwd
     assert recovered.resume == fork.resume
     assert {:ok, %{id: ^target_id}} = AgentMessaging.rename("operator", target_id, handle)
-    assert {:ok, nil} = Store.fetch(:native_resume_contexts, {"lemon", fork.resume.value})
+    assert {:ok, nil} = ResumeResolver.fetch_context({"lemon", fork.resume.value})
 
     message_id = "cold-fork-#{context.suffix}"
 
@@ -216,7 +212,7 @@ defmodule LemonRouter.AgentMessagingRecoveryTest do
     assert ToolPolicy.allowed?(command.tool_policy, "read")
     refute ToolPolicy.allowed?(command.tool_policy, "exec")
     assert command.meta.named_agent_require_resume
-    assert {:ok, binding} = Store.fetch(:native_resume_contexts, {"lemon", fork.resume.value})
+    assert {:ok, binding} = ResumeResolver.fetch_context({"lemon", fork.resume.value})
     assert is_binary(binding)
     assert ChatStateStore.get(fork.key).last_resume_token == fork.resume.value
     assert journal_files(context) == files
@@ -250,7 +246,7 @@ defmodule LemonRouter.AgentMessagingRecoveryTest do
              })
 
     assert {:ok, original_binding} =
-             Store.fetch(:native_resume_contexts, {"lemon", fork.resume.value})
+             ResumeResolver.fetch_context({"lemon", fork.resume.value})
 
     assert {:error, :context_unavailable} =
              AgentMessaging.send(
@@ -264,7 +260,7 @@ defmodule LemonRouter.AgentMessagingRecoveryTest do
     refute_receive {:recovery_execution, _}, 100
 
     assert {:ok, ^original_binding} =
-             Store.fetch(:native_resume_contexts, {"lemon", fork.resume.value})
+             ResumeResolver.fetch_context({"lemon", fork.resume.value})
 
     assert ChatStateStore.get(fork.key).last_resume_token == fork.resume.value
     assert File.read!(fork.path) == original
@@ -292,8 +288,7 @@ defmodule LemonRouter.AgentMessagingRecoveryTest do
     refute new_index.incarnation == old_index.incarnation
 
     assert :ok =
-             Store.put(
-               :sessions_index,
+             RunStore.put_session_index_for_test(
                source.key,
                Map.put(new_index, :created_at_ms, old_index.created_at_ms)
              )
@@ -359,7 +354,7 @@ defmodule LemonRouter.AgentMessagingRecoveryTest do
     resume = ResumeToken.new("lemon", "recovery-#{label}-#{context.suffix}")
     assert :ok = ResumeResolver.bind(resume, command)
     assert :ok = ChatStateStore.put(key, %{last_engine: "lemon", last_resume_token: resume.value})
-    on_exit(fn -> Store.delete(:native_resume_contexts, {"lemon", resume.value}) end)
+    on_exit(fn -> ResumeResolver.delete_context({"lemon", resume.value}) end)
     finish(command, "Existing context")
     %{id: "session://" <> key, key: key, policy: command.tool_policy}
   end
@@ -419,7 +414,7 @@ defmodule LemonRouter.AgentMessagingRecoveryTest do
     refute ToolPolicy.allowed?(inherited.tool_policy, "exec")
     assert fork.header.parent_session == parent.session.header.id
     assert length(SessionManager.entries(fork)) > 1
-    on_exit(fn -> Store.delete(:native_resume_contexts, {"lemon", resume.value}) end)
+    on_exit(fn -> ResumeResolver.delete_context({"lemon", resume.value}) end)
     %{key: key, path: path, resume: resume, policy: inherited.tool_policy}
   end
 
@@ -446,7 +441,7 @@ defmodule LemonRouter.AgentMessagingRecoveryTest do
       LemonRouter.abort(key)
       AgentIdentity.remove("operator", "session://" <> key)
       RunStore.delete_session(key)
-      Store.delete(:agent_messaging_sessions, key)
+      AgentMessagingSessions.delete(key)
       ChatStateStore.delete(key)
     end)
   end
@@ -455,8 +450,7 @@ defmodule LemonRouter.AgentMessagingRecoveryTest do
     do: "agent:default:tui:local:main:recovery-#{label}-#{context.suffix}"
 
   defp journal_files(context),
-    do:
-      Path.wildcard(Path.join([context.root, "agent", "sessions", "*", "*.jsonl"])) |> Enum.sort()
+    do: Path.wildcard(Path.join([context.root, "a", "sessions", "*", "*.jsonl"])) |> Enum.sort()
 
   defp finish(command, answer) do
     completed = LemonCore.Events.Completion.new(%{engine: "lemon", ok: true, answer: answer})

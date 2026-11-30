@@ -1150,8 +1150,17 @@ defmodule LemonControlPlane.ACPTest do
     id = new_session()
     session = get_acp_session!(id)
 
-    {:ok, raw} = Store.fetch(:session_metadata_v1, session.session_key)
-    :ok = Store.put(:session_metadata_v1, session.session_key, put_in(raw, [:acp, :mode], "plan"))
+    {:ok, raw} = LemonCore.SessionMetadataStore.fetch(session.session_key)
+
+    :ok =
+      LemonRuntime.CoreDB.exec(
+        "UPDATE session_metadata SET metadata_json = ?1 WHERE session_key = ?2",
+        [
+          LemonRuntime.CoreDB.encode_json!(put_in(raw, [:acp, :mode], "plan")),
+          session.session_key
+        ]
+      )
+
     assert {:ok, result} = ACP.resume_session(%{"sessionId" => id, "cwd" => session.cwd})
     refute Map.has_key?(result, "modes")
     refute Map.has_key?(get_acp_session!(id), :mode)

@@ -1,7 +1,7 @@
 defmodule LemonRouter.AgentDirectoryTest do
   use ExUnit.Case, async: false
 
-  alias LemonCore.{SessionKey, Store}
+  alias LemonCore.{RunStore, SessionKey, Store}
   alias LemonRouter.AgentDirectory
   alias LemonChannels.Discord.KnownTargetStore, as: DiscordKnownTargetStore
   alias LemonChannels.Telegram.KnownTargetStore, as: TelegramKnownTargetStore
@@ -31,13 +31,18 @@ defmodule LemonRouter.AgentDirectoryTest do
     run_id = "run_dir_active_#{token}"
 
     :ok =
-      Store.put(:sessions_index, indexed_session, %{
+      RunStore.put_session_index_for_test(indexed_session, %{
         session_key: indexed_session,
         agent_id: agent_id,
         created_at_ms: 1_000,
         updated_at_ms: 2_000,
         run_count: 3
       })
+
+    on_exit(fn ->
+      RunStore.delete_session_index(indexed_session)
+      Store.delete(:runs, run_id)
+    end)
 
     :ok = Store.put(:runs, run_id, %{events: [], summary: nil, started_at: 9_000})
 
@@ -57,7 +62,7 @@ defmodule LemonRouter.AgentDirectoryTest do
     route_session = base_session_key(agent_id, 202)
 
     :ok =
-      Store.put(:sessions_index, main_session, %{
+      RunStore.put_session_index_for_test(main_session, %{
         session_key: main_session,
         agent_id: agent_id,
         created_at_ms: 1_000,
@@ -66,13 +71,18 @@ defmodule LemonRouter.AgentDirectoryTest do
       })
 
     :ok =
-      Store.put(:sessions_index, route_session, %{
+      RunStore.put_session_index_for_test(route_session, %{
         session_key: route_session,
         agent_id: agent_id,
         created_at_ms: 2_000,
         updated_at_ms: 5_000,
         run_count: 1
       })
+
+    on_exit(fn ->
+      RunStore.delete_session_index(main_session)
+      RunStore.delete_session_index(route_session)
+    end)
 
     assert {:ok, session} = AgentDirectory.latest_route_session(agent_id)
     assert session.session_key == route_session
@@ -87,7 +97,7 @@ defmodule LemonRouter.AgentDirectoryTest do
     non_matching_session = base_session_key(agent_id, 404)
 
     :ok =
-      Store.put(:sessions_index, matching_session, %{
+      RunStore.put_session_index_for_test(matching_session, %{
         session_key: matching_session,
         agent_id: agent_id,
         created_at_ms: 1_000,
@@ -96,13 +106,18 @@ defmodule LemonRouter.AgentDirectoryTest do
       })
 
     :ok =
-      Store.put(:sessions_index, non_matching_session, %{
+      RunStore.put_session_index_for_test(non_matching_session, %{
         session_key: non_matching_session,
         agent_id: agent_id,
         created_at_ms: 1_500,
         updated_at_ms: 2_500,
         run_count: 1
       })
+
+    on_exit(fn ->
+      RunStore.delete_session_index(matching_session)
+      RunStore.delete_session_index(non_matching_session)
+    end)
 
     sessions =
       AgentDirectory.list_sessions(
@@ -120,13 +135,15 @@ defmodule LemonRouter.AgentDirectoryTest do
     session_key = base_session_key(agent_id, 505)
 
     :ok =
-      Store.put(:sessions_index, session_key, %{
+      RunStore.put_session_index_for_test(session_key, %{
         session_key: session_key,
         agent_id: agent_id,
         created_at_ms: 1_000,
         updated_at_ms: 3_000,
         run_count: 4
       })
+
+    on_exit(fn -> RunStore.delete_session_index(session_key) end)
 
     agents = AgentDirectory.list_agents()
     entry = Enum.find(agents, &(&1.agent_id == agent_id))
@@ -152,13 +169,15 @@ defmodule LemonRouter.AgentDirectoryTest do
       })
 
     :ok =
-      Store.put(:sessions_index, session_key, %{
+      RunStore.put_session_index_for_test(session_key, %{
         session_key: session_key,
         agent_id: agent_id,
         created_at_ms: 1_000,
         updated_at_ms: 3_000,
         run_count: 2
       })
+
+    on_exit(fn -> RunStore.delete_session_index(session_key) end)
 
     key = {"default", -100_606, 88}
 

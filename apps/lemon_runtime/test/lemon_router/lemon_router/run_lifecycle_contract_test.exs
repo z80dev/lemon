@@ -129,10 +129,9 @@ defmodule LemonRouter.RunLifecycleContractTest do
     admission_row = %{state: "submitting", identity: "remote-identity", scope: %{}}
 
     on_exit(fn ->
-      Enum.each([RunOrchestrator.admission_table(), CrashRecovery.table(), :runs], fn table ->
-        :ok = Store.delete(table, run_id)
-      end)
-
+      :ok = LemonRouter.AdmissionStore.delete_admission(run_id)
+      :ok = CrashRecovery.delete_descriptor(run_id)
+      :ok = Store.delete(:runs, run_id)
       RunStore.delete_session(session_key)
     end)
 
@@ -155,11 +154,11 @@ defmodule LemonRouter.RunLifecycleContractTest do
     :ok = CrashRecovery.capture(%{request: request, execution_request: command}, true)
 
     assert {:ok, %{state: :unresumable, reason: :remote_invocation}} =
-             Store.fetch(CrashRecovery.table(), run_id)
+             CrashRecovery.fetch_descriptor(run_id)
 
     # The controller died after dispatch: the admission is unfinalized and no
     # local process owns the run.
-    :ok = Store.put(RunOrchestrator.admission_table(), run_id, admission_row)
+    :ok = LemonRouter.AdmissionStore.put_admission(run_id, admission_row)
     assert {:ok, :abandoned} = RunOrchestrator.recover_orphan(run_id, admission_row)
 
     assert {:ok, %{summary: %{completed: completed}}} = RunStore.fetch(run_id)
@@ -167,7 +166,7 @@ defmodule LemonRouter.RunLifecycleContractTest do
     assert Registry.lookup(LemonRouter.RunRegistry, run_id) == []
 
     assert {:ok, %{state: :abandoned, reason: :unresumable}} =
-             Store.fetch(CrashRecovery.table(), run_id)
+             CrashRecovery.fetch_descriptor(run_id)
 
     # A second scan converges on the recorded terminal state.
     assert {:ok, :skipped} = RunOrchestrator.recover_orphan(run_id, admission_row)

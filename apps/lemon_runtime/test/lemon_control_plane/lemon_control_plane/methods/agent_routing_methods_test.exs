@@ -3,7 +3,7 @@ defmodule LemonControlPlane.Methods.AgentRoutingMethodsTest do
 
   alias LemonControlPlane.Methods.{Agent, AgentDirectoryList, AgentsList}
 
-  alias LemonCore.{SessionKey, Store}
+  alias LemonCore.{RunStore, SessionKey}
 
   defmodule UnavailableSessionCoordinator do
     @moduledoc false
@@ -58,7 +58,7 @@ defmodule LemonControlPlane.Methods.AgentRoutingMethodsTest do
       })
 
     :ok =
-      Store.put(:sessions_index, session_key, %{
+      RunStore.put_session_index_for_test(session_key, %{
         session_key: session_key,
         agent_id: agent_id,
         origin: :channel,
@@ -68,7 +68,7 @@ defmodule LemonControlPlane.Methods.AgentRoutingMethodsTest do
       })
 
     on_exit(fn ->
-      Store.delete(:sessions_index, session_key)
+      RunStore.delete_session_index(session_key)
     end)
 
     assert {:ok, result} =

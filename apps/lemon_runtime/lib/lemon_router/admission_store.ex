@@ -55,21 +55,26 @@ defmodule LemonRouter.AdmissionStore do
       now = System.system_time(:millisecond)
       json = CoreDB.encode_json!(entry)
 
-      CoreDB.write_durable(fn conn ->
-        case Sqlite.exec_changes(
-               conn,
-               """
-               INSERT OR IGNORE INTO router_run_admissions
-                 (run_id, session_key, state, terminal, entry_json, version, updated_at_ms)
-               VALUES (?1, ?2, ?3, ?4, ?5, 1, ?6)
-               """,
-               [run_id, session_key, state, terminal, json, now]
-             ) do
-          {:ok, 1} -> :ok
-          {:ok, 0} -> {:error, :exists}
-          {:error, reason} -> {:error, reason}
-        end
-      end)
+      CoreDB.write_durable(
+        LemonRuntime.DB,
+        fn conn ->
+          case Sqlite.exec_changes(
+                 conn,
+                 """
+                 INSERT OR IGNORE INTO router_run_admissions
+                   (run_id, session_key, state, terminal, entry_json, version, updated_at_ms)
+                 VALUES (?1, ?2, ?3, ?4, ?5, 1, ?6)
+                 """,
+                 [run_id, session_key, state, terminal, json, now]
+               ) do
+            {:ok, 1} -> :ok
+            {:ok, 0} -> {:error, :exists}
+            {:error, reason} -> {:error, reason}
+          end
+        end,
+        [:exists, :mismatch],
+        %{table: :router_run_admissions, op: :put_new, run_id: run_id}
+      )
     else
       Store.put_new(server, @admission_table, run_id, entry, durable: true)
     end

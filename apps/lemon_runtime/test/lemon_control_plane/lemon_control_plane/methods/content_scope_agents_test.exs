@@ -15,7 +15,7 @@ defmodule LemonControlPlane.Methods.ContentScopeAgentsTest do
     Registry
   }
 
-  alias LemonCore.{ProfileStore, Store}
+  alias LemonCore.{ProfileStore, RunStore}
   alias LemonAgent.NodeRegistry
 
   @prose "The merger closes Friday at 41 dollars per share"
@@ -38,11 +38,10 @@ defmodule LemonControlPlane.Methods.ContentScopeAgentsTest do
   end
 
   describe "omp sessions" do
-    @describetag :tmp_dir
-
-    setup %{tmp_dir: root} do
-      workspace = Path.join(root, "workspace")
-      agent_dir = Path.join(root, "agent")
+    setup do
+      root = Path.join(System.tmp_dir!(), "lcp-omp-#{System.unique_integer([:positive])}")
+      workspace = Path.join(root, "w")
+      agent_dir = Path.join(root, "a")
       File.mkdir_p!(workspace)
       File.mkdir_p!(agent_dir)
 
@@ -64,6 +63,7 @@ defmodule LemonControlPlane.Methods.ContentScopeAgentsTest do
         end)
 
         if previous_bin, do: System.put_env("LEMON_OMP_BIN", previous_bin)
+        File.rm_rf!(root)
       end)
 
       {:ok, workspace: workspace, agent_dir: agent_dir}
@@ -322,7 +322,7 @@ defmodule LemonControlPlane.Methods.ContentScopeAgentsTest do
         })
 
       :ok =
-        Store.put(:sessions_index, session_key, %{
+        RunStore.put_session_index_for_test(session_key, %{
           session_key: session_key,
           agent_id: agent_id,
           origin: :channel,
@@ -333,7 +333,7 @@ defmodule LemonControlPlane.Methods.ContentScopeAgentsTest do
           updated_at_ms: 2_000
         })
 
-      on_exit(fn -> Store.delete(:sessions_index, session_key) end)
+      on_exit(fn -> RunStore.delete_session_index(session_key) end)
       params = %{"agentId" => agent_id, "includeSessions" => true}
 
       for method <- ["agent.directory.list", "agents.list"] do

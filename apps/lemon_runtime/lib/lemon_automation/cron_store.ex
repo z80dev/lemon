@@ -32,7 +32,7 @@ defmodule LemonAutomation.CronStore do
 
   alias LemonAutomation.{CronJob, CronRun}
   alias LemonCore.Sqlite
-  alias LemonRuntime.DB
+  alias LemonRuntime.{CoreDB, DB}
 
   @global_pause_key "global_pause"
   @monitor_kind "monitor"
@@ -137,7 +137,7 @@ defmodule LemonAutomation.CronStore do
           job.id,
           bool_to_int(job.enabled),
           job.next_run_at_ms,
-          DB.encode_json!(storage_map),
+          CoreDB.encode_json!(storage_map),
           job.updated_at_ms || LemonCore.Clock.now_ms()
         ]
       )
@@ -167,7 +167,7 @@ defmodule LemonAutomation.CronStore do
                job.id,
                bool_to_int(job.enabled),
                job.next_run_at_ms,
-               DB.encode_json!(storage_map),
+               CoreDB.encode_json!(storage_map),
                job.updated_at_ms || LemonCore.Clock.now_ms()
              ]
            ) do
@@ -334,7 +334,7 @@ defmodule LemonAutomation.CronStore do
          {:ok, rows} <- db_query_all("SELECT job_id, job_json FROM cron_jobs") do
       Enum.map(rows, fn [job_id, json] ->
         data =
-          case DB.decode_json(json) do
+          case CoreDB.decode_json(json) do
             {:ok, map} when is_map(map) -> map
             _ -> %{}
           end
@@ -465,7 +465,7 @@ defmodule LemonAutomation.CronStore do
           Atom.to_string(run.status),
           run.started_at_ms || 0,
           indexed_retry_due_at_ms(run),
-          DB.encode_json!(run_map)
+          CoreDB.encode_json!(run_map)
         ]
       )
     end
@@ -491,7 +491,7 @@ defmodule LemonAutomation.CronStore do
                Atom.to_string(run.status),
                run.started_at_ms || 0,
                indexed_retry_due_at_ms(run),
-               DB.encode_json!(run_map)
+               CoreDB.encode_json!(run_map)
              ]
            ) do
         {:ok, 1} -> :ok
@@ -705,7 +705,7 @@ defmodule LemonAutomation.CronStore do
          {:ok, rows} <- db_query_all("SELECT run_id, run_json FROM cron_runs") do
       Enum.map(rows, fn [run_id, json] ->
         data =
-          case DB.decode_json(json) do
+          case CoreDB.decode_json(json) do
             {:ok, map} when is_map(map) -> map
             _ -> %{}
           end
@@ -887,7 +887,7 @@ defmodule LemonAutomation.CronStore do
           ts_ms = excluded.ts_ms,
           event_json = excluded.event_json
         """,
-        [event_id, job_id, ts_ms, DB.encode_json!(normalized)]
+        [event_id, job_id, ts_ms, CoreDB.encode_json!(normalized)]
       )
     end
   end
@@ -1250,7 +1250,7 @@ defmodule LemonAutomation.CronStore do
   defp maybe_append_int_lt_clause(acc, _value, _template), do: acc
 
   defp decode_job(json) when is_binary(json) do
-    case DB.decode_json(json) do
+    case CoreDB.decode_json(json) do
       {:ok, map} when is_map(map) ->
         job = CronJob.from_map(map)
         %{job | admission: restore_admission(job.admission), meta: restore_job_meta(job.meta)}
@@ -1261,7 +1261,7 @@ defmodule LemonAutomation.CronStore do
   end
 
   defp decode_run(json) when is_binary(json) do
-    case DB.decode_json(json) do
+    case CoreDB.decode_json(json) do
       {:ok, map} when is_map(map) ->
         run = CronRun.from_map(map)
         %{run | meta: restore_run_meta(run.meta)}
@@ -1272,7 +1272,7 @@ defmodule LemonAutomation.CronStore do
   end
 
   defp decode_audit_event(json) when is_binary(json) do
-    case DB.decode_json(json) do
+    case CoreDB.decode_json(json) do
       {:ok, map} when is_map(map) -> normalize_audit_attrs(map)
       _ -> nil
     end
@@ -1528,6 +1528,8 @@ defmodule LemonAutomation.CronStore do
 
   defp audit_integer(_), do: nil
 
+  defp audit_list(nil), do: []
+
   defp audit_list(values) when is_list(values) do
     values
     |> Enum.map(&normalize_audit_value/1)
@@ -1535,7 +1537,7 @@ defmodule LemonAutomation.CronStore do
     |> Enum.sort()
   end
 
-  defp audit_list(value) when is_atom(value) or is_binary(value),
+  defp audit_list(value) when (is_atom(value) and not is_nil(value)) or is_binary(value),
     do: [normalize_audit_value(value)]
 
   defp audit_list(_), do: []

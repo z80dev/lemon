@@ -40,10 +40,9 @@ defmodule LemonControlPlane.Methods.ErrorCopyTest do
 
     try do
       with_failing_server(
-        LemonCore.Store,
+        LemonRuntime.DB,
         fn
-          {:generic_compare_and_swap, :goals, ^key, _, _} -> true
-          {:generic_compare_and_delete, :goals, ^key, _} -> true
+          {:write, _fun} -> true
           _ -> false
         end,
         fn ->
