@@ -256,7 +256,7 @@ defmodule LemonCore.Sqlite.Server do
         }
 
         publish_read_handle(state)
-        if sweep?, do: schedule_sweep(sweep_interval_ms)
+        _ = if sweep?, do: schedule_sweep(sweep_interval_ms)
         {:ok, state}
 
       {:error, reason} ->
@@ -392,7 +392,7 @@ defmodule LemonCore.Sqlite.Server do
       execute_sweeps(state)
     end
 
-    if state.sweep?, do: schedule_sweep(state.sweep_interval_ms)
+    _ = if state.sweep?, do: schedule_sweep(state.sweep_interval_ms)
     {:noreply, state}
   end
 
@@ -444,7 +444,7 @@ defmodule LemonCore.Sqlite.Server do
   defp ensure_writable_and_migrated(%{memory?: true} = state), do: {:ok, state}
 
   defp ensure_writable_and_migrated(state) do
-    if state.conn, do: _ = Sqlite.close(state.conn)
+    _ = if state.conn, do: Sqlite.close(state.conn)
 
     with {:ok, conn} <- Sqlite.open(state.path, busy_timeout_ms: state.busy_timeout_ms),
          {:ok, _applied} <-
@@ -454,7 +454,7 @@ defmodule LemonCore.Sqlite.Server do
   end
 
   defp downgrade_to_runtime_owned(state) do
-    if state.conn, do: _ = Sqlite.close(state.conn)
+    _ = if state.conn, do: Sqlite.close(state.conn)
 
     conn =
       if is_binary(state.path) and File.exists?(state.path) do

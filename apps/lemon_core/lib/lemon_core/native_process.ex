@@ -255,7 +255,7 @@ defmodule LemonCore.NativeProcess do
 
   @impl true
   def terminate(_reason, state) do
-    if state[:conn], do: _ = Sqlite.close(state.conn)
+    _ = if state[:conn], do: Sqlite.close(state.conn)
     :ok
   end
 

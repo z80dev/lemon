@@ -150,10 +150,6 @@ defmodule LemonCore.Sqlite do
              :ok <- step_until_done(conn, stmt),
              {:ok, changes} <- Sqlite3.changes(conn) do
           {:ok, changes}
-        else
-          :busy -> {:error, :sqlite_busy}
-          {:error, _} = error -> error
-          other -> {:error, {:sqlite_exec_failed, other}}
         end
       end)
     end
@@ -169,10 +165,6 @@ defmodule LemonCore.Sqlite do
         with :ok <- bind_statement(stmt, params),
              {:ok, rows} <- Sqlite3.fetch_all(conn, stmt) do
           {:ok, rows}
-        else
-          :busy -> {:error, :sqlite_busy}
-          {:error, _} = error -> error
-          other -> {:error, {:sqlite_query_failed, other}}
         end
       end)
     end
@@ -194,7 +186,6 @@ defmodule LemonCore.Sqlite do
             :done -> {:ok, nil}
             :busy -> {:error, :sqlite_busy}
             {:error, reason} -> {:error, reason}
-            other -> {:error, {:sqlite_query_failed, other}}
           end
         end
       end)
@@ -390,9 +381,6 @@ defmodule LemonCore.Sqlite do
           _ = Sqlite3.release(conn, stmt)
         end
 
-      :busy ->
-        {:error, :sqlite_busy}
-
       {:error, reason} ->
         {:error, reason}
     end
@@ -412,7 +400,6 @@ defmodule LemonCore.Sqlite do
       {:row, _row} -> step_until_done(conn, stmt)
       :busy -> {:error, :sqlite_busy}
       {:error, reason} -> {:error, reason}
-      other -> {:error, {:sqlite_step_failed, other}}
     end
   end
 
@@ -425,9 +412,7 @@ defmodule LemonCore.Sqlite do
   end
 
   defp normalize_exec_result(:ok), do: :ok
-  defp normalize_exec_result(:busy), do: {:error, :sqlite_busy}
   defp normalize_exec_result({:error, reason}), do: {:error, reason}
-  defp normalize_exec_result(other), do: {:error, {:sqlite_exec_failed, other}}
 
   defp validate_busy_timeout(opts) do
     case Keyword.get(opts, :busy_timeout_ms, @default_busy_timeout_ms) do
