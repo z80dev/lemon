@@ -7,6 +7,7 @@ defmodule LemonChannels.Telegram.ResumeIndexStore do
   alias LemonChannels.Telegram.StateStore
   alias LemonCore.{ResumeToken, Sqlite}
   alias LemonRuntime.DB
+  alias LemonRuntime.DB.Safe, as: SafeDB
 
   @table "telegram_message_links"
   @resume_kind "resume"
@@ -112,7 +113,7 @@ defmodule LemonChannels.Telegram.ResumeIndexStore do
       end
 
     _ =
-      safe_db(fn ->
+      SafeDB.guard(fn ->
         DB.transaction(fn conn ->
           case Sqlite.query_all(conn, "SELECT link_kind, msg_key FROM #{@table}") do
             {:ok, rows} ->
@@ -150,7 +151,7 @@ defmodule LemonChannels.Telegram.ResumeIndexStore do
   """
   @spec fetch_session_rows(binary()) :: {:ok, [tuple()]} | {:error, :store_unavailable}
   def fetch_session_rows(session_key) when is_binary(session_key) do
-    case safe_db(fn ->
+    case SafeDB.guard(fn ->
            DB.query_all("SELECT link_kind, msg_key, value_json, updated_at_ms FROM #{@table}")
          end) do
       {:ok, rows} ->
@@ -175,7 +176,7 @@ defmodule LemonChannels.Telegram.ResumeIndexStore do
 
   @doc false
   def delete_session_rows(rows) when is_list(rows) do
-    safe_db(fn ->
+    SafeDB.guard(fn ->
       DB.transaction(fn conn ->
         Enum.reduce_while(rows, :ok, fn {link_kind, msg_key, _value_json, _updated_at_ms}, :ok ->
           case Sqlite.exec(
@@ -214,7 +215,7 @@ defmodule LemonChannels.Telegram.ResumeIndexStore do
 
   @doc false
   def restore_session_rows(rows) when is_list(rows) do
-    safe_db(fn ->
+    SafeDB.guard(fn ->
       DB.transaction(fn conn ->
         Enum.reduce_while(rows, :ok, fn {link_kind, msg_key, value_json, updated_at_ms}, :ok ->
           case Sqlite.exec(
@@ -239,7 +240,7 @@ defmodule LemonChannels.Telegram.ResumeIndexStore do
   defp upsert_link(link_kind, msg_key, value_json) do
     now = System.system_time(:millisecond)
 
-    safe_db(fn ->
+    SafeDB.guard(fn ->
       DB.exec(
         """
         INSERT INTO #{@table} (link_kind, msg_key, value_json, updated_at_ms)
@@ -254,7 +255,7 @@ defmodule LemonChannels.Telegram.ResumeIndexStore do
   end
 
   defp fetch_link(link_kind, msg_key) do
-    case safe_db(fn ->
+    case SafeDB.guard(fn ->
            DB.query_one(
              "SELECT value_json FROM #{@table} WHERE link_kind = ?1 AND msg_key = ?2",
              [link_kind, msg_key]
@@ -373,12 +374,4 @@ defmodule LemonChannels.Telegram.ResumeIndexStore do
   defp normalize_generation(%{generation: generation}), do: normalize_generation(generation)
   defp normalize_generation(%{"generation" => generation}), do: normalize_generation(generation)
   defp normalize_generation(_generation), do: 0
-
-  defp safe_db(fun) do
-    fun.()
-  rescue
-    _ -> {:error, :store_unavailable}
-  catch
-    :exit, _ -> {:error, :store_unavailable}
-  end
 end

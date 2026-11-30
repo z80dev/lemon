@@ -29,6 +29,7 @@ defmodule CodingAgent.ExecutionNode.ProcessService do
   alias CodingAgent.ExecutionNode.{FileService, Python}
   alias LemonCore.Sqlite
   alias LemonRuntime.DB
+  alias LemonRuntime.DB.Safe, as: SafeDB
 
   @ttl_ms 86_400_000
   @max_unresolved 1_000
@@ -111,7 +112,7 @@ defmodule CodingAgent.ExecutionNode.ProcessService do
   @doc false
   def fetch_stored_receipt(db \\ DB, {node_id, process_id} = key)
       when is_binary(node_id) and is_binary(process_id) do
-    case safe_db(fn ->
+    case SafeDB.guard(fn ->
            DB.query_one(
              db,
              "SELECT receipt_json FROM node_process_receipts WHERE receipt_key = ?1",
@@ -143,7 +144,7 @@ defmodule CodingAgent.ExecutionNode.ProcessService do
       when is_binary(node_id) and is_binary(process_id) and is_map(receipt) do
     now_ms = System.system_time(:millisecond)
 
-    safe_db(fn ->
+    SafeDB.guard(fn ->
       DB.write_durable(db, fn conn ->
         Sqlite.exec(
           conn,
@@ -163,7 +164,7 @@ defmodule CodingAgent.ExecutionNode.ProcessService do
 
   @doc false
   def delete_node_receipts(db \\ DB, node_id) when is_binary(node_id) do
-    safe_db(fn ->
+    SafeDB.guard(fn ->
       DB.exec(db, "DELETE FROM node_process_receipts WHERE node_id = ?1", [node_id])
     end)
   end
@@ -193,7 +194,7 @@ defmodule CodingAgent.ExecutionNode.ProcessService do
 
   defp load(state) do
     with {:ok, rows} <-
-           safe_db(fn ->
+           SafeDB.guard(fn ->
              DB.query_all(
                state.db,
                "SELECT receipt_key, node_id, receipt_json FROM node_process_receipts",
@@ -203,7 +204,7 @@ defmodule CodingAgent.ExecutionNode.ProcessService do
          {:ok, entries} <- decode_receipt_rows(rows),
          {:ok, receipts} <- normalize_receipts(entries),
          {:ok, floor_rows} <-
-           safe_db(fn ->
+           SafeDB.guard(fn ->
              DB.query_all(
                state.db,
                "SELECT node_id, generation FROM node_process_generations",
@@ -255,7 +256,7 @@ defmodule CodingAgent.ExecutionNode.ProcessService do
   defp decode_receipt_rows(_), do: {:error, :store_unavailable}
 
   defp fetch_receipt(state, key) do
-    case safe_db(fn ->
+    case SafeDB.guard(fn ->
            DB.query_one(
              state.db,
              "SELECT receipt_json FROM node_process_receipts WHERE receipt_key = ?1",
@@ -538,7 +539,7 @@ defmodule CodingAgent.ExecutionNode.ProcessService do
         now_ms = System.system_time(:millisecond)
 
         result =
-          safe_db(fn ->
+          SafeDB.guard(fn ->
             DB.write_durable(state.db, fn conn ->
               Sqlite.exec_changes(
                 conn,
@@ -572,7 +573,7 @@ defmodule CodingAgent.ExecutionNode.ProcessService do
       now_ms = System.system_time(:millisecond)
 
       result =
-        safe_db(fn ->
+        SafeDB.guard(fn ->
           DB.write_durable(state.db, fn conn ->
             Sqlite.exec(
               conn,
@@ -853,7 +854,7 @@ defmodule CodingAgent.ExecutionNode.ProcessService do
 
   defp forget(state, key) do
     result =
-      safe_db(fn ->
+      SafeDB.guard(fn ->
         DB.write_durable(state.db, fn conn ->
           Sqlite.exec(
             conn,
@@ -870,14 +871,6 @@ defmodule CodingAgent.ExecutionNode.ProcessService do
       _ ->
         state
     end
-  end
-
-  defp safe_db(fun) do
-    fun.()
-  rescue
-    _ -> {:error, :store_unavailable}
-  catch
-    :exit, _ -> {:error, :store_unavailable}
   end
 
   defp prune_request(opts, state) do

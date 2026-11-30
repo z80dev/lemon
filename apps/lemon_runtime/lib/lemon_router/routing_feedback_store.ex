@@ -225,7 +225,7 @@ defmodule LemonRouter.RoutingFeedbackStore do
 
   def handle_info(:sweep, state) do
     cutoff = System.system_time(:millisecond) - state.retention_ms
-    _ = safe_exec(state.db, @sweep_sql, [cutoff])
+    _ = SafeDB.exec(state.db, @sweep_sql, [cutoff])
     {:noreply, state}
   end
 
@@ -267,7 +267,7 @@ defmodule LemonRouter.RoutingFeedbackStore do
   defp do_record_sample(db, fingerprint_key, outcome_str, duration_ms, run_id) do
     now = System.system_time(:millisecond)
 
-    case safe_exec(db, @insert_sql, [fingerprint_key, outcome_str, duration_ms, now, run_id]) do
+    case SafeDB.exec(db, @insert_sql, [fingerprint_key, outcome_str, duration_ms, now, run_id]) do
       :ok -> :ok
       err -> Logger.warning("[RoutingFeedbackStore] record failed: #{inspect(err)}")
     end
@@ -279,7 +279,7 @@ defmodule LemonRouter.RoutingFeedbackStore do
     if total < state.min_sample_size do
       {:insufficient_data, total}
     else
-      case safe_query_all(state.db, @aggregate_sql, [fingerprint_key]) do
+      case SafeDB.query_all(state.db, @aggregate_sql, [fingerprint_key]) do
         {:ok, rows} ->
           {:ok, build_aggregate(fingerprint_key, total, rows)}
 
@@ -291,7 +291,7 @@ defmodule LemonRouter.RoutingFeedbackStore do
   end
 
   defp fetch_count(db, fingerprint_key) do
-    case safe_query_one(db, @count_sql, [fingerprint_key]) do
+    case SafeDB.query_one(db, @count_sql, [fingerprint_key]) do
       {:ok, [n]} when is_integer(n) -> n
       _ -> 0
     end
@@ -334,7 +334,7 @@ defmodule LemonRouter.RoutingFeedbackStore do
   end
 
   defp do_list_fingerprints(db) do
-    case safe_query_all(db, @list_fingerprints_sql, []) do
+    case SafeDB.query_all(db, @list_fingerprints_sql, []) do
       {:ok, rows} ->
         entries =
           Enum.map(rows, fn [key, total, success_count, avg_dur, last_seen] ->
@@ -356,7 +356,7 @@ defmodule LemonRouter.RoutingFeedbackStore do
   end
 
   defp do_store_stats(db) do
-    case safe_query_one(db, @store_stats_sql, []) do
+    case SafeDB.query_one(db, @store_stats_sql, []) do
       {:ok, [total_records, unique_fps, oldest_ms, newest_ms]} ->
         {:ok,
          %{
@@ -373,7 +373,7 @@ defmodule LemonRouter.RoutingFeedbackStore do
   end
 
   defp do_best_model_for_context(state, context_key, default_model) do
-    case safe_query_all(state.db, @best_model_sql, [context_key <> "|", context_key <> "}"]) do
+    case SafeDB.query_all(state.db, @best_model_sql, [context_key <> "|", context_key <> "}"]) do
       {:ok, rows} ->
         rows
         |> models_by_stats()
@@ -451,23 +451,5 @@ defmodule LemonRouter.RoutingFeedbackStore do
     String.to_existing_atom(str)
   rescue
     ArgumentError -> :unknown
-  end
-
-  defp safe_exec(db, sql, params) do
-    DB.exec(db, sql, params)
-  catch
-    :exit, reason -> {:error, reason}
-  end
-
-  defp safe_query_all(db, sql, params) do
-    DB.query_all(db, sql, params)
-  catch
-    :exit, reason -> {:error, reason}
-  end
-
-  defp safe_query_one(db, sql, params) do
-    DB.query_one(db, sql, params)
-  catch
-    :exit, reason -> {:error, reason}
   end
 end

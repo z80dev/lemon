@@ -197,7 +197,7 @@ defmodule CodingAgent.TaskStoreServer do
     table = Keyword.get(opts, :table, @table)
     db = Keyword.get(opts, :db, DB)
     before_load = Keyword.get(opts, :before_load)
-    reclaimed? = crash_restarted?(table)
+    reclaimed? = RuntimeTables.store_alive?(table)
 
     if :ets.whereis(table) == :undefined do
       :ets.new(table, [:named_table, :public, :set, read_concurrency: true])
@@ -217,7 +217,7 @@ defmodule CodingAgent.TaskStoreServer do
     }
 
     state = ensure_tables(state)
-    mark_store_alive(table)
+    RuntimeTables.mark_store_alive(table)
     schedule_cleanup()
     {:ok, state}
   end
@@ -225,7 +225,7 @@ defmodule CodingAgent.TaskStoreServer do
   @impl true
   def terminate(reason, state) do
     if clean_stop?(reason) do
-      clear_store_alive(state.table)
+      RuntimeTables.clear_store_alive(state.table)
     end
 
     :ok
@@ -336,7 +336,7 @@ defmodule CodingAgent.TaskStoreServer do
           if CodingAgent.TaskRuntime.Restore.enabled?() and
                CodingAgent.TaskRuntime.Restore.resumable?(record[:launch_descriptor]) and
                attempts < CodingAgent.TaskRuntime.Restore.max_attempts() and
-               db_writable?(state.db) do
+               DB.writable?(state.db) do
             updated =
               record
               |> Map.drop([:error, :completed_at])
@@ -546,7 +546,7 @@ defmodule CodingAgent.TaskStoreServer do
     state = release_all_join_reservations(state)
     :ets.delete_all_objects(state.table)
     ExpiryIndex.clear(state.expiry_index)
-    if db_writable?(state.db), do: _ = DB.exec(state.db, "DELETE FROM coding_tasks", [])
+    if DB.writable?(state.db), do: _ = DB.exec(state.db, "DELETE FROM coding_tasks", [])
     {:reply, :ok, state}
   end
 
@@ -555,7 +555,7 @@ defmodule CodingAgent.TaskStoreServer do
   end
 
   def handle_call(:storage_open?, _from, state) do
-    {:reply, db_writable?(state.db), state}
+    {:reply, DB.writable?(state.db), state}
   end
 
   @impl true
@@ -591,7 +591,7 @@ defmodule CodingAgent.TaskStoreServer do
   # Private Functions
 
   defp ensure_tables(state) do
-    available? = db_available?(state.db)
+    available? = DB.available?(state.db)
 
     if available? and not state.loaded_from_storage do
       load_from_storage(%{state | storage_initialized: true})
@@ -633,7 +633,7 @@ defmodule CodingAgent.TaskStoreServer do
             end
           end)
 
-        if normalized_for_persist != [] and db_writable?(state.db) do
+        if normalized_for_persist != [] and DB.writable?(state.db) do
           _ =
             DB.write_durable(state.db, fn conn ->
               Enum.reduce_while(normalized_for_persist, :ok, fn {id, rec, evs}, :ok ->
@@ -697,7 +697,7 @@ defmodule CodingAgent.TaskStoreServer do
   end
 
   defp with_task_storage(state, fun) do
-    if db_writable?(state.db), do: fun.(), else: {:error, :task_store_unavailable}
+    if DB.writable?(state.db), do: fun.(), else: {:error, :task_store_unavailable}
   end
 
   defp session_rows(table, key) do
@@ -714,7 +714,7 @@ defmodule CodingAgent.TaskStoreServer do
 
     put_mirror(state, task_id, record, events)
 
-    if mode == :write and db_writable?(state.db) do
+    if mode == :write and DB.writable?(state.db) do
       :ok = DB.exec(state.db, @upsert_sql, row_params(task_id, record, events))
     end
 
@@ -761,7 +761,7 @@ defmodule CodingAgent.TaskStoreServer do
     :ets.delete(state.table, task_id)
     ExpiryIndex.delete(state.expiry_index, task_id)
 
-    if db_writable?(state.db) do
+    if DB.writable?(state.db) do
       :ok = DB.exec(state.db, "DELETE FROM coding_tasks WHERE task_id = ?1", [task_id])
     end
 
@@ -791,7 +791,7 @@ defmodule CodingAgent.TaskStoreServer do
     Process.send_after(self(), :cleanup, interval * 1_000)
   end
 
-  defp durable_mode(state), do: if(db_writable?(state.db), do: :sync, else: :write)
+  defp durable_mode(state), do: if(DB.writable?(state.db), do: :sync, else: :write)
 
   defp notify_change(task_id, record) do
     LemonCore.Bus.broadcast("task_state:#{task_id}", {:task_state, :changed, task_id})
@@ -897,52 +897,13 @@ defmodule CodingAgent.TaskStoreServer do
 
   defp build_status(state) do
     info =
-      if db_available?(state.db) do
+      if DB.available?(state.db) do
         %{backend: :sqlite, status: :open, path: DB.location(state.db)}
       else
         %{status: :not_initialized}
       end
 
     %{info: info, state: Map.drop(state, [:table, :expiry_index, :before_load])}
-  end
-
-  defp db_available?(db) do
-    not is_nil(GenServer.whereis(db))
-  rescue
-    _ -> false
-  end
-
-  defp db_writable?(db) do
-    db_available?(db) and DB.write_access(db) == :ok
-  catch
-    :exit, _ -> false
-  end
-
-  defp crash_restarted?(table) do
-    RuntimeTables.available?() and
-      :ets.member(:coding_agent_runtime_cache, {:store_alive, table})
-  rescue
-    ArgumentError -> false
-  end
-
-  defp mark_store_alive(table) do
-    if RuntimeTables.available?() do
-      RuntimeTables.fetch({:store_alive, table}, fn -> true end)
-    end
-
-    :ok
-  catch
-    :exit, _ -> :ok
-  end
-
-  defp clear_store_alive(table) do
-    if RuntimeTables.available?() do
-      RuntimeTables.delete({:store_alive, table})
-    end
-
-    :ok
-  catch
-    :exit, _ -> :ok
   end
 
   defp clean_stop?(reason),

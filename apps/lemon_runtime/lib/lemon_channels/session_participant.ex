@@ -11,6 +11,7 @@ defmodule LemonChannels.SessionParticipant do
 
   alias LemonChannels.Telegram.ResumeIndexStore
   alias LemonRuntime.DB
+  alias LemonRuntime.DB.Safe, as: SafeDB
 
   @impl true
   def snapshot(session_key, _operation) do
@@ -53,7 +54,7 @@ defmodule LemonChannels.SessionParticipant do
   end
 
   defp fetch_discord_selected_resume(session_key) do
-    case safe_db(fn ->
+    case SafeDB.guard(fn ->
            DB.query_one(
              "SELECT resume_json, updated_at_ms FROM channel_selected_resumes WHERE channel = 'discord' AND scope_key = ?1",
              [session_key]
@@ -69,7 +70,7 @@ defmodule LemonChannels.SessionParticipant do
 
   defp delete_discord_selected_resumes(rows) do
     Enum.reduce_while(rows, :ok, fn {scope_key, _json, _ts}, :ok ->
-      case safe_db(fn ->
+      case SafeDB.guard(fn ->
              DB.exec(
                "DELETE FROM channel_selected_resumes WHERE channel = 'discord' AND scope_key = ?1",
                [scope_key]
@@ -95,7 +96,7 @@ defmodule LemonChannels.SessionParticipant do
 
   defp restore_discord_selected_resumes(rows) do
     Enum.reduce_while(rows, :ok, fn {scope_key, resume_json, updated_at_ms}, :ok ->
-      case safe_db(fn ->
+      case SafeDB.guard(fn ->
              DB.exec(
                """
                INSERT INTO channel_selected_resumes (channel, scope_key, resume_json, updated_at_ms)
@@ -111,13 +112,5 @@ defmodule LemonChannels.SessionParticipant do
         {:error, _} -> {:halt, {:error, :store_unavailable}}
       end
     end)
-  end
-
-  defp safe_db(fun) do
-    fun.()
-  rescue
-    _ -> {:error, :store_unavailable}
-  catch
-    :exit, _ -> {:error, :store_unavailable}
   end
 end

@@ -7,6 +7,7 @@ defmodule LemonChannels.Telegram.StateStore do
 
   alias LemonCore.ResumeToken
   alias LemonRuntime.DB
+  alias LemonRuntime.DB.Safe, as: SafeDB
 
   @channel "telegram"
 
@@ -21,7 +22,7 @@ defmodule LemonChannels.Telegram.StateStore do
   @doc "Strict read for admission: an unreadable selection is an error, never none."
   @spec fetch_selected_resume(term()) :: {:ok, term()} | {:error, :store_unavailable}
   def fetch_selected_resume(key) do
-    case safe_db(fn ->
+    case SafeDB.guard(fn ->
            DB.query_one(
              "SELECT resume_json FROM channel_selected_resumes WHERE channel = ?1 AND scope_key = ?2",
              [@channel, encode_key(key)]
@@ -37,7 +38,7 @@ defmodule LemonChannels.Telegram.StateStore do
   def put_selected_resume(key, value) do
     now = System.system_time(:millisecond)
 
-    safe_db(fn ->
+    SafeDB.guard(fn ->
       DB.exec(
         """
         INSERT INTO channel_selected_resumes (channel, scope_key, resume_json, updated_at_ms)
@@ -53,7 +54,7 @@ defmodule LemonChannels.Telegram.StateStore do
 
   @spec delete_selected_resume(term()) :: :ok | {:error, term()}
   def delete_selected_resume(key) do
-    safe_db(fn ->
+    SafeDB.guard(fn ->
       DB.exec(
         "DELETE FROM channel_selected_resumes WHERE channel = ?1 AND scope_key = ?2",
         [@channel, encode_key(key)]
@@ -63,7 +64,7 @@ defmodule LemonChannels.Telegram.StateStore do
 
   @spec get_thread_generation(term()) :: term()
   def get_thread_generation(key) do
-    case safe_db(fn ->
+    case SafeDB.guard(fn ->
            DB.query_one(
              "SELECT generation FROM telegram_thread_generations WHERE thread_key = ?1",
              [encode_key(key)]
@@ -79,7 +80,7 @@ defmodule LemonChannels.Telegram.StateStore do
     now = System.system_time(:millisecond)
     gen = normalize_generation(value)
 
-    safe_db(fn ->
+    SafeDB.guard(fn ->
       DB.exec(
         """
         INSERT INTO telegram_thread_generations (thread_key, generation, updated_at_ms)
@@ -95,7 +96,7 @@ defmodule LemonChannels.Telegram.StateStore do
 
   @spec delete_thread_generation(term()) :: :ok | {:error, term()}
   def delete_thread_generation(key) do
-    safe_db(fn ->
+    SafeDB.guard(fn ->
       DB.exec("DELETE FROM telegram_thread_generations WHERE thread_key = ?1", [encode_key(key)])
     end)
   end
@@ -161,12 +162,4 @@ defmodule LemonChannels.Telegram.StateStore do
   defp normalize_generation(%{generation: gen}) when is_integer(gen), do: gen
   defp normalize_generation(%{"generation" => gen}) when is_integer(gen), do: gen
   defp normalize_generation(_), do: 0
-
-  defp safe_db(fun) do
-    fun.()
-  rescue
-    _ -> {:error, :store_unavailable}
-  catch
-    :exit, _ -> {:error, :store_unavailable}
-  end
 end

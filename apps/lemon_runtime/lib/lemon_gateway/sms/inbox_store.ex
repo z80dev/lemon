@@ -10,6 +10,7 @@ defmodule LemonGateway.Sms.InboxStore do
   """
 
   alias LemonRuntime.DB
+  alias LemonRuntime.DB.Safe, as: SafeDB
 
   @reservation_key "lease"
 
@@ -25,7 +26,7 @@ defmodule LemonGateway.Sms.InboxStore do
   def put(message_sid, value) when is_binary(message_sid) and is_map(value) do
     now = System.system_time(:millisecond)
 
-    safe_db(fn ->
+    SafeDB.guard(fn ->
       DB.exec(
         """
         INSERT INTO sms_inbox (message_sid, record_json, updated_at_ms)
@@ -42,7 +43,7 @@ defmodule LemonGateway.Sms.InboxStore do
   @doc "Strict read: `{:ok, record | nil}` or `{:error, :store_unavailable}`."
   @spec fetch(binary()) :: {:ok, map() | nil} | {:error, :store_unavailable}
   def fetch(message_sid) when is_binary(message_sid) do
-    case safe_db(fn ->
+    case SafeDB.guard(fn ->
            DB.query_one("SELECT record_json FROM sms_inbox WHERE message_sid = ?1", [message_sid])
          end) do
       {:ok, nil} ->
@@ -64,7 +65,7 @@ defmodule LemonGateway.Sms.InboxStore do
   def put_new(message_sid, value) when is_binary(message_sid) and is_map(value) do
     now = System.system_time(:millisecond)
 
-    case safe_db(fn ->
+    case SafeDB.guard(fn ->
            DB.exec_changes(
              """
              INSERT OR IGNORE INTO sms_inbox (message_sid, record_json, updated_at_ms)
@@ -81,12 +82,12 @@ defmodule LemonGateway.Sms.InboxStore do
 
   @spec delete(binary()) :: :ok | {:error, term()}
   def delete(message_sid) when is_binary(message_sid) do
-    safe_db(fn -> DB.exec("DELETE FROM sms_inbox WHERE message_sid = ?1", [message_sid]) end)
+    SafeDB.guard(fn -> DB.exec("DELETE FROM sms_inbox WHERE message_sid = ?1", [message_sid]) end)
   end
 
   @spec list() :: list()
   def list do
-    case safe_db(fn -> DB.query_all("SELECT message_sid, record_json FROM sms_inbox") end) do
+    case SafeDB.guard(fn -> DB.query_all("SELECT message_sid, record_json FROM sms_inbox") end) do
       {:ok, rows} ->
         Enum.flat_map(rows, fn [sid, json] ->
           case DB.decode_json(json) do
@@ -103,7 +104,7 @@ defmodule LemonGateway.Sms.InboxStore do
   @doc "Strict read of the lease: `{:ok, lease | nil}` or `{:error, :store_unavailable}`."
   @spec fetch_reservation() :: {:ok, map() | nil} | {:error, :store_unavailable}
   def fetch_reservation do
-    case safe_db(fn ->
+    case SafeDB.guard(fn ->
            DB.query_one(
              "SELECT lease_json FROM sms_inbox_reservations WHERE lease_key = ?1",
              [@reservation_key]
@@ -127,7 +128,7 @@ defmodule LemonGateway.Sms.InboxStore do
   def put_reservation(lease) when is_map(lease) do
     now = System.system_time(:millisecond)
 
-    safe_db(fn ->
+    SafeDB.guard(fn ->
       DB.exec(
         """
         INSERT INTO sms_inbox_reservations (lease_key, lease_json, updated_at_ms)
@@ -143,16 +144,8 @@ defmodule LemonGateway.Sms.InboxStore do
 
   @spec delete_reservation() :: :ok | {:error, term()}
   def delete_reservation do
-    safe_db(fn ->
+    SafeDB.guard(fn ->
       DB.exec("DELETE FROM sms_inbox_reservations WHERE lease_key = ?1", [@reservation_key])
     end)
-  end
-
-  defp safe_db(fun) do
-    fun.()
-  rescue
-    _ -> {:error, :store_unavailable}
-  catch
-    :exit, _ -> {:error, :store_unavailable}
   end
 end

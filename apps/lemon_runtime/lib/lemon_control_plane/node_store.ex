@@ -5,8 +5,9 @@ defmodule LemonControlPlane.NodeStore do
   (`LemonAgent.NodeRegistry`).
   """
 
-  alias LemonCore.{RuntimeCache, Sqlite}
+  alias LemonCore.Sqlite
   alias LemonRuntime.DB
+  alias LemonRuntime.DB.Safe, as: SafeDB
 
   @reserved_sentinel "__reserved__"
   @code_only_sentinel "__code_only__"
@@ -15,19 +16,19 @@ defmodule LemonControlPlane.NodeStore do
   @doc "Registers periodic SQL TTL sweeps for expiring node tables."
   @spec register_sweeps(DB.server()) :: :ok
   def register_sweeps(db \\ DB) do
-    ensure_sweep(db, :nodes_pairing_ttl, "nodes_pairing")
-    ensure_sweep(db, :node_challenges_ttl, "node_challenges")
-    ensure_sweep(db, :node_pair_invites_ttl, "node_pair_invites")
+    DB.ensure_expiry_sweep(db, :nodes_pairing_ttl, "nodes_pairing")
+    DB.ensure_expiry_sweep(db, :node_challenges_ttl, "node_challenges")
+    DB.ensure_expiry_sweep(db, :node_pair_invites_ttl, "node_pair_invites")
     :ok
   end
 
   @doc "Stores an enrollment invite keyed by its credential digest, never its plaintext code."
   def put_invite(code, invite) when is_binary(code) and is_map(invite) do
-    ensure_sweep(DB, :node_pair_invites_ttl, "node_pair_invites")
+    DB.ensure_expiry_sweep(DB, :node_pair_invites_ttl, "node_pair_invites")
     digest = invite_digest(code)
     expires_at_ms = invite_field(invite, :expires_at_ms) || System.system_time(:millisecond)
 
-    case safe_db(fn ->
+    case SafeDB.guard(fn ->
            DB.exec_changes(
              """
              INSERT OR IGNORE INTO node_pair_invites (invite_id, invite_json, expires_at_ms)
@@ -43,7 +44,7 @@ defmodule LemonControlPlane.NodeStore do
   end
 
   def fetch_invite(code) when is_binary(code) and byte_size(code) in 32..128 do
-    case safe_db(fn ->
+    case SafeDB.guard(fn ->
            DB.query_one(
              "SELECT invite_json FROM node_pair_invites WHERE invite_id = ?1",
              [invite_digest(code)]
@@ -79,7 +80,7 @@ defmodule LemonControlPlane.NodeStore do
          true <- invite_field(invite, :id) == invite_id do
       digest = invite_digest(code)
 
-      case safe_db(fn ->
+      case SafeDB.guard(fn ->
              DB.transaction(fn conn ->
                case Sqlite.query_one(
                       conn,
@@ -121,7 +122,7 @@ defmodule LemonControlPlane.NodeStore do
 
   @doc "Revokes only a live, unused invite; consumption and revocation race atomically."
   def revoke_invite(invite_id) do
-    case safe_db(fn ->
+    case SafeDB.guard(fn ->
            DB.transaction(fn conn ->
              case Sqlite.query_all(conn, "SELECT invite_id, invite_json FROM node_pair_invites") do
                {:ok, rows} ->
@@ -166,7 +167,7 @@ defmodule LemonControlPlane.NodeStore do
 
   @doc false
   def list_invites do
-    case safe_db(fn ->
+    case SafeDB.guard(fn ->
            DB.query_all("SELECT invite_id, invite_json FROM node_pair_invites")
          end) do
       {:ok, rows} ->
@@ -186,7 +187,7 @@ defmodule LemonControlPlane.NodeStore do
   def put_invite_record(digest, invite) when is_binary(digest) and is_map(invite) do
     expires_at_ms = invite_field(invite, :expires_at_ms) || System.system_time(:millisecond)
 
-    safe_db(fn ->
+    SafeDB.guard(fn ->
       DB.exec(
         """
         INSERT INTO node_pair_invites (invite_id, invite_json, expires_at_ms)
@@ -202,7 +203,9 @@ defmodule LemonControlPlane.NodeStore do
 
   @doc false
   def delete_invite_by_digest(digest) when is_binary(digest) do
-    safe_db(fn -> DB.exec("DELETE FROM node_pair_invites WHERE invite_id = ?1", [digest]) end)
+    SafeDB.guard(fn ->
+      DB.exec("DELETE FROM node_pair_invites WHERE invite_id = ?1", [digest])
+    end)
   end
 
   @doc "Captures the durable recovery credential and current session generation."
@@ -252,7 +255,7 @@ defmodule LemonControlPlane.NodeStore do
 
   @spec put_pairing(binary(), map()) :: :ok | {:error, term()}
   def put_pairing(pairing_id, value) when is_binary(pairing_id) and is_map(value) do
-    ensure_sweep(DB, :nodes_pairing_ttl, "nodes_pairing")
+    DB.ensure_expiry_sweep(DB, :nodes_pairing_ttl, "nodes_pairing")
     now = System.system_time(:millisecond)
     code = non_empty_string(invite_field(value, :code))
     status = invite_field(value, :status)
@@ -260,7 +263,7 @@ defmodule LemonControlPlane.NodeStore do
     expires_at_ms =
       if status in [:approved, "approved"], do: nil, else: invite_field(value, :expires_at_ms)
 
-    safe_db(fn ->
+    SafeDB.guard(fn ->
       DB.exec(
         """
         INSERT INTO nodes_pairing (pairing_id, code, pairing_json, expires_at_ms, updated_at_ms)
@@ -278,7 +281,7 @@ defmodule LemonControlPlane.NodeStore do
 
   @spec get_pairing(binary() | nil) :: map() | nil
   def get_pairing(pairing_id) when is_binary(pairing_id) do
-    case safe_db(fn ->
+    case SafeDB.guard(fn ->
            DB.query_one(
              "SELECT pairing_json FROM nodes_pairing WHERE pairing_id = ?1 AND pairing_json != ?2",
              [pairing_id, @code_only_sentinel]
@@ -307,7 +310,7 @@ defmodule LemonControlPlane.NodeStore do
 
   @spec fetch_pairings() :: {:ok, list()} | {:error, :store_unavailable}
   def fetch_pairings do
-    case safe_db(fn ->
+    case SafeDB.guard(fn ->
            DB.query_all(
              "SELECT pairing_id, pairing_json FROM nodes_pairing WHERE pairing_json != ?1",
              [@code_only_sentinel]
@@ -331,10 +334,10 @@ defmodule LemonControlPlane.NodeStore do
 
   @spec put_pairing_code(binary(), binary()) :: :ok | {:error, term()}
   def put_pairing_code(code, pairing_id) when is_binary(code) and is_binary(pairing_id) do
-    ensure_sweep(DB, :nodes_pairing_ttl, "nodes_pairing")
+    DB.ensure_expiry_sweep(DB, :nodes_pairing_ttl, "nodes_pairing")
     now = System.system_time(:millisecond)
 
-    safe_db(fn ->
+    SafeDB.guard(fn ->
       DB.transaction(fn conn ->
         case Sqlite.exec_changes(
                conn,
@@ -366,7 +369,7 @@ defmodule LemonControlPlane.NodeStore do
 
   @spec get_pairing_id_by_code(binary()) :: binary() | nil
   def get_pairing_id_by_code(code) when is_binary(code) do
-    case safe_db(fn ->
+    case SafeDB.guard(fn ->
            DB.query_one("SELECT pairing_id FROM nodes_pairing WHERE code = ?1", [code])
          end) do
       {:ok, [pairing_id]} when is_binary(pairing_id) -> pairing_id
@@ -376,7 +379,9 @@ defmodule LemonControlPlane.NodeStore do
 
   @doc false
   def delete_pairing(pairing_id) when is_binary(pairing_id) do
-    safe_db(fn -> DB.exec("DELETE FROM nodes_pairing WHERE pairing_id = ?1", [pairing_id]) end)
+    SafeDB.guard(fn ->
+      DB.exec("DELETE FROM nodes_pairing WHERE pairing_id = ?1", [pairing_id])
+    end)
   end
 
   @spec put_node(binary(), map()) :: :ok | {:error, term()}
@@ -384,7 +389,7 @@ defmodule LemonControlPlane.NodeStore do
     now = System.system_time(:millisecond)
     name = non_empty_trimmed(node_name(node))
 
-    safe_db(fn ->
+    SafeDB.guard(fn ->
       DB.transaction(fn conn ->
         effective_name = resolve_effective_node_name(conn, node_id, name)
 
@@ -413,7 +418,7 @@ defmodule LemonControlPlane.NodeStore do
     now = System.system_time(:millisecond)
     name = non_empty_trimmed(node_name(updated))
 
-    case safe_db(fn ->
+    case SafeDB.guard(fn ->
            DB.transaction(fn conn ->
              case Sqlite.query_one(
                     conn,
@@ -469,7 +474,7 @@ defmodule LemonControlPlane.NodeStore do
   @doc "Reads a durable node; `{:ok, nil}` only when the registry confirms it is absent."
   @spec fetch_node(binary()) :: {:ok, map() | nil} | {:error, :store_unavailable}
   def fetch_node(node_id) when is_binary(node_id) do
-    case safe_db(fn ->
+    case SafeDB.guard(fn ->
            DB.query_one(
              "SELECT node_json FROM nodes_registry WHERE node_id = ?1 AND node_json != ?2",
              [node_id, @reserved_sentinel]
@@ -499,7 +504,7 @@ defmodule LemonControlPlane.NodeStore do
 
   @spec fetch_nodes() :: {:ok, list()} | {:error, :store_unavailable}
   def fetch_nodes do
-    case safe_db(fn ->
+    case SafeDB.guard(fn ->
            DB.query_all(
              "SELECT node_id, node_json FROM nodes_registry WHERE node_json != ?1",
              [@reserved_sentinel]
@@ -523,7 +528,7 @@ defmodule LemonControlPlane.NodeStore do
 
   @doc false
   def delete_node(node_id) when is_binary(node_id) do
-    safe_db(fn -> DB.exec("DELETE FROM nodes_registry WHERE node_id = ?1", [node_id]) end)
+    SafeDB.guard(fn -> DB.exec("DELETE FROM nodes_registry WHERE node_id = ?1", [node_id]) end)
   end
 
   @doc """
@@ -541,7 +546,7 @@ defmodule LemonControlPlane.NodeStore do
     else
       now = System.system_time(:millisecond)
 
-      safe_db(fn ->
+      SafeDB.guard(fn ->
         DB.transaction(fn conn ->
           with {:ok, conflict} <- find_name_conflict(conn, name, node_id) do
             if conflict do
@@ -564,7 +569,7 @@ defmodule LemonControlPlane.NodeStore do
       now = System.system_time(:millisecond)
 
       _ =
-        safe_db(fn ->
+        SafeDB.guard(fn ->
           DB.transaction(fn conn ->
             case Sqlite.query_one(
                    conn,
@@ -599,13 +604,13 @@ defmodule LemonControlPlane.NodeStore do
 
   @spec put_challenge(binary(), map()) :: :ok | {:error, term()}
   def put_challenge(token, value) when is_binary(token) and is_map(value) do
-    ensure_sweep(DB, :node_challenges_ttl, "node_challenges")
+    DB.ensure_expiry_sweep(DB, :node_challenges_ttl, "node_challenges")
 
     expires_at_ms =
       invite_field(value, :expires_at_ms) ||
         System.system_time(:millisecond) + @default_challenge_ttl_ms
 
-    safe_db(fn ->
+    SafeDB.guard(fn ->
       DB.exec(
         """
         INSERT INTO node_challenges (challenge_id, challenge_json, expires_at_ms)
@@ -630,7 +635,7 @@ defmodule LemonControlPlane.NodeStore do
   @doc "Strict read of a node challenge; `{:ok, nil}` only when absent."
   @spec fetch_challenge(binary()) :: {:ok, map() | nil} | {:error, :store_unavailable}
   def fetch_challenge(token) when is_binary(token) do
-    case safe_db(fn ->
+    case SafeDB.guard(fn ->
            DB.query_one("SELECT challenge_json FROM node_challenges WHERE challenge_id = ?1", [
              token
            ])
@@ -652,7 +657,7 @@ defmodule LemonControlPlane.NodeStore do
   @doc "Atomically retrieves and consumes a one-time node challenge."
   @spec take_challenge(binary()) :: map() | nil | {:error, term()}
   def take_challenge(token) when is_binary(token) do
-    case safe_db(fn ->
+    case SafeDB.guard(fn ->
            DB.transaction(fn conn ->
              case Sqlite.query_one(
                     conn,
@@ -690,7 +695,9 @@ defmodule LemonControlPlane.NodeStore do
 
   @spec delete_challenge(binary()) :: :ok | {:error, term()}
   def delete_challenge(token) when is_binary(token) do
-    safe_db(fn -> DB.exec("DELETE FROM node_challenges WHERE challenge_id = ?1", [token]) end)
+    SafeDB.guard(fn ->
+      DB.exec("DELETE FROM node_challenges WHERE challenge_id = ?1", [token])
+    end)
   end
 
   # Private helpers
@@ -860,41 +867,4 @@ defmodule LemonControlPlane.NodeStore do
 
   defp decode_json_value(list) when is_list(list), do: Enum.map(list, &decode_json_value/1)
   defp decode_json_value(v), do: v
-
-  defp ensure_sweep(db, id, table) do
-    with pid when is_pid(pid) <- GenServer.whereis(db) do
-      cache_key = {:lemon_db_sweep, pid, id}
-
-      if safe_cache_get(cache_key) != true do
-        _ = DB.register_sweep(db, id, &DB.sweep_expired(&1, table, &2))
-        safe_cache_put(cache_key, true)
-      end
-    end
-
-    :ok
-  rescue
-    _ -> :ok
-  catch
-    :exit, _ -> :ok
-  end
-
-  defp safe_cache_get(key) do
-    RuntimeCache.get(key)
-  rescue
-    ArgumentError -> nil
-  end
-
-  defp safe_cache_put(key, value) do
-    RuntimeCache.put(key, value)
-  rescue
-    ArgumentError -> :ok
-  end
-
-  defp safe_db(fun) do
-    fun.()
-  rescue
-    _ -> {:error, :store_unavailable}
-  catch
-    :exit, _ -> {:error, :store_unavailable}
-  end
 end

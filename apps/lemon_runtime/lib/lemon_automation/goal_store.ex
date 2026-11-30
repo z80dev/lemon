@@ -13,6 +13,7 @@ defmodule LemonAutomation.GoalStore do
   alias LemonCore.{Bus, Event, Introspection}
   alias LemonCore.Events.GoalChanged
   alias LemonRuntime.DB
+  alias LemonRuntime.DB.Safe, as: SafeDB
 
   @statuses ~w(active paused completed)
   @loop_actions ~w(continue done blocked needs_input)
@@ -135,7 +136,9 @@ defmodule LemonAutomation.GoalStore do
   end
 
   defp fetch_stored(session_key) do
-    case db_query_one("SELECT goal_json, version FROM goals WHERE session_key = ?1", [session_key]) do
+    case SafeDB.query_one("SELECT goal_json, version FROM goals WHERE session_key = ?1", [
+           session_key
+         ]) do
       {:ok, nil} ->
         {:ok, {nil, nil}}
 
@@ -148,7 +151,7 @@ defmodule LemonAutomation.GoalStore do
   end
 
   defp compare_and_swap(session_key, nil, updated) do
-    case db_exec_changes(
+    case SafeDB.exec_changes(
            """
            INSERT INTO goals (session_key, status, goal_json, version, updated_at_ms)
            VALUES (?1, ?2, ?3, 1, ?4)
@@ -168,7 +171,7 @@ defmodule LemonAutomation.GoalStore do
   end
 
   defp compare_and_swap(session_key, version, updated) when is_integer(version) do
-    case db_exec_changes(
+    case SafeDB.exec_changes(
            """
            UPDATE goals
            SET status = ?1, goal_json = ?2, version = version + 1, updated_at_ms = ?3
@@ -189,7 +192,7 @@ defmodule LemonAutomation.GoalStore do
   end
 
   defp compare_and_delete(session_key, version) when is_integer(version) do
-    case db_exec_changes(
+    case SafeDB.exec_changes(
            "DELETE FROM goals WHERE session_key = ?1 AND version = ?2",
            [session_key, version]
          ) do
@@ -219,7 +222,7 @@ defmodule LemonAutomation.GoalStore do
 
   @spec get(binary()) :: map()
   def get(session_key) when is_binary(session_key) do
-    case db_query_one("SELECT goal_json FROM goals WHERE session_key = ?1", [session_key]) do
+    case SafeDB.query_one("SELECT goal_json FROM goals WHERE session_key = ?1", [session_key]) do
       {:ok, [json]} ->
         case decode_goal(json) do
           goal when is_map(goal) -> normalize_goal(goal)
@@ -246,7 +249,7 @@ defmodule LemonAutomation.GoalStore do
       end
 
     result =
-      case db_query_all(sql, params) do
+      case SafeDB.query_all(sql, params) do
         {:ok, rows} ->
           goals =
             rows
@@ -427,7 +430,7 @@ defmodule LemonAutomation.GoalStore do
   @doc false
   @spec snapshot_row(binary()) :: {:ok, map() | nil} | {:error, :store_unavailable}
   def snapshot_row(session_key) when is_binary(session_key) do
-    case db_query_one(
+    case SafeDB.query_one(
            "SELECT status, goal_json, version, updated_at_ms FROM goals WHERE session_key = ?1",
            [session_key]
          ) do
@@ -460,7 +463,7 @@ defmodule LemonAutomation.GoalStore do
         version: version,
         updated_at_ms: updated_at_ms
       }) do
-    case db_exec(
+    case SafeDB.exec(
            """
            INSERT INTO goals (session_key, status, goal_json, version, updated_at_ms)
            VALUES (?1, ?2, ?3, ?4, ?5)
@@ -854,30 +857,6 @@ defmodule LemonAutomation.GoalStore do
       {:ok, map} when is_map(map) -> map
       _ -> nil
     end
-  end
-
-  defp db_exec(sql, params) do
-    DB.exec(sql, params)
-  catch
-    :exit, reason -> {:error, {:db_exit, reason}}
-  end
-
-  defp db_exec_changes(sql, params) do
-    DB.exec_changes(sql, params)
-  catch
-    :exit, reason -> {:error, {:db_exit, reason}}
-  end
-
-  defp db_query_one(sql, params) do
-    DB.query_one(sql, params)
-  catch
-    :exit, reason -> {:error, {:db_exit, reason}}
-  end
-
-  defp db_query_all(sql, params) do
-    DB.query_all(sql, params)
-  catch
-    :exit, reason -> {:error, {:db_exit, reason}}
   end
 
   defp field(map, key), do: Map.get(map, key) || Map.get(map, Atom.to_string(key))

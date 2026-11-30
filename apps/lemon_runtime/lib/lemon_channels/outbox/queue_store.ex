@@ -10,8 +10,9 @@ defmodule LemonChannels.Outbox.QueueStore do
   """
 
   alias LemonChannels.Outbox.Dedupe
-  alias LemonCore.{RuntimeCache, Sqlite}
+  alias LemonCore.Sqlite
   alias LemonRuntime.DB
+  alias LemonRuntime.DB.Safe, as: SafeDB
 
   @pending_table :channels_outbox_pending
   @receipts_table :channels_outbox_receipts
@@ -22,8 +23,8 @@ defmodule LemonChannels.Outbox.QueueStore do
   @doc "Registers periodic SQL TTL sweeps for outbox pending and receipt tables."
   @spec register_sweeps(DB.server()) :: :ok
   def register_sweeps(db \\ DB) do
-    ensure_sweep(db, :channels_outbox_pending_ttl, "channels_outbox_pending")
-    ensure_sweep(db, :channels_outbox_receipts_ttl, "channels_outbox_receipts")
+    DB.ensure_expiry_sweep(db, :channels_outbox_pending_ttl, "channels_outbox_pending")
+    DB.ensure_expiry_sweep(db, :channels_outbox_receipts_ttl, "channels_outbox_receipts")
     :ok
   end
 
@@ -73,7 +74,7 @@ defmodule LemonChannels.Outbox.QueueStore do
   def commit(_db, [], []), do: :ok
 
   def commit(db, puts, deletes) do
-    case safe_db(fn ->
+    case SafeDB.guard(:outbox_store_unavailable, fn ->
            DB.write_durable(db, fn conn ->
              with :ok <- write_all(conn, puts),
                   :ok <- delete_all(conn, deletes) do
@@ -119,7 +120,7 @@ defmodule LemonChannels.Outbox.QueueStore do
   def receipt_delete({id, _receipt}), do: {@receipts_table, id}
 
   defp fetch_pending_rows(db) do
-    case safe_db(fn ->
+    case SafeDB.guard(:outbox_store_unavailable, fn ->
            DB.query_all(
              db,
              "SELECT durable_id, entry_json FROM channels_outbox_pending ORDER BY sequence ASC",
@@ -143,7 +144,7 @@ defmodule LemonChannels.Outbox.QueueStore do
   end
 
   defp fetch_receipt_rows(db) do
-    case safe_db(fn ->
+    case SafeDB.guard(:outbox_store_unavailable, fn ->
            DB.query_all(
              db,
              "SELECT receipt_id, receipt_json FROM channels_outbox_receipts ORDER BY expires_at_ms ASC, sequence ASC",
@@ -281,42 +282,5 @@ defmodule LemonChannels.Outbox.QueueStore do
       _ ->
         :error
     end
-  end
-
-  defp ensure_sweep(db, id, table) do
-    with pid when is_pid(pid) <- GenServer.whereis(db) do
-      cache_key = {:lemon_db_sweep, pid, id}
-
-      if safe_cache_get(cache_key) != true do
-        _ = DB.register_sweep(db, id, &DB.sweep_expired(&1, table, &2))
-        safe_cache_put(cache_key, true)
-      end
-    end
-
-    :ok
-  rescue
-    _ -> :ok
-  catch
-    :exit, _ -> :ok
-  end
-
-  defp safe_cache_get(key) do
-    RuntimeCache.get(key)
-  rescue
-    ArgumentError -> nil
-  end
-
-  defp safe_cache_put(key, value) do
-    RuntimeCache.put(key, value)
-  rescue
-    ArgumentError -> :ok
-  end
-
-  defp safe_db(fun) do
-    fun.()
-  rescue
-    _ -> {:error, :outbox_store_unavailable}
-  catch
-    :exit, _ -> {:error, :outbox_store_unavailable}
   end
 end

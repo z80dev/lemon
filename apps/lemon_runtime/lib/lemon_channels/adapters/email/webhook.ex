@@ -64,7 +64,7 @@ defmodule LemonChannels.Adapters.Email.Webhook do
   alias LemonChannels.Adapters.Email.SenderAuth
   alias LemonChannels.Runtime
   alias LemonChannels.SubmissionOutcome
-  alias LemonCore.{RuntimeCache, Sqlite}
+  alias LemonCore.Sqlite
   alias LemonRuntime.DB
 
   @idempotency_table :email_inbound_idempotency
@@ -549,32 +549,5 @@ defmodule LemonChannels.Adapters.Email.Webhook do
   defp store_compare_and_swap(store, key, existing, replacement),
     do: store.compare_and_swap(@idempotency_table, key, existing, replacement)
 
-  defp ensure_sweep(db) do
-    with pid when is_pid(pid) <- GenServer.whereis(db) do
-      cache_key = {:lemon_db_sweep, pid, @sweep_id}
-
-      if safe_cache_get(cache_key) != true do
-        _ = DB.register_sweep(db, @sweep_id, &DB.sweep_expired(&1, @sql_table, &2))
-        safe_cache_put(cache_key, true)
-      end
-    end
-
-    :ok
-  rescue
-    _ -> :ok
-  catch
-    :exit, _ -> :ok
-  end
-
-  defp safe_cache_get(key) do
-    RuntimeCache.get(key)
-  rescue
-    ArgumentError -> nil
-  end
-
-  defp safe_cache_put(key, value) do
-    RuntimeCache.put(key, value)
-  rescue
-    ArgumentError -> :ok
-  end
+  defp ensure_sweep(db), do: DB.ensure_expiry_sweep(db, @sweep_id, @sql_table)
 end

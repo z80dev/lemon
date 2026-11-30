@@ -127,7 +127,7 @@ defmodule CodingAgent.ParentQuestionStoreServer do
     Process.flag(:trap_exit, true)
     table = Keyword.get(opts, :table, @table)
     db = Keyword.get(opts, :db, DB)
-    reclaimed? = crash_restarted?(table)
+    reclaimed? = RuntimeTables.store_alive?(table)
 
     if :ets.whereis(table) == :undefined do
       :ets.new(table, [:named_table, :public, :set, read_concurrency: true])
@@ -144,7 +144,7 @@ defmodule CodingAgent.ParentQuestionStoreServer do
     }
 
     state = ensure_tables(state)
-    mark_store_alive(table)
+    RuntimeTables.mark_store_alive(table)
     schedule_cleanup()
     {:ok, state}
   end
@@ -152,7 +152,7 @@ defmodule CodingAgent.ParentQuestionStoreServer do
   @impl true
   def terminate(reason, state) do
     if clean_stop?(reason) do
-      clear_store_alive(state.table)
+      RuntimeTables.clear_store_alive(state.table)
     end
 
     :ok
@@ -274,14 +274,14 @@ defmodule CodingAgent.ParentQuestionStoreServer do
     :ets.delete_all_objects(state.table)
     ExpiryIndex.clear(state.expiry_index)
 
-    if db_writable?(state.db),
+    if DB.writable?(state.db),
       do: _ = DB.exec(state.db, "DELETE FROM coding_parent_questions", [])
 
     {:reply, :ok, state}
   end
 
   def handle_call(:storage_open?, _from, state) do
-    {:reply, db_writable?(state.db), state}
+    {:reply, DB.writable?(state.db), state}
   end
 
   @impl true
@@ -301,7 +301,7 @@ defmodule CodingAgent.ParentQuestionStoreServer do
   end
 
   defp ensure_tables(state) do
-    available? = db_available?(state.db)
+    available? = DB.available?(state.db)
 
     if available? and not state.loaded_from_storage do
       load_from_storage(%{state | storage_initialized: true})
@@ -339,7 +339,7 @@ defmodule CodingAgent.ParentQuestionStoreServer do
             end
           end)
 
-        if normalized_for_persist != [] and db_writable?(state.db) do
+        if normalized_for_persist != [] and DB.writable?(state.db) do
           _ =
             DB.write_durable(state.db, fn conn ->
               Enum.reduce_while(normalized_for_persist, :ok, fn {id, rec, evs}, :ok ->
@@ -386,7 +386,7 @@ defmodule CodingAgent.ParentQuestionStoreServer do
   end
 
   defp insert_new_record(state, request_id, record, events) do
-    if db_writable?(state.db) do
+    if DB.writable?(state.db) do
       case DB.exec(state.db, @insert_sql, row_params(request_id, record, events)) do
         :ok ->
           put_mirror(state, request_id, record, events)
@@ -408,7 +408,7 @@ defmodule CodingAgent.ParentQuestionStoreServer do
   defp do_upsert_record(state, request_id, record, events) do
     put_mirror(state, request_id, record, events)
 
-    if db_writable?(state.db) do
+    if DB.writable?(state.db) do
       :ok = DB.exec(state.db, @upsert_sql, row_params(request_id, record, events))
     end
 
@@ -462,7 +462,7 @@ defmodule CodingAgent.ParentQuestionStoreServer do
     :ets.delete(state.table, request_id)
     ExpiryIndex.delete(state.expiry_index, request_id)
 
-    if db_writable?(state.db) do
+    if DB.writable?(state.db) do
       :ok =
         DB.exec(state.db, "DELETE FROM coding_parent_questions WHERE request_id = ?1", [
           request_id
@@ -509,45 +509,6 @@ defmodule CodingAgent.ParentQuestionStoreServer do
   def expiry_timestamp({_id, record, _events}) do
     if record[:status] in [:answered, :timed_out, :cancelled, :error],
       do: StoreCodec.terminal_timestamp_ms(record)
-  end
-
-  defp db_available?(db) do
-    not is_nil(GenServer.whereis(db))
-  rescue
-    _ -> false
-  end
-
-  defp db_writable?(db) do
-    db_available?(db) and DB.write_access(db) == :ok
-  catch
-    :exit, _ -> false
-  end
-
-  defp crash_restarted?(table) do
-    RuntimeTables.available?() and
-      :ets.member(:coding_agent_runtime_cache, {:store_alive, table})
-  rescue
-    ArgumentError -> false
-  end
-
-  defp mark_store_alive(table) do
-    if RuntimeTables.available?() do
-      RuntimeTables.fetch({:store_alive, table}, fn -> true end)
-    end
-
-    :ok
-  catch
-    :exit, _ -> :ok
-  end
-
-  defp clear_store_alive(table) do
-    if RuntimeTables.available?() do
-      RuntimeTables.delete({:store_alive, table})
-    end
-
-    :ok
-  catch
-    :exit, _ -> :ok
   end
 
   defp clean_stop?(reason),

@@ -12,9 +12,11 @@ defmodule LemonGateway.Transports.Webhook.Idempotency do
 
   require Logger
 
-  alias LemonCore.{Id, RuntimeCache, Sqlite}
+  alias LemonCore.{Id, Sqlite}
   alias LemonGateway.Transports.Webhook.Request
   alias LemonRuntime.DB
+  alias LemonRuntime.DB.Safe, as: SafeDB
+  alias LemonRuntime.DB.TermCodec
 
   @table :webhook_idempotency
   @response_table :webhook_idempotency_responses
@@ -168,7 +170,7 @@ defmodule LemonGateway.Transports.Webhook.Idempotency do
 
   @doc false
   def delete_entry(store_key) do
-    safe_db(fn ->
+    SafeDB.guard(:idempotency_unavailable, fn ->
       DB.exec("DELETE FROM #{@sql_table} WHERE idempotency_key = ?1", [
         encode_store_key(store_key)
       ])
@@ -355,7 +357,7 @@ defmodule LemonGateway.Transports.Webhook.Idempotency do
   end
 
   defp sweep_response_receipt(store_key, reservation_id, receipt_key, receipt) do
-    case safe_db(fn ->
+    case SafeDB.guard(:idempotency_unavailable, fn ->
            DB.transaction(fn conn ->
              sweep_response_receipt_conn(conn, store_key, reservation_id, receipt_key, receipt)
            end)
@@ -692,7 +694,7 @@ defmodule LemonGateway.Transports.Webhook.Idempotency do
   defp sweep_unpaired_primary(store_key, entry) do
     p_key = encode_store_key(store_key)
 
-    case safe_db(fn ->
+    case SafeDB.guard(:idempotency_unavailable, fn ->
            DB.transaction(fn conn ->
              sweep_unpaired_primary_conn(conn, store_key, p_key, entry)
            end)
@@ -945,7 +947,7 @@ defmodule LemonGateway.Transports.Webhook.Idempotency do
   defp db_fetch_primary(store_key) do
     key = encode_store_key(store_key)
 
-    case safe_db(fn ->
+    case SafeDB.guard(:idempotency_unavailable, fn ->
            DB.query_one("SELECT record_json FROM #{@sql_table} WHERE idempotency_key = ?1", [key])
          end) do
       {:ok, nil} -> {:ok, nil}
@@ -955,7 +957,7 @@ defmodule LemonGateway.Transports.Webhook.Idempotency do
   end
 
   defp db_fetch_all_primary do
-    case safe_db(fn ->
+    case SafeDB.guard(:idempotency_unavailable, fn ->
            DB.query_all("SELECT idempotency_key, record_json FROM #{@sql_table}")
          end) do
       {:ok, rows} ->
@@ -980,7 +982,7 @@ defmodule LemonGateway.Transports.Webhook.Idempotency do
     key = encode_store_key(store_key)
     expires_at_ms = primary_expires_at_ms(entry)
 
-    case safe_db(fn ->
+    case SafeDB.guard(:idempotency_unavailable, fn ->
            DB.exec_changes(
              """
              INSERT OR IGNORE INTO #{@sql_table} (idempotency_key, record_json, version, expires_at_ms)
@@ -999,7 +1001,7 @@ defmodule LemonGateway.Transports.Webhook.Idempotency do
     key = encode_store_key(store_key)
     expires_at_ms = primary_expires_at_ms(entry)
 
-    safe_db(fn ->
+    SafeDB.guard(:idempotency_unavailable, fn ->
       DB.exec(
         """
         INSERT INTO #{@sql_table} (idempotency_key, record_json, version, expires_at_ms)
@@ -1018,7 +1020,7 @@ defmodule LemonGateway.Transports.Webhook.Idempotency do
     key = encode_store_key(store_key)
     expires_at_ms = primary_expires_at_ms(replacement)
 
-    safe_db(fn ->
+    SafeDB.guard(:idempotency_unavailable, fn ->
       DB.transaction(fn conn ->
         case Sqlite.query_one(
                conn,
@@ -1057,7 +1059,7 @@ defmodule LemonGateway.Transports.Webhook.Idempotency do
   defp db_compare_and_delete_primary(store_key, expected) do
     key = encode_store_key(store_key)
 
-    safe_db(fn ->
+    SafeDB.guard(:idempotency_unavailable, fn ->
       DB.transaction(fn conn ->
         case query_primary_conn(conn, key) do
           {:ok, ^expected} ->
@@ -1084,7 +1086,7 @@ defmodule LemonGateway.Transports.Webhook.Idempotency do
   defp db_fetch_response(receipt_key) do
     key = encode_receipt_key(receipt_key)
 
-    case safe_db(fn ->
+    case SafeDB.guard(:idempotency_unavailable, fn ->
            DB.query_one(
              "SELECT response_json FROM #{@sql_response_table} WHERE idempotency_key = ?1",
              [key]
@@ -1097,7 +1099,7 @@ defmodule LemonGateway.Transports.Webhook.Idempotency do
   end
 
   defp db_fetch_all_responses do
-    case safe_db(fn ->
+    case SafeDB.guard(:idempotency_unavailable, fn ->
            DB.query_all("SELECT idempotency_key, response_json FROM #{@sql_response_table}")
          end) do
       {:ok, rows} ->
@@ -1121,7 +1123,7 @@ defmodule LemonGateway.Transports.Webhook.Idempotency do
   defp db_put_new_response(receipt_key, receipt, expires_at_ms) do
     key = encode_receipt_key(receipt_key)
 
-    case safe_db(fn ->
+    case SafeDB.guard(:idempotency_unavailable, fn ->
            DB.exec_changes(
              """
              INSERT OR IGNORE INTO #{@sql_response_table} (idempotency_key, response_json, expires_at_ms)
@@ -1143,7 +1145,7 @@ defmodule LemonGateway.Transports.Webhook.Idempotency do
       (Request.int_value(Request.fetch(receipt, :stored_at_ms), nil) ||
          System.system_time(:millisecond)) + @response_retention_ms
 
-    safe_db(fn ->
+    SafeDB.guard(:idempotency_unavailable, fn ->
       DB.exec(
         """
         INSERT INTO #{@sql_response_table} (idempotency_key, response_json, expires_at_ms)
@@ -1160,7 +1162,7 @@ defmodule LemonGateway.Transports.Webhook.Idempotency do
   defp db_compare_and_delete_response(receipt_key, expected) do
     key = encode_receipt_key(receipt_key)
 
-    safe_db(fn ->
+    SafeDB.guard(:idempotency_unavailable, fn ->
       DB.transaction(fn conn ->
         case query_response_conn(conn, key) do
           {:ok, ^expected} ->
@@ -1227,7 +1229,7 @@ defmodule LemonGateway.Transports.Webhook.Idempotency do
     DB.encode_json!(["legacy", integration_id, idempotency_key])
   end
 
-  defp encode_store_key(other), do: DB.encode_json!(encode_term(other))
+  defp encode_store_key(other), do: DB.encode_json!(TermCodec.encode(other))
 
   defp decode_store_key("v1:" <> digest), do: {:ok, {:v1, digest}}
 
@@ -1237,7 +1239,7 @@ defmodule LemonGateway.Transports.Webhook.Idempotency do
         {:ok, {integration_id, idempotency_key}}
 
       {:ok, decoded} ->
-        {:ok, decode_term(decoded)}
+        {:ok, TermCodec.decode(decoded)}
 
       {:error, reason} ->
         {:error, reason}
@@ -1257,64 +1259,13 @@ defmodule LemonGateway.Transports.Webhook.Idempotency do
     end
   end
 
-  defp encode_term_json(term), do: DB.encode_json!(encode_term(term))
+  defp encode_term_json(term), do: DB.encode_json!(TermCodec.encode(term))
 
   defp decode_term_json(json) when is_binary(json) do
     with {:ok, raw} <- DB.decode_json(json) do
-      {:ok, decode_term(raw)}
+      {:ok, TermCodec.decode(raw)}
     end
   end
-
-  defp encode_term(tuple) when is_tuple(tuple),
-    do: %{"__tuple__" => tuple |> Tuple.to_list() |> Enum.map(&encode_term/1)}
-
-  defp encode_term(map) when is_map(map) do
-    atom_keys = for {k, _} <- map, is_atom(k), do: Atom.to_string(k)
-
-    base =
-      Map.new(map, fn {k, v} ->
-        {if(is_atom(k), do: Atom.to_string(k), else: to_string(k)), encode_term(v)}
-      end)
-
-    if atom_keys == [], do: base, else: Map.put(base, "__ak__", atom_keys)
-  end
-
-  defp encode_term(list) when is_list(list), do: Enum.map(list, &encode_term/1)
-  defp encode_term(v) when is_boolean(v) or is_nil(v), do: v
-  defp encode_term(v) when is_atom(v), do: %{"__atom__" => Atom.to_string(v)}
-  defp encode_term(v), do: v
-
-  defp decode_term(%{"__tuple__" => elems} = map) when map_size(map) == 1 and is_list(elems),
-    do: elems |> Enum.map(&decode_term/1) |> List.to_tuple()
-
-  defp decode_term(%{"__atom__" => name} = map) when map_size(map) == 1 and is_binary(name) do
-    String.to_existing_atom(name)
-  rescue
-    ArgumentError -> name
-  end
-
-  defp decode_term(map) when is_map(map) do
-    {atom_keys, rest} = Map.pop(map, "__ak__")
-    atom_set = if is_list(atom_keys), do: MapSet.new(atom_keys), else: MapSet.new()
-
-    Map.new(rest, fn {k, v} ->
-      key =
-        if MapSet.member?(atom_set, k) do
-          try do
-            String.to_existing_atom(k)
-          rescue
-            ArgumentError -> k
-          end
-        else
-          k
-        end
-
-      {key, decode_term(v)}
-    end)
-  end
-
-  defp decode_term(list) when is_list(list), do: Enum.map(list, &decode_term/1)
-  defp decode_term(v), do: v
 
   defp reclaimable_pending?(entry, now_ms) do
     state = Request.normalize_blank(Request.fetch(entry, :state))
@@ -1411,40 +1362,5 @@ defmodule LemonGateway.Transports.Webhook.Idempotency do
   defp maybe_put(map, _key, nil), do: map
   defp maybe_put(map, key, value), do: Map.put(map, key, value)
 
-  defp ensure_sweep(db) do
-    with pid when is_pid(pid) <- GenServer.whereis(db) do
-      cache_key = {:lemon_db_sweep, pid, @sweep_id}
-
-      if safe_cache_get(cache_key) != true do
-        _ = DB.register_sweep(db, @sweep_id, &sweep_expired_conn/2)
-        safe_cache_put(cache_key, true)
-      end
-    end
-
-    :ok
-  rescue
-    _ -> :ok
-  catch
-    :exit, _ -> :ok
-  end
-
-  defp safe_cache_get(key) do
-    RuntimeCache.get(key)
-  rescue
-    ArgumentError -> nil
-  end
-
-  defp safe_cache_put(key, value) do
-    RuntimeCache.put(key, value)
-  rescue
-    ArgumentError -> :ok
-  end
-
-  defp safe_db(fun) do
-    fun.()
-  rescue
-    _ -> {:error, :idempotency_unavailable}
-  catch
-    :exit, _ -> {:error, :idempotency_unavailable}
-  end
+  defp ensure_sweep(db), do: DB.ensure_sweep(db, @sweep_id, &sweep_expired_conn/2)
 end

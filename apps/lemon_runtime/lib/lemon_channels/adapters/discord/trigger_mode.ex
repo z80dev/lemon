@@ -3,6 +3,7 @@ defmodule LemonChannels.Adapters.Discord.TriggerMode do
 
   alias LemonCore.ChatScope
   alias LemonRuntime.DB
+  alias LemonRuntime.DB.Safe, as: SafeDB
 
   @channel "discord"
   @default_mode :mentions
@@ -62,7 +63,7 @@ defmodule LemonChannels.Adapters.Discord.TriggerMode do
   @spec clear_topic(String.t(), integer(), integer()) :: :ok | {:error, term()}
   def clear_topic(account_id, chat_id, topic_id)
       when is_binary(account_id) and is_integer(chat_id) and is_integer(topic_id) do
-    safe_db(fn ->
+    SafeDB.guard(fn ->
       DB.exec(
         "DELETE FROM channel_trigger_modes WHERE channel = ?1 AND scope_kind = 'topic' AND scope_key = ?2",
         [@channel, topic_scope_key(account_id, chat_id, topic_id)]
@@ -71,7 +72,7 @@ defmodule LemonChannels.Adapters.Discord.TriggerMode do
   end
 
   defp fetch_mode(scope_kind, scope_key) do
-    case safe_db(fn ->
+    case SafeDB.guard(fn ->
            DB.query_one(
              "SELECT mode_json FROM channel_trigger_modes WHERE channel = ?1 AND scope_kind = ?2 AND scope_key = ?3",
              [@channel, scope_kind, scope_key]
@@ -105,7 +106,7 @@ defmodule LemonChannels.Adapters.Discord.TriggerMode do
     now = System.system_time(:millisecond)
     json = DB.encode_json!(%{"mode" => Atom.to_string(mode), "updated_at" => now})
 
-    safe_db(fn ->
+    SafeDB.guard(fn ->
       DB.exec(
         """
         INSERT INTO channel_trigger_modes (channel, scope_kind, scope_key, mode_json, updated_at_ms)
@@ -121,12 +122,4 @@ defmodule LemonChannels.Adapters.Discord.TriggerMode do
 
   defp chat_scope_key(account_id, chat_id), do: "#{account_id}:#{chat_id}"
   defp topic_scope_key(account_id, chat_id, topic_id), do: "#{account_id}:#{chat_id}:#{topic_id}"
-
-  defp safe_db(fun) do
-    fun.()
-  rescue
-    _ -> {:error, :store_unavailable}
-  catch
-    :exit, _ -> {:error, :store_unavailable}
-  end
 end

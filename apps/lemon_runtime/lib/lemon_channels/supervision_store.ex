@@ -9,6 +9,7 @@ defmodule LemonChannels.SupervisionStore do
 
   alias LemonCore.Sqlite
   alias LemonRuntime.DB
+  alias LemonRuntime.DB.Safe, as: SafeDB
 
   @type identity ::
           {:goal | :kanban | :cron, binary(), binary(), :completed | :failed | :cancelled}
@@ -27,7 +28,7 @@ defmodule LemonChannels.SupervisionStore do
 
   @spec binding(DB.server(), binary()) :: {:ok, binding() | nil} | {:error, atom()}
   def binding(db, run_id) do
-    case safe_db(fn ->
+    case SafeDB.guard(fn ->
            DB.query_one(
              db,
              "SELECT binding_json FROM channels_supervision_bindings WHERE run_id_hash = ?1",
@@ -45,7 +46,7 @@ defmodule LemonChannels.SupervisionStore do
     run_hash = key(run_id)
     now = System.system_time(:millisecond)
 
-    case safe_db(fn ->
+    case SafeDB.guard(fn ->
            DB.transaction(db, fn conn ->
              case Sqlite.exec_changes(
                     conn,
@@ -88,7 +89,7 @@ defmodule LemonChannels.SupervisionStore do
 
   @spec notice(DB.server(), identity()) :: {:ok, notice() | nil} | {:error, atom()}
   def notice(db, identity) do
-    case safe_db(fn ->
+    case SafeDB.guard(fn ->
            DB.query_one(
              db,
              "SELECT notice_json FROM channels_supervision_notices WHERE identity_hash = ?1",
@@ -107,7 +108,7 @@ defmodule LemonChannels.SupervisionStore do
     id_hash = key(identity)
     now = Map.get(replacement, :updated_at_ms) || System.system_time(:millisecond)
 
-    case safe_db(fn ->
+    case SafeDB.guard(fn ->
            DB.exec_changes(
              db,
              """
@@ -127,7 +128,7 @@ defmodule LemonChannels.SupervisionStore do
     id_hash = key(identity)
     now = Map.get(replacement, :updated_at_ms) || System.system_time(:millisecond)
 
-    case safe_db(fn ->
+    case SafeDB.guard(fn ->
            DB.transaction(db, fn conn ->
              case Sqlite.query_one(
                     conn,
@@ -169,7 +170,7 @@ defmodule LemonChannels.SupervisionStore do
 
   @spec notices(DB.server()) :: {:ok, [notice()]} | {:error, atom()}
   def notices(db) do
-    case safe_db(fn ->
+    case SafeDB.guard(fn ->
            DB.query_all(db, "SELECT notice_json FROM channels_supervision_notices", [])
          end) do
       {:ok, rows} ->
@@ -190,7 +191,7 @@ defmodule LemonChannels.SupervisionStore do
 
   @doc false
   def delete_binding(db \\ DB, run_id) do
-    safe_db(fn ->
+    SafeDB.guard(fn ->
       DB.exec(db, "DELETE FROM channels_supervision_bindings WHERE run_id_hash = ?1", [
         key(run_id)
       ])
@@ -199,7 +200,7 @@ defmodule LemonChannels.SupervisionStore do
 
   @doc false
   def delete_notice(db \\ DB, identity) do
-    safe_db(fn ->
+    SafeDB.guard(fn ->
       DB.exec(db, "DELETE FROM channels_supervision_notices WHERE identity_hash = ?1", [
         key(identity)
       ])
@@ -318,12 +319,4 @@ defmodule LemonChannels.SupervisionStore do
   defp decode_atom(_), do: {:error, :invalid_atom}
 
   defp key(value), do: :crypto.hash(:sha256, :erlang.term_to_binary(value)) |> Base.encode16()
-
-  defp safe_db(fun) do
-    fun.()
-  rescue
-    _ -> {:error, :store_unavailable}
-  catch
-    :exit, _ -> {:error, :store_unavailable}
-  end
 end

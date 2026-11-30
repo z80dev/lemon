@@ -4,8 +4,9 @@ defmodule LemonControlPlane.SessionMaintenance do
   require Logger
 
   alias CodingAgent.ControlPlaneProvider
-  alias LemonCore.{RuntimeCache, Sqlite}
+  alias LemonCore.Sqlite
   alias LemonRuntime.DB
+  alias LemonRuntime.DB.Safe, as: SafeDB
 
   @table "session_maintenance_previews"
   @sweep_id :session_maintenance_previews_ttl
@@ -75,7 +76,7 @@ defmodule LemonControlPlane.SessionMaintenance do
 
           preview_json = encode_entry(entry)
 
-          case safe_db(fn ->
+          case SafeDB.guard(:maintenance_unavailable, fn ->
                  DB.write_durable(owner, fn conn ->
                    with :ok <-
                           Sqlite.exec(
@@ -151,7 +152,7 @@ defmodule LemonControlPlane.SessionMaintenance do
           owner_tag = owner_token(owner)
           now = System.system_time(:millisecond)
 
-          case safe_db(fn ->
+          case SafeDB.guard(:maintenance_unavailable, fn ->
                  DB.write_durable(owner, fn conn ->
                    case Sqlite.query_one(
                           conn,
@@ -350,40 +351,5 @@ defmodule LemonControlPlane.SessionMaintenance do
     end
   end
 
-  defp ensure_sweep(db) do
-    with pid when is_pid(pid) <- GenServer.whereis(db) do
-      cache_key = {:lemon_db_sweep, pid, @sweep_id}
-
-      if safe_cache_get(cache_key) != true do
-        _ = DB.register_sweep(db, @sweep_id, &DB.sweep_expired(&1, @table, &2))
-        safe_cache_put(cache_key, true)
-      end
-    end
-
-    :ok
-  rescue
-    _ -> :ok
-  catch
-    :exit, _ -> :ok
-  end
-
-  defp safe_cache_get(key) do
-    RuntimeCache.get(key)
-  rescue
-    ArgumentError -> nil
-  end
-
-  defp safe_cache_put(key, value) do
-    RuntimeCache.put(key, value)
-  rescue
-    ArgumentError -> :ok
-  end
-
-  defp safe_db(fun) do
-    fun.()
-  rescue
-    _ -> {:error, :maintenance_unavailable}
-  catch
-    :exit, _ -> {:error, :maintenance_unavailable}
-  end
+  defp ensure_sweep(db), do: DB.ensure_expiry_sweep(db, @sweep_id, @table)
 end

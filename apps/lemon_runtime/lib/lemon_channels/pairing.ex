@@ -17,8 +17,9 @@ defmodule LemonChannels.Pairing do
   """
   use GenServer
 
-  alias LemonCore.{Redact, RuntimeCache, Sqlite}
+  alias LemonCore.{Redact, Sqlite}
   alias LemonRuntime.DB
+  alias LemonRuntime.DB.Safe, as: SafeDB
 
   @table "channel_pairing_requests"
   @sweep_id :channel_pairing_requests_ttl
@@ -233,7 +234,7 @@ defmodule LemonChannels.Pairing do
   end
 
   defp pending(state, now) do
-    case safe_db(fn ->
+    case SafeDB.guard(fn ->
            DB.transaction(state.store, fn conn ->
              with :ok <-
                     Sqlite.exec(
@@ -269,7 +270,7 @@ defmodule LemonChannels.Pairing do
   end
 
   defp take_row(db, key) do
-    safe_db(fn ->
+    SafeDB.guard(fn ->
       DB.transaction(db, fn conn ->
         case Sqlite.query_one(
                conn,
@@ -295,7 +296,7 @@ defmodule LemonChannels.Pairing do
   end
 
   defp put_new_row(db, key, row) do
-    case safe_db(fn ->
+    case SafeDB.guard(fn ->
            DB.exec_changes(
              db,
              """
@@ -312,7 +313,7 @@ defmodule LemonChannels.Pairing do
   end
 
   defp put_row(db, key, row) do
-    safe_db(fn ->
+    SafeDB.guard(fn ->
       DB.exec(
         db,
         """
@@ -330,7 +331,7 @@ defmodule LemonChannels.Pairing do
 
   @doc false
   def list_rows(db \\ DB) do
-    case safe_db(fn ->
+    case SafeDB.guard(fn ->
            DB.query_all(db, "SELECT request_key, request_json FROM #{@table}", [])
          end) do
       {:ok, rows} ->
@@ -444,40 +445,5 @@ defmodule LemonChannels.Pairing do
 
   defp safe_name(_name), do: "Unknown"
 
-  defp ensure_sweep(db) do
-    with pid when is_pid(pid) <- GenServer.whereis(db) do
-      cache_key = {:lemon_db_sweep, pid, @sweep_id}
-
-      if safe_cache_get(cache_key) != true do
-        _ = DB.register_sweep(db, @sweep_id, &DB.sweep_expired(&1, @table, &2))
-        safe_cache_put(cache_key, true)
-      end
-    end
-
-    :ok
-  rescue
-    _ -> :ok
-  catch
-    :exit, _ -> :ok
-  end
-
-  defp safe_cache_get(key) do
-    RuntimeCache.get(key)
-  rescue
-    ArgumentError -> nil
-  end
-
-  defp safe_cache_put(key, value) do
-    RuntimeCache.put(key, value)
-  rescue
-    ArgumentError -> :ok
-  end
-
-  defp safe_db(fun) do
-    fun.()
-  rescue
-    _ -> {:error, :store_unavailable}
-  catch
-    :exit, _ -> {:error, :store_unavailable}
-  end
+  defp ensure_sweep(db), do: DB.ensure_expiry_sweep(db, @sweep_id, @table)
 end

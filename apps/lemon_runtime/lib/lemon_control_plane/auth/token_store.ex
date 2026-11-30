@@ -19,8 +19,9 @@ defmodule LemonControlPlane.Auth.TokenStore do
   Backed by `LemonRuntime.DB` tables `session_tokens` and `session_token_heads`.
   """
 
-  alias LemonCore.{RuntimeCache, Sqlite}
+  alias LemonCore.Sqlite
   alias LemonRuntime.DB
+  alias LemonRuntime.DB.Safe, as: SafeDB
 
   # Default token TTL: 24 hours
   @default_ttl_ms 24 * 60 * 60 * 1000
@@ -157,7 +158,7 @@ defmodule LemonControlPlane.Auth.TokenStore do
   """
   @spec revoke(String.t()) :: :ok | {:error, term()}
   def revoke(token) when is_binary(token) do
-    case safe_db(fn -> DB.exec("DELETE FROM session_tokens WHERE token = ?1", [token]) end) do
+    case SafeDB.guard(fn -> DB.exec("DELETE FROM session_tokens WHERE token = ?1", [token]) end) do
       :ok -> :ok
       {:error, reason} -> {:error, reason}
     end
@@ -171,7 +172,7 @@ defmodule LemonControlPlane.Auth.TokenStore do
       when is_binary(type) and is_binary(identity_id) and identity_id != "" do
     now = System.system_time(:millisecond)
 
-    safe_db(fn ->
+    SafeDB.guard(fn ->
       DB.transaction(fn conn ->
         with :ok <- maybe_invalidate_identity_head_conn(conn, type, identity_id, now),
              {:ok, count} <-
@@ -210,7 +211,9 @@ defmodule LemonControlPlane.Auth.TokenStore do
   def cleanup_expired do
     now = System.system_time(:millisecond)
 
-    case safe_db(fn -> DB.write(fn conn -> DB.sweep_expired(conn, "session_tokens", now) end) end) do
+    case SafeDB.guard(fn ->
+           DB.write(fn conn -> DB.sweep_expired(conn, "session_tokens", now) end)
+         end) do
       {:ok, count} when is_integer(count) -> {:ok, count}
       _ -> {:ok, 0}
     end
@@ -224,7 +227,7 @@ defmodule LemonControlPlane.Auth.TokenStore do
   def list_active do
     now = System.system_time(:millisecond)
 
-    case safe_db(fn ->
+    case SafeDB.guard(fn ->
            DB.query_all(
              "SELECT token, token_json FROM session_tokens WHERE expires_at_ms > ?1",
              [now]
@@ -343,7 +346,7 @@ defmodule LemonControlPlane.Auth.TokenStore do
   @doc false
   @spec delete_node_head(String.t()) :: :ok | {:error, term()}
   def delete_node_head(node_id) when is_binary(node_id) and node_id != "" do
-    safe_db(fn ->
+    SafeDB.guard(fn ->
       DB.exec("DELETE FROM session_token_heads WHERE identity_key = ?1", [
         head_key("node", node_id)
       ])
@@ -372,7 +375,7 @@ defmodule LemonControlPlane.Auth.TokenStore do
     min_extension_ms = Keyword.get(opts, :min_extension_ms, 3_600_000)
     key = head_key("node", node_id)
 
-    case safe_db(fn ->
+    case SafeDB.guard(fn ->
            DB.transaction(fn conn ->
              touch_in_tx(conn, key, node_id, generation, now_ms, min_extension_ms)
            end)
@@ -437,7 +440,7 @@ defmodule LemonControlPlane.Auth.TokenStore do
     key = head_key("node", node_id)
     now = System.system_time(:millisecond)
 
-    safe_db(fn ->
+    SafeDB.guard(fn ->
       DB.transaction(fn conn ->
         with {:ok, current} <- fetch_head_conn(conn, key),
              :ok <- expected_generation(current, opts) do
@@ -467,7 +470,7 @@ defmodule LemonControlPlane.Auth.TokenStore do
   defp maybe_invalidate_identity_head_conn(_conn, _type, _identity_id, _now), do: :ok
 
   defp put_token_row(db, token, info) do
-    safe_db(fn ->
+    SafeDB.guard(fn ->
       DB.write(db, fn conn -> upsert_token_conn(conn, token, info) end)
     end)
   end
@@ -512,7 +515,7 @@ defmodule LemonControlPlane.Auth.TokenStore do
   end
 
   defp fetch_token_row(db, token) do
-    safe_db(fn ->
+    SafeDB.guard(fn ->
       case DB.query_one(db, "SELECT token_json FROM session_tokens WHERE token = ?1", [token]) do
         {:ok, nil} -> {:ok, nil}
         {:ok, [json]} -> decode_token_json(json)
@@ -530,7 +533,7 @@ defmodule LemonControlPlane.Auth.TokenStore do
   end
 
   defp fetch_head_row(db, key) do
-    safe_db(fn ->
+    SafeDB.guard(fn ->
       case DB.query_one(db, "SELECT head_json FROM session_token_heads WHERE identity_key = ?1", [
              key
            ]) do
@@ -725,40 +728,5 @@ defmodule LemonControlPlane.Auth.TokenStore do
     end
   end
 
-  defp ensure_sweep(db) do
-    with pid when is_pid(pid) <- GenServer.whereis(db) do
-      cache_key = {:lemon_db_sweep, pid, @sweep_id}
-
-      if safe_cache_get(cache_key) != true do
-        _ = DB.register_sweep(db, @sweep_id, &DB.sweep_expired(&1, "session_tokens", &2))
-        safe_cache_put(cache_key, true)
-      end
-    end
-
-    :ok
-  rescue
-    _ -> :ok
-  catch
-    :exit, _ -> :ok
-  end
-
-  defp safe_cache_get(key) do
-    RuntimeCache.get(key)
-  rescue
-    ArgumentError -> nil
-  end
-
-  defp safe_cache_put(key, value) do
-    RuntimeCache.put(key, value)
-  rescue
-    ArgumentError -> :ok
-  end
-
-  defp safe_db(fun) do
-    fun.()
-  rescue
-    _ -> {:error, :store_unavailable}
-  catch
-    :exit, _ -> {:error, :store_unavailable}
-  end
+  defp ensure_sweep(db), do: DB.ensure_expiry_sweep(db, @sweep_id, "session_tokens")
 end

@@ -20,6 +20,7 @@ defmodule LemonAutomation.KanbanStore do
   alias LemonAutomation.KanbanAuthority
   alias LemonCore.{Introspection, Sqlite, ToolPolicy}
   alias LemonRuntime.DB
+  alias LemonRuntime.DB.Safe, as: SafeDB
 
   @protected_task_attrs ~w(run_id runId session_key sessionKey meta)
   # Board `codingWorkflow` is creator configuration; on a card it is the
@@ -171,7 +172,7 @@ defmodule LemonAutomation.KanbanStore do
 
   @spec get_board(binary()) :: map()
   def get_board(board_id) when is_binary(board_id) do
-    case db_query_one("SELECT board_json FROM kanban_boards WHERE board_id = ?1", [board_id]) do
+    case SafeDB.query_one("SELECT board_json FROM kanban_boards WHERE board_id = ?1", [board_id]) do
       {:ok, [json]} ->
         case decode_map(json) do
           board when is_map(board) -> normalize_board(board)
@@ -187,7 +188,7 @@ defmodule LemonAutomation.KanbanStore do
   @spec list_boards(keyword()) :: [map()] | {:ok, [map()]} | {:error, term()}
   def list_boards(opts \\ []) do
     result =
-      case db_query_all("SELECT board_json FROM kanban_boards ORDER BY updated_at_ms DESC") do
+      case SafeDB.query_all("SELECT board_json FROM kanban_boards ORDER BY updated_at_ms DESC") do
         {:ok, rows} ->
           boards =
             rows
@@ -279,7 +280,7 @@ defmodule LemonAutomation.KanbanStore do
 
   @spec get_task(binary()) :: map()
   def get_task(task_id) when is_binary(task_id) do
-    case db_query_one("SELECT task_json FROM kanban_tasks WHERE task_id = ?1", [task_id]) do
+    case SafeDB.query_one("SELECT task_json FROM kanban_tasks WHERE task_id = ?1", [task_id]) do
       {:ok, [json]} ->
         case decode_map(json) do
           task when is_map(task) -> normalize_task(task)
@@ -307,7 +308,7 @@ defmodule LemonAutomation.KanbanStore do
       end
 
     result =
-      case db_query_all(sql, params) do
+      case SafeDB.query_all(sql, params) do
         {:ok, rows} ->
           tasks =
             rows
@@ -356,7 +357,7 @@ defmodule LemonAutomation.KanbanStore do
          unique_ids}
       end
 
-    case db_query_all(sql, params) do
+    case SafeDB.query_all(sql, params) do
       {:ok, rows} ->
         grouped =
           rows
@@ -486,7 +487,7 @@ defmodule LemonAutomation.KanbanStore do
   end
 
   defp lease_task_tx(board_id, worker_id, opts) do
-    db_transaction(fn conn ->
+    SafeDB.transaction(fn conn ->
       with {:ok, board} <- fetch_board_conn(conn, board_id) do
         from_status = string_opt(opts[:from_status]) || List.first(board.columns) || "todo"
         to_status = lease_status(board.columns)
@@ -783,7 +784,7 @@ defmodule LemonAutomation.KanbanStore do
     board = get_board(board_id)
 
     result =
-      db_transaction(fn conn ->
+      SafeDB.transaction(fn conn ->
         with :ok <- Sqlite.exec(conn, "DELETE FROM kanban_tasks WHERE board_id = ?1", [board_id]) do
           Sqlite.exec(conn, "DELETE FROM kanban_boards WHERE board_id = ?1", [board_id])
         end
@@ -1285,7 +1286,7 @@ defmodule LemonAutomation.KanbanStore do
   end
 
   defp upsert_board(board) do
-    db_exec(
+    SafeDB.exec(
       """
       INSERT INTO kanban_boards (board_id, board_json, updated_at_ms)
       VALUES (?1, ?2, ?3)
@@ -1298,7 +1299,7 @@ defmodule LemonAutomation.KanbanStore do
   end
 
   defp upsert_task(task) do
-    db_exec(
+    SafeDB.exec(
       """
       INSERT INTO kanban_tasks (task_id, board_id, status, task_json, updated_at_ms)
       VALUES (?1, ?2, ?3, ?4, ?5)
@@ -1324,7 +1325,7 @@ defmodule LemonAutomation.KanbanStore do
     unique_ids = Enum.uniq(board_ids)
     placeholders = Enum.map_join(1..length(unique_ids), ", ", &"?#{&1}")
 
-    case db_query_all(
+    case SafeDB.query_all(
            "SELECT task_json FROM kanban_tasks WHERE board_id IN (#{placeholders})",
            unique_ids
          ) do
@@ -1344,30 +1345,6 @@ defmodule LemonAutomation.KanbanStore do
       {:ok, map} when is_map(map) -> map
       _ -> nil
     end
-  end
-
-  defp db_exec(sql, params) do
-    DB.exec(sql, params)
-  catch
-    :exit, reason -> {:error, {:db_exit, reason}}
-  end
-
-  defp db_query_one(sql, params) do
-    DB.query_one(sql, params)
-  catch
-    :exit, reason -> {:error, {:db_exit, reason}}
-  end
-
-  defp db_query_all(sql, params \\ []) do
-    DB.query_all(sql, params)
-  catch
-    :exit, reason -> {:error, {:db_exit, reason}}
-  end
-
-  defp db_transaction(fun) do
-    DB.transaction(fun)
-  catch
-    :exit, reason -> {:error, {:db_exit, reason}}
   end
 
   defp field(map, key), do: Map.get(map, key) || Map.get(map, Atom.to_string(key))

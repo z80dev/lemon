@@ -9,9 +9,10 @@ defmodule LemonControlPlane.MemoryTransfer do
   """
 
   alias LemonControlPlane.Protocol.Errors
-  alias LemonCore.{JSONPayload, ProfileStore, RuntimeCache}
+  alias LemonCore.{JSONPayload, ProfileStore}
   alias LemonAgent.NodeRegistry
   alias LemonRuntime.DB
+  alias LemonRuntime.DB.Safe, as: SafeDB
   alias LemonSkills.ProfileMemoryTransfer
 
   @table "control_memory_transfers"
@@ -580,7 +581,7 @@ defmodule LemonControlPlane.MemoryTransfer do
   end
 
   defp fetch_transfer(db, mutation_id) do
-    case safe_db(fn ->
+    case SafeDB.guard(:memory_unavailable, fn ->
            DB.query_one(
              db,
              "SELECT transfer_json FROM #{@table} WHERE transfer_id = ?1",
@@ -605,7 +606,7 @@ defmodule LemonControlPlane.MemoryTransfer do
     ensure_sweep(db)
     now = System.system_time(:millisecond)
 
-    case safe_db(fn ->
+    case SafeDB.guard(:memory_unavailable, fn ->
            DB.exec_changes(
              db,
              """
@@ -628,7 +629,7 @@ defmodule LemonControlPlane.MemoryTransfer do
     expires_at_ms =
       if next["state"] in ["completed", "failed"], do: now + @terminal_retention_ms, else: nil
 
-    safe_db(fn ->
+    SafeDB.guard(:memory_unavailable, fn ->
       DB.exec(
         db,
         """
@@ -642,43 +643,6 @@ defmodule LemonControlPlane.MemoryTransfer do
         [mutation_id, DB.encode_json!(next), now, expires_at_ms]
       )
     end)
-  end
-
-  defp ensure_sweep(db) do
-    with pid when is_pid(pid) <- GenServer.whereis(db) do
-      cache_key = {:lemon_db_sweep, pid, @sweep_id}
-
-      if safe_cache_get(cache_key) != true do
-        _ = DB.register_sweep(db, @sweep_id, &DB.sweep_expired(&1, @table, &2))
-        safe_cache_put(cache_key, true)
-      end
-    end
-
-    :ok
-  rescue
-    _ -> :ok
-  catch
-    :exit, _ -> :ok
-  end
-
-  defp safe_cache_get(key) do
-    RuntimeCache.get(key)
-  rescue
-    ArgumentError -> nil
-  end
-
-  defp safe_cache_put(key, value) do
-    RuntimeCache.put(key, value)
-  rescue
-    ArgumentError -> :ok
-  end
-
-  defp safe_db(fun) do
-    fun.()
-  rescue
-    _ -> {:error, :memory_unavailable}
-  catch
-    :exit, _ -> {:error, :memory_unavailable}
   end
 
   defp valid_id?(value, max, pattern),
@@ -738,4 +702,6 @@ defmodule LemonControlPlane.MemoryTransfer do
           })}
 
   defp error(_), do: {:error, Errors.unavailable("Profile memory transfer is unavailable")}
+
+  defp ensure_sweep(db), do: DB.ensure_expiry_sweep(db, @sweep_id, @table)
 end

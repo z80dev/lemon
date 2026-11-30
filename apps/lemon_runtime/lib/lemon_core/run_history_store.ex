@@ -252,7 +252,7 @@ defmodule LemonCore.RunHistoryStore do
 
   def handle_call({:delete_session, session_key}, _from, state) do
     result =
-      case safe_db_transaction(state.db, fn conn ->
+      case SafeDB.transaction(state.db, fn conn ->
              with :ok <- Sqlite.exec(conn, @delete_by_session_sql, [session_key]),
                   {:ok, [0]} <- Sqlite.query_one(conn, @count_by_session_sql, [session_key]) do
                :ok
@@ -279,7 +279,7 @@ defmodule LemonCore.RunHistoryStore do
 
   def handle_call({:count, session_key}, _from, state) do
     result =
-      case safe_db_query_one(state.db, @count_by_session_sql, [session_key]) do
+      case SafeDB.query_one(state.db, @count_by_session_sql, [session_key]) do
         {:ok, [count]} when is_integer(count) and count >= 0 ->
           {:ok, count}
 
@@ -293,7 +293,7 @@ defmodule LemonCore.RunHistoryStore do
 
   def handle_call({:get, session_key, limit}, _from, state) do
     result =
-      case safe_db_query_all(state.db, @get_by_session_sql, [session_key, limit]) do
+      case SafeDB.query_all(state.db, @get_by_session_sql, [session_key, limit]) do
         {:ok, rows} ->
           decode_rows(rows, [])
 
@@ -307,7 +307,7 @@ defmodule LemonCore.RunHistoryStore do
 
   def handle_call(:list_all, _from, state) do
     result =
-      case safe_db_query_all(
+      case SafeDB.query_all(
              state.db,
              "SELECT session_key, started_at_ms, run_id, summary_json, events_json FROM run_history",
              []
@@ -330,7 +330,7 @@ defmodule LemonCore.RunHistoryStore do
   @impl true
   def handle_info(:sweep, state) do
     cutoff = System.system_time(:millisecond) - state.retention_ms
-    _ = safe_db_exec(state.db, @sweep_sql, [cutoff])
+    _ = SafeDB.exec(state.db, @sweep_sql, [cutoff])
     {:noreply, state}
   end
 
@@ -430,7 +430,7 @@ defmodule LemonCore.RunHistoryStore do
   end
 
   defp do_put(db, session_key, started_at_ms, run_id_str, summary_json, events_json) do
-    safe_db_exec(db, @put_sql, [
+    SafeDB.exec(db, @put_sql, [
       session_key,
       started_at_ms,
       run_id_str,
@@ -440,7 +440,7 @@ defmodule LemonCore.RunHistoryStore do
   end
 
   defp maybe_trim_session(state, session_key) do
-    case safe_db_transaction(state.db, fn conn ->
+    case SafeDB.transaction(state.db, fn conn ->
            case Sqlite.query_one(conn, @count_by_session_sql, [session_key]) do
              {:ok, [count]} when is_integer(count) and count > state.max_per_session ->
                excess = count - state.max_per_session
@@ -495,30 +495,6 @@ defmodule LemonCore.RunHistoryStore do
         Logger.warning("[RunHistoryStore] undecodable history row")
         {:error, :corrupt_history}
     end
-  end
-
-  defp safe_db_query_all(db, sql, params) do
-    DB.query_all(db, sql, params)
-  catch
-    :exit, reason -> {:error, reason}
-  end
-
-  defp safe_db_query_one(db, sql, params) do
-    DB.query_one(db, sql, params)
-  catch
-    :exit, reason -> {:error, reason}
-  end
-
-  defp safe_db_exec(db, sql, params) do
-    DB.exec(db, sql, params)
-  catch
-    :exit, reason -> {:error, reason}
-  end
-
-  defp safe_db_transaction(db, fun) do
-    DB.transaction(db, fun)
-  catch
-    :exit, reason -> {:error, reason}
   end
 
   defp safe_location(db) do

@@ -5,13 +5,14 @@ defmodule LemonChannels.Adapters.Xmtp.CursorStore do
   # inbox from the persistent XMTP database after a restart.
 
   alias LemonRuntime.DB
+  alias LemonRuntime.DB.Safe, as: SafeDB
 
   @table "xmtp_inbound_cursors"
 
   @doc "Load every conversation cursor for `account_id`; a failed read is an error, never empty."
   @spec load(binary()) :: {:ok, %{binary() => non_neg_integer()}} | {:error, :store_unavailable}
   def load(account_id) when is_binary(account_id) do
-    case safe_db(fn -> DB.query_all("SELECT cursor_json FROM #{@table}") end) do
+    case SafeDB.guard(fn -> DB.query_all("SELECT cursor_json FROM #{@table}") end) do
       {:ok, rows} ->
         cursors =
           Enum.reduce(rows, %{}, fn [json], acc ->
@@ -50,7 +51,7 @@ defmodule LemonChannels.Adapters.Xmtp.CursorStore do
         "sent_at_ns" => sent_at_ns
       })
 
-    safe_db(fn ->
+    SafeDB.guard(fn ->
       DB.exec(
         """
         INSERT INTO #{@table} (cursor_key, cursor_json, updated_at_ms)
@@ -62,13 +63,5 @@ defmodule LemonChannels.Adapters.Xmtp.CursorStore do
         [key, json, now]
       )
     end)
-  end
-
-  defp safe_db(fun) do
-    fun.()
-  rescue
-    _ -> {:error, :store_unavailable}
-  catch
-    :exit, _ -> {:error, :store_unavailable}
   end
 end

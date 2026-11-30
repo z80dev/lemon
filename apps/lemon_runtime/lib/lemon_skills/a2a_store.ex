@@ -13,6 +13,7 @@ defmodule LemonSkills.A2AStore do
 
   alias LemonCore.{Id, Sqlite}
   alias LemonRuntime.DB
+  alias LemonRuntime.DB.Safe, as: SafeDB
 
   @max_list 1_000
 
@@ -46,7 +47,7 @@ defmodule LemonSkills.A2AStore do
     db = db(opts)
     dir_str = direction_to_string(direction)
 
-    case safe_db(fn ->
+    case SafeDB.guard(fn ->
            DB.exec_changes(
              db,
              """
@@ -74,7 +75,7 @@ defmodule LemonSkills.A2AStore do
 
   @spec get_context(direction(), binary(), binary(), keyword()) :: map() | nil
   def get_context(direction, peer_id, context_id, opts \\ []) do
-    case safe_db(fn ->
+    case SafeDB.guard(fn ->
            DB.query_one(
              db(opts),
              """
@@ -111,7 +112,7 @@ defmodule LemonSkills.A2AStore do
     with {:ok, %{agent_id: ^agent_id, session_key: ^session_key} = context} <-
            create_context(:outbound, peer_id, attrs, opts),
          :ok <-
-           safe_db(fn ->
+           SafeDB.guard(fn ->
              DB.exec(
                db(opts),
                """
@@ -145,7 +146,7 @@ defmodule LemonSkills.A2AStore do
   @spec default_context(binary(), owner(), keyword()) :: map() | nil
   def default_context(peer_id, {agent_id, session_key} = owner, opts \\ [])
       when is_binary(peer_id) and owner?(agent_id, session_key) do
-    case safe_db(fn ->
+    case SafeDB.guard(fn ->
            DB.query_one(
              db(opts),
              """
@@ -168,7 +169,7 @@ defmodule LemonSkills.A2AStore do
   def increment_turn(direction, peer_id, context_id, opts \\ []) do
     dir_str = direction_to_string(direction)
 
-    safe_db(fn ->
+    SafeDB.guard(fn ->
       DB.transaction(db(opts), fn conn ->
         case Sqlite.query_one(
                conn,
@@ -221,7 +222,7 @@ defmodule LemonSkills.A2AStore do
   def put_task(task, opts \\ []) when is_map(task) do
     case normalize_task(task) do
       %{direction: :inbound, id: id} = record when is_binary(id) ->
-        safe_db(fn ->
+        SafeDB.guard(fn ->
           DB.exec(
             db(opts),
             """
@@ -267,7 +268,7 @@ defmodule LemonSkills.A2AStore do
 
   @spec update_task(binary(), (map() -> map()), keyword()) :: {:ok, map()} | {:error, term()}
   def update_task(task_id, fun, opts \\ []) when is_function(fun, 1) do
-    safe_db(fn ->
+    SafeDB.guard(fn ->
       DB.transaction(db(opts), fn conn ->
         case Sqlite.query_one(
                conn,
@@ -316,7 +317,7 @@ defmodule LemonSkills.A2AStore do
   def list_tasks(peer_id, opts \\ []) do
     limit = opts |> Keyword.get(:limit, 100) |> min(@max_list) |> max(1)
 
-    case safe_db(fn ->
+    case SafeDB.guard(fn ->
            DB.query_all(
              db(opts),
              """
@@ -342,7 +343,7 @@ defmodule LemonSkills.A2AStore do
   end
 
   defp inbound_task(server, task_id) do
-    case safe_db(fn ->
+    case SafeDB.guard(fn ->
            DB.query_one(
              server,
              "SELECT task_json FROM a2a_tasks WHERE task_id = ?1 AND direction = 'inbound'",
@@ -390,7 +391,7 @@ defmodule LemonSkills.A2AStore do
       when is_binary(peer_id) and owner?(agent_id, session_key) and is_binary(task_id) do
     key = outbound_task_key(peer_id, task_id)
 
-    case safe_db(fn ->
+    case SafeDB.guard(fn ->
            DB.query_one(
              db(opts),
              """
@@ -415,7 +416,7 @@ defmodule LemonSkills.A2AStore do
   defp put_owned_task_record(%{agent_id: agent_id, session_key: session_key} = record, server) do
     key = outbound_task_key(record.peer_id, record.id)
 
-    safe_db(fn ->
+    SafeDB.guard(fn ->
       DB.transaction(server, fn conn ->
         case Sqlite.query_one(
                conn,
@@ -483,7 +484,7 @@ defmodule LemonSkills.A2AStore do
       created_at_ms: Map.get(attrs, :created_at_ms) || now_ms()
     }
 
-    safe_db(fn ->
+    SafeDB.guard(fn ->
       DB.transaction(db(opts), fn conn ->
         case Sqlite.query_one(
                conn,
@@ -524,7 +525,7 @@ defmodule LemonSkills.A2AStore do
 
   @spec get_message(binary(), keyword()) :: map() | nil
   def get_message(message_id, opts \\ []) when is_binary(message_id) do
-    case safe_db(fn ->
+    case SafeDB.guard(fn ->
            DB.query_one(
              db(opts),
              "SELECT message_json FROM a2a_messages WHERE message_id = ?1 LIMIT 1",
@@ -547,7 +548,7 @@ defmodule LemonSkills.A2AStore do
     limit = opts |> Keyword.get(:limit, 100) |> min(@max_list) |> max(1)
     direction = Keyword.get(opts, :direction)
 
-    case safe_db(fn ->
+    case SafeDB.guard(fn ->
            DB.query_all(
              db(opts),
              """
@@ -735,12 +736,4 @@ defmodule LemonSkills.A2AStore do
   defp outbound_task_key(peer_id, task_id), do: "outbound:#{peer_id}:#{task_id}"
   defp db(opts), do: Keyword.get(opts, :db, Keyword.get(opts, :store, DB))
   defp now_ms, do: System.system_time(:millisecond)
-
-  defp safe_db(fun) do
-    fun.()
-  rescue
-    _ -> {:error, :store_unavailable}
-  catch
-    :exit, _ -> {:error, :store_unavailable}
-  end
 end

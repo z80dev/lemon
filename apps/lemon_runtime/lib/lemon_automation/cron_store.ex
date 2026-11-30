@@ -33,6 +33,7 @@ defmodule LemonAutomation.CronStore do
   alias LemonAutomation.{CronJob, CronRun}
   alias LemonCore.Sqlite
   alias LemonRuntime.{CoreDB, DB}
+  alias LemonRuntime.DB.Safe, as: SafeDB
 
   @global_pause_key "global_pause"
   @monitor_kind "monitor"
@@ -123,7 +124,7 @@ defmodule LemonAutomation.CronStore do
     storage_map = CronJob.to_storage_map(job)
 
     with :ok <- check_fault({:put, :cron_jobs, job.id, storage_map}) do
-      db_exec(
+      SafeDB.exec(
         """
         INSERT INTO cron_jobs (job_id, enabled, next_run_at_ms, job_json, updated_at_ms)
         VALUES (?1, ?2, ?3, ?4, ?5)
@@ -157,7 +158,7 @@ defmodule LemonAutomation.CronStore do
     storage_map = CronJob.to_storage_map(job)
 
     with :ok <- check_fault({:put_new, :cron_jobs, job.id, storage_map}) do
-      case db_exec_changes(
+      case SafeDB.exec_changes(
              """
              INSERT INTO cron_jobs (job_id, enabled, next_run_at_ms, job_json, updated_at_ms)
              VALUES (?1, ?2, ?3, ?4, ?5)
@@ -185,7 +186,7 @@ defmodule LemonAutomation.CronStore do
   def get_job(job_id) do
     with :ok <- check_fault({:get, :cron_jobs, job_id}),
          {:ok, [json]} <-
-           db_query_one("SELECT job_json FROM cron_jobs WHERE job_id = ?1", [job_id]) do
+           SafeDB.query_one("SELECT job_json FROM cron_jobs WHERE job_id = ?1", [job_id]) do
       decode_job(json)
     else
       _ -> nil
@@ -199,7 +200,7 @@ defmodule LemonAutomation.CronStore do
   def delete_job(job_id) do
     with :ok <- delete_failure_alert_state(job_id),
          :ok <- check_fault({:delete, :cron_jobs, job_id}) do
-      db_exec("DELETE FROM cron_jobs WHERE job_id = ?1", [job_id])
+      SafeDB.exec("DELETE FROM cron_jobs WHERE job_id = ?1", [job_id])
     end
   end
 
@@ -207,7 +208,7 @@ defmodule LemonAutomation.CronStore do
   def get_failure_alert_state(job_id) do
     with :ok <- check_fault({:get, :cron_failure_alert_state, job_id}),
          {:ok, [json]} <-
-           db_query_one(
+           SafeDB.query_one(
              "SELECT state_json FROM cron_job_states WHERE job_id = ?1 AND kind = ?2",
              [job_id, @failure_alert_kind]
            ),
@@ -244,7 +245,7 @@ defmodule LemonAutomation.CronStore do
 
       json = DB.encode_json!(notice)
 
-      case db_transaction(fn conn ->
+      case SafeDB.transaction(fn conn ->
              with :ok <-
                     Sqlite.exec(
                       conn,
@@ -290,7 +291,7 @@ defmodule LemonAutomation.CronStore do
   @doc "Resolve the local notice after recovery or successful alert admission."
   def clear_failure_notice(job_id) do
     with :ok <- check_fault({:delete, :cron_failure_notices, job_id}) do
-      db_exec(
+      SafeDB.exec(
         "DELETE FROM cron_failure_notices WHERE notice_id = ?1 OR job_id = ?1",
         [job_id]
       )
@@ -314,7 +315,7 @@ defmodule LemonAutomation.CronStore do
   @spec list_jobs_result() :: {:ok, [CronJob.t()]} | {:error, :store_unavailable}
   def list_jobs_result do
     with :ok <- check_fault({:list, :cron_jobs}),
-         {:ok, rows} <- db_query_all("SELECT job_json FROM cron_jobs") do
+         {:ok, rows} <- SafeDB.query_all("SELECT job_json FROM cron_jobs") do
       jobs =
         rows
         |> Enum.map(fn [json] -> decode_job(json) end)
@@ -331,7 +332,7 @@ defmodule LemonAutomation.CronStore do
   @spec list_job_maps() :: [%{id: binary(), data: map()}]
   def list_job_maps do
     with :ok <- check_fault({:list, :cron_jobs}),
-         {:ok, rows} <- db_query_all("SELECT job_id, job_json FROM cron_jobs") do
+         {:ok, rows} <- SafeDB.query_all("SELECT job_id, job_json FROM cron_jobs") do
       Enum.map(rows, fn [job_id, json] ->
         data =
           case CoreDB.decode_json(json) do
@@ -380,7 +381,7 @@ defmodule LemonAutomation.CronStore do
   def global_pause do
     with :ok <- check_fault({:get, :cron_settings, :global_pause}),
          {:ok, row} <-
-           db_query_one(
+           SafeDB.query_one(
              "SELECT value_json FROM cron_settings WHERE setting_key = ?1",
              [@global_pause_key]
            ) do
@@ -411,7 +412,7 @@ defmodule LemonAutomation.CronStore do
     marker = %{paused_at_ms: paused_at_ms}
 
     with :ok <- check_fault({:put_new, :cron_settings, :global_pause, marker}) do
-      case db_exec_changes(
+      case SafeDB.exec_changes(
              """
              INSERT INTO cron_settings (setting_key, value_json, updated_at_ms)
              VALUES (?1, ?2, ?3)
@@ -432,7 +433,7 @@ defmodule LemonAutomation.CronStore do
   @spec clear_global_pause() :: :ok | {:error, term()}
   def clear_global_pause do
     with :ok <- check_fault({:delete, :cron_settings, :global_pause}) do
-      db_exec("DELETE FROM cron_settings WHERE setting_key = ?1", [@global_pause_key])
+      SafeDB.exec("DELETE FROM cron_settings WHERE setting_key = ?1", [@global_pause_key])
     end
   end
 
@@ -448,7 +449,7 @@ defmodule LemonAutomation.CronStore do
     run_map = CronRun.to_map(run)
 
     with :ok <- check_fault({:put, :cron_runs, run.id, run_map}) do
-      db_exec(
+      SafeDB.exec(
         """
         INSERT INTO cron_runs (run_id, job_id, status, started_at_ms, retry_due_at_ms, run_json)
         VALUES (?1, ?2, ?3, ?4, ?5, ?6)
@@ -479,7 +480,7 @@ defmodule LemonAutomation.CronStore do
     run_map = CronRun.to_map(run)
 
     with :ok <- check_fault({:put_new, :cron_runs, run.id, run_map}) do
-      case db_exec_changes(
+      case SafeDB.exec_changes(
              """
              INSERT INTO cron_runs (run_id, job_id, status, started_at_ms, retry_due_at_ms, run_json)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6)
@@ -607,7 +608,7 @@ defmodule LemonAutomation.CronStore do
   def get_run(run_id) do
     with :ok <- check_fault({:get, :cron_runs, run_id}),
          {:ok, [json]} <-
-           db_query_one("SELECT run_json FROM cron_runs WHERE run_id = ?1", [run_id]) do
+           SafeDB.query_one("SELECT run_json FROM cron_runs WHERE run_id = ?1", [run_id]) do
       decode_run(json)
     else
       _ -> nil
@@ -620,7 +621,7 @@ defmodule LemonAutomation.CronStore do
   @spec delete_run(binary()) :: :ok | {:error, term()}
   def delete_run(run_id) do
     with :ok <- check_fault({:delete, :cron_runs, run_id}) do
-      db_exec("DELETE FROM cron_runs WHERE run_id = ?1", [run_id])
+      SafeDB.exec("DELETE FROM cron_runs WHERE run_id = ?1", [run_id])
     end
   end
 
@@ -666,7 +667,7 @@ defmodule LemonAutomation.CronStore do
       "SELECT run_json FROM cron_runs WHERE #{Enum.join(clauses, " AND ")} ORDER BY started_at_ms DESC"
 
     with :ok <- check_fault({:list, :cron_runs}),
-         {:ok, rows} <- db_query_all(sql, params) do
+         {:ok, rows} <- SafeDB.query_all(sql, params) do
       grouped =
         rows
         |> Enum.map(fn [json] -> decode_run(json) end)
@@ -702,7 +703,7 @@ defmodule LemonAutomation.CronStore do
   @spec list_run_maps() :: [%{id: binary(), data: map()}]
   def list_run_maps do
     with :ok <- check_fault({:list, :cron_runs}),
-         {:ok, rows} <- db_query_all("SELECT run_id, run_json FROM cron_runs") do
+         {:ok, rows} <- SafeDB.query_all("SELECT run_id, run_json FROM cron_runs") do
       Enum.map(rows, fn [run_id, json] ->
         data =
           case CoreDB.decode_json(json) do
@@ -754,7 +755,7 @@ defmodule LemonAutomation.CronStore do
   def pending_retries_result do
     with :ok <- check_fault({:list, :cron_runs}),
          {:ok, rows} <-
-           db_query_all(
+           SafeDB.query_all(
              "SELECT run_json FROM cron_runs WHERE retry_due_at_ms IS NOT NULL ORDER BY retry_due_at_ms ASC"
            ) do
       runs =
@@ -793,7 +794,7 @@ defmodule LemonAutomation.CronStore do
       when is_integer(keep_per_job) and keep_per_job >= 0 do
     with :ok <- check_fault({:list, :cron_runs}),
          {:ok, rows} <-
-           db_query_all(
+           SafeDB.query_all(
              "SELECT run_json FROM cron_runs WHERE status NOT IN ('pending', 'running') AND retry_due_at_ms IS NULL"
            ) do
       ids_to_delete =
@@ -828,9 +829,9 @@ defmodule LemonAutomation.CronStore do
       when is_integer(max_events) and max_events >= 0 do
     with :ok <- check_fault({:list, :cron_audit_events}) do
       if max_events == 0 do
-        db_exec("DELETE FROM cron_audit_events")
+        SafeDB.exec("DELETE FROM cron_audit_events")
       else
-        db_exec(
+        SafeDB.exec(
           """
           DELETE FROM cron_audit_events
           WHERE event_id NOT IN (
@@ -878,7 +879,7 @@ defmodule LemonAutomation.CronStore do
     job_id = Map.get(normalized, :job_id)
 
     with :ok <- check_fault({:put, :cron_audit_events, event_id, normalized}) do
-      db_exec(
+      SafeDB.exec(
         """
         INSERT INTO cron_audit_events (event_id, job_id, ts_ms, event_json)
         VALUES (?1, ?2, ?3, ?4)
@@ -927,7 +928,7 @@ defmodule LemonAutomation.CronStore do
 
     result =
       with :ok <- check_fault({:list, :cron_audit_events}),
-           {:ok, rows} <- db_query_all(sql, params) do
+           {:ok, rows} <- SafeDB.query_all(sql, params) do
         events =
           rows
           |> Enum.map(fn [json] -> decode_audit_event(json) end)
@@ -965,7 +966,7 @@ defmodule LemonAutomation.CronStore do
   @spec delete_audit_event(binary()) :: :ok | {:error, term()}
   def delete_audit_event(event_id) do
     with :ok <- check_fault({:delete, :cron_audit_events, event_id}) do
-      db_exec("DELETE FROM cron_audit_events WHERE event_id = ?1", [event_id])
+      SafeDB.exec("DELETE FROM cron_audit_events WHERE event_id = ?1", [event_id])
     end
   end
 
@@ -995,7 +996,7 @@ defmodule LemonAutomation.CronStore do
   def get_monitor_state(job_id) when is_binary(job_id) do
     with :ok <- check_fault({:get, :cron_monitor_state, job_id}),
          {:ok, [json]} <-
-           db_query_one(
+           SafeDB.query_one(
              "SELECT state_json FROM cron_job_states WHERE job_id = ?1 AND kind = ?2",
              [job_id, @monitor_kind]
            ),
@@ -1042,7 +1043,7 @@ defmodule LemonAutomation.CronStore do
   def get_preflight_notice_state(job_id) when is_binary(job_id) do
     with :ok <- check_fault({:get, :cron_preflight_notice_state, job_id}),
          {:ok, [json]} <-
-           db_query_one(
+           SafeDB.query_one(
              "SELECT state_json FROM cron_job_states WHERE job_id = ?1 AND kind = ?2",
              [job_id, @preflight_notice_kind]
            ),
@@ -1099,7 +1100,7 @@ defmodule LemonAutomation.CronStore do
   end
 
   defp put_job_state(job_id, kind, state) do
-    db_exec(
+    SafeDB.exec(
       """
       INSERT INTO cron_job_states (job_id, kind, state_json, updated_at_ms)
       VALUES (?1, ?2, ?3, ?4)
@@ -1112,7 +1113,7 @@ defmodule LemonAutomation.CronStore do
   end
 
   defp delete_job_state(job_id, kind) do
-    db_exec(
+    SafeDB.exec(
       "DELETE FROM cron_job_states WHERE job_id = ?1 AND kind = ?2",
       [job_id, kind]
     )
@@ -1129,7 +1130,7 @@ defmodule LemonAutomation.CronStore do
       end
 
     with :ok <- check_fault({:list, :cron_runs}),
-         {:ok, rows} <- db_query_all(sql, params) do
+         {:ok, rows} <- SafeDB.query_all(sql, params) do
       runs =
         rows
         |> Enum.map(fn [json] -> decode_run(json) end)
@@ -1146,7 +1147,7 @@ defmodule LemonAutomation.CronStore do
   defp fetch_failure_notices do
     with :ok <- check_fault({:list, :cron_failure_notices}),
          {:ok, rows} <-
-           db_query_all(
+           SafeDB.query_all(
              "SELECT notice_json FROM cron_failure_notices ORDER BY created_at_ms DESC, notice_id DESC"
            ) do
       notices =
@@ -1164,7 +1165,7 @@ defmodule LemonAutomation.CronStore do
   defp delete_run_ids([]), do: :ok
 
   defp delete_run_ids(ids) do
-    db_transaction(fn conn ->
+    SafeDB.transaction(fn conn ->
       Enum.reduce_while(ids, :ok, fn id, :ok ->
         case Sqlite.exec(conn, "DELETE FROM cron_runs WHERE run_id = ?1", [id]) do
           :ok -> {:cont, :ok}
@@ -1195,7 +1196,7 @@ defmodule LemonAutomation.CronStore do
 
     result =
       with :ok <- check_fault({:list, :cron_runs}),
-           {:ok, rows} <- db_query_all(sql, params) do
+           {:ok, rows} <- SafeDB.query_all(sql, params) do
         runs =
           rows
           |> Enum.map(fn [json] -> decode_run(json) end)
@@ -1390,36 +1391,6 @@ defmodule LemonAutomation.CronStore do
 
   defp bool_to_int(true), do: 1
   defp bool_to_int(_), do: 0
-
-  defp db_exec(sql, params \\ []) do
-    DB.exec(sql, params)
-  catch
-    :exit, reason -> {:error, {:db_exit, reason}}
-  end
-
-  defp db_exec_changes(sql, params) do
-    DB.exec_changes(sql, params)
-  catch
-    :exit, reason -> {:error, {:db_exit, reason}}
-  end
-
-  defp db_query_one(sql, params) do
-    DB.query_one(sql, params)
-  catch
-    :exit, reason -> {:error, {:db_exit, reason}}
-  end
-
-  defp db_query_all(sql, params \\ []) do
-    DB.query_all(sql, params)
-  catch
-    :exit, reason -> {:error, {:db_exit, reason}}
-  end
-
-  defp db_transaction(fun) do
-    DB.transaction(fun)
-  catch
-    :exit, reason -> {:error, {:db_exit, reason}}
-  end
 
   defp normalize_preflight_notice_state(state) when is_map(state) do
     %{

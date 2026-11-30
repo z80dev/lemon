@@ -1048,7 +1048,7 @@ defmodule CodingAgent.ProcessStoreServer do
   end
 
   defp open_storage(state) do
-    if db_writable?(state.db) do
+    if DB.writable?(state.db) do
       %{state | storage_initialized: true}
     else
       %{state | storage_initialized: false}
@@ -1498,7 +1498,7 @@ defmodule CodingAgent.ProcessStoreServer do
         is_binary(state.db_path) and not is_nil(state.private_conn) ->
           %{backend: :sqlite, status: :open, path: state.db_path}
 
-        is_nil(state.db_path) and db_writable?(state.db) ->
+        is_nil(state.db_path) and DB.writable?(state.db) ->
           %{backend: :sqlite, status: :open, path: DB.location(state.db)}
 
         true ->
@@ -1511,16 +1511,8 @@ defmodule CodingAgent.ProcessStoreServer do
   defp storage_open_state?(%{db_path: path, private_conn: conn}) when is_binary(path),
     do: not is_nil(conn)
 
-  defp storage_open_state?(%{db: db}) when not is_nil(db), do: db_writable?(db)
+  defp storage_open_state?(%{db: db}) when not is_nil(db), do: DB.writable?(db)
   defp storage_open_state?(_), do: false
-
-  defp db_writable?(db) do
-    not is_nil(GenServer.whereis(db)) and DB.write_access(db) == :ok
-  rescue
-    _ -> false
-  catch
-    :exit, _ -> false
-  end
 
   defp resolve_private_path(opts) do
     case Keyword.get(opts, :db_path) ||
