@@ -60,11 +60,7 @@ defmodule LemonAutomation.CronManagerWakeTest do
 
       assert persisted_run = CronStore.get_run(run.id)
       assert persisted_run.triggered_by == :wake
-
-      assert persisted_run.meta.wake_context == %{
-               "reason" => "manual test",
-               "source" => "wake_test"
-             }
+      assert persisted_run.meta.wake_context == context
 
       # Wait for the async wake task and its manager ownership to be released.
       assert %CronRun{status: :completed, output: "wake completed"} = await_terminal_run(run.id)
